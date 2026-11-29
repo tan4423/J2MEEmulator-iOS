@@ -1,0 +1,29 @@
+name: JarBox focused owner and persistence checks
+on:
+  push:
+    branches: [jarbox-host-robustness-cd87dbf4]
+permissions:
+  contents: read
+jobs:
+  robustness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: cd87dbf4432cc5823fa7c600adb6fc44eb214d9e
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: RMS and EventQueue
+        run: |
+          python3 -m unittest discover -s tools/tests -p test_rms_persistence_audit.py
+          python3 -m unittest discover -s tools/tests -p test_event_queue_lifecycle.py
+      - name: Native owner cleanup
+        run: |
+          python3 -m unittest discover -s tools/tests -p test_multivm_native_heap_ledger.py
+          python3 -m unittest discover -s tools/tests -p test_socket_session_lifecycle.py
+          python3 -m unittest discover -s tools/tests -p test_multivm_render_cleanup.py
+          python3 -m unittest discover -s tools/tests -p test_multivm_stop_escalation_lease.py
