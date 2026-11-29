@@ -84,6 +84,7 @@ class Library {
     func showJarBoxSleepScreen() {}
     func showJarBoxOverview() {}
     func showJarBoxSettings() {}
+    func showJarBoxLog() { logMenuCalls += 1 }
     func openStuckSessionRecovery() {}
 '''
 MAIN = r'''
@@ -106,33 +107,13 @@ MAIN = r'''
         precondition(menuAction("Thông tin chung") == nil)
         precondition((menuAction("Xử lý phiên kẹt") != nil) == recovery)
         precondition(menuAction("Bảo vệ màn hình") != nil)
-        guard let audio = menuAction("Âm nền Treo (thử nghiệm)"),
-              let log = menuAction("Log Treo tắt màn hình") else {
-            preconditionFailure("Missing background controls")
+        for old in ["Âm nền Treo (thử nghiệm)", "Log Treo tắt màn hình", "Xuất log phiên hiện tại", "Xuất lịch sử log (.gz)", "Xóa lịch sử Flight Recorder"] {
+            precondition(menuAction(old) == nil)
         }
-        guard let flight = menuAction("Xuất log phiên hiện tại"),
-              let full = menuAction("Xuất lịch sử log (.gz)"),
-              let clear = menuAction("Xóa lịch sử Flight Recorder") else {
-            preconditionFailure("Missing flight recorder controls")
-        }
-        precondition(menuAction("Xuất nhật ký sự cố") == nil)
-        precondition(flight.attributes.isEmpty && full.attributes.isEmpty)
-        precondition(clear.attributes == .destructive)
-        let previousFlight = flightMenuCalls
-        let previousFull = fullFlightMenuCalls
-        let previousClear = clearFlightMenuCalls
-        flight.handler(flight)
-        precondition(flightMenuCalls == previousFlight + 1 && fullFlightMenuCalls == previousFull && clearFlightMenuCalls == previousClear)
-        full.handler(full)
-        precondition(flightMenuCalls == previousFlight + 1 && fullFlightMenuCalls == previousFull + 1 && clearFlightMenuCalls == previousClear)
-        clear.handler(clear)
-        precondition(flightMenuCalls == previousFlight + 1 && fullFlightMenuCalls == previousFull + 1 && clearFlightMenuCalls == previousClear + 1)
-        let previousAudio = audioMenuCalls
+        guard let log = menuAction("Log JarBox") else { preconditionFailure("Missing unified log") }
         let previousLog = logMenuCalls
-        audio.handler(audio)
-        precondition(audioMenuCalls == previousAudio + 1 && logMenuCalls == previousLog)
         log.handler(log)
-        precondition(logMenuCalls == previousLog + 1 && audioMenuCalls == previousAudio + 1)
+        precondition(logMenuCalls == previousLog + 1)
     }
 }
 let lib = Library()
@@ -174,13 +155,11 @@ for _ in 0..<1000 {
     lib.setLegacy(nil)
     lib.expect(false)
 }
-precondition(lib.audioMenuCalls == 9000 && lib.logMenuCalls == 9000)
-precondition(lib.flightMenuCalls == 9000 && lib.fullFlightMenuCalls == 9000 && lib.clearFlightMenuCalls == 9000)
+precondition(lib.logMenuCalls == 9000)
 let other = Library()
 other.refresh()
 other.expect(false)
-precondition(other.flightMenuCalls == 1 && other.fullFlightMenuCalls == 1 && other.clearFlightMenuCalls == 1)
-precondition(lib.flightMenuCalls == 9000 && lib.fullFlightMenuCalls == 9000 && lib.clearFlightMenuCalls == 9000)
+precondition(other.logMenuCalls == 1 && lib.logMenuCalls == 9000)
 print("Library ownership and menu: 1000 cycles OK")
 '''
 

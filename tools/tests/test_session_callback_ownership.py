@@ -50,7 +50,7 @@ class SessionCallbackOwnershipTest(unittest.TestCase):
         self.assertLess(completion.index("if jvm_bridge_session_is_active_for_token(launchingToken) != 0"),
                         completion.index("let mayResetNative ="))
         self.assertLess(completion.index("if !mayResetNative {"),
-                        completion.index("self.hideBlackout()"))
+                        completion.index("self.stopParkedTreo()", completion.index("if !mayResetNative {")))
         self.assertIn("jvm_bridge_session_token() == gameSessionToken &&", code)
         self.assertIn("activeGameViewController === self &&", code)
 

@@ -130,7 +130,7 @@ class MIDPOwnedInputTest(unittest.TestCase):
         self.assertLess(show.index("formView.isHidden = false"), show.index("formView.scheduleAutomaticTextFocus"))
         self.assertLess(show.index("cancelGameInput()"), show.index("formView.scheduleAutomaticTextFocus"))
         for guard in ("self.gameSessionToken == token", "self.ownsVisibleGameSession()",
-                      "!self.gameStopRequested", "self.blackout == nil", "self.presentedViewController == nil"):
+                      "!self.gameStopRequested", "self.presentedViewController == nil"):
             self.assertIn(guard, show)
         for signature in ("private func cancelGameInput()", "func showCanvasView()",
                           "override func viewDidDisappear("):

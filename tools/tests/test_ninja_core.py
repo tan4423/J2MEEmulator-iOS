@@ -43,8 +43,8 @@ class NinjaCoreTest(unittest.TestCase):
         self.assertIn("if (core) NativeBridge.ninjaCorePaintResult(",paint)
         self.assertIn("static native boolean ninjaCorePaint(Object canvas);",api)
         self.assertIn('"ninjaCorePaint", "(Ljava/lang/Object;)Z", n_ninjaCorePaint',r)
-        self.assertIn("jarbox_treo_safe_automatic_park_mode(state, change->compatible_only)",r)
-        self.assertIn("change->entering && !change->compatible_only",r)
+        self.assertIn("jarbox_ninja_core_arm(&state->ninja_core,0);",r)
+        self.assertNotIn("change->entering && !change->compatible_only",r)
         self.assertIn("jarbox_ninja_core_active(&s->ninja_core,mode)",h)
         self.assertIn("ninja_core_profile=treo_ninja_core_archive_profile(midlet_jar)",b)
         self.assertIn("CC_SHA256_Final(digest,&ctx)",b)
@@ -54,7 +54,7 @@ class NinjaCoreTest(unittest.TestCase):
         self.assertIn("caller_key != g_afk_canvas_owner_key",r)
         for f in ("nso_core_profile","nso_core_armed","nso_core_rejected","nso_core_frames","nso_core_faults","scoped_native_draw_skips","scoped_vm_draw_skips"):
             self.assertIn("out->"+f+"=",b)
-            self.assertIn(f+r"=\(slot."+f+")",scene)
+            self.assertNotIn(f+r"=\(slot."+f+")",scene)
     def test_residual_warmup_never_executes_foreground(self):
         i=(VM/"interpreter.c").read_text().split("static const JarBoxResidualOp *jbr_live_compile(",1)[1].split("\n#endif\n#endif",1)[0]
         self.assertIn("phase==JARBOX_SESSION_FOREGROUND && mode==0 && !in_scope",i)

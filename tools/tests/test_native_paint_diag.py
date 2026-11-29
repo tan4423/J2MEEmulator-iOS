@@ -32,5 +32,5 @@ class NativePaintDiagTest(unittest.TestCase):
         self.assertIn("mz_free(raw)",b)
         for f in ("native_diag_seen","native_diag_selected_frames","native_diag_selected_cpu_ns","native_diag_plain_frames","native_diag_plain_cpu_ns","native_diag_discarded_frames","native_diag_draw_calls","native_diag_draw_ns","native_diag_lcd_other_calls","native_diag_lcd_other_ns","native_diag_other_calls","native_diag_other_ns","native_diag_drawrgb_calls","native_diag_drawrgb_pixels","native_diag_getrgb_calls","native_diag_getrgb_pixels"):
             self.assertIn("out->"+f+"=__atomic_load_n(&session->treo_state."+f+",__ATOMIC_RELAXED);",b)
-            self.assertIn(f+r"=\(slot."+f+")",s)
+            self.assertNotIn(f+r"=\(slot."+f+")",s)
 if __name__=="__main__":unittest.main()

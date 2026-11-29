@@ -32,7 +32,7 @@ class RegionCandidateTest(unittest.TestCase):
             f="region_stage_"+suffix
             self.assertIn("&state->"+f,render)
             self.assertIn("out->"+f+"=__atomic_load_n(&session->treo_state."+f,bridge)
-            self.assertIn(f+r"=\(slot."+f+")",scene)
+            self.assertNotIn(f+r"=\(slot."+f+")",scene)
         self.assertIn('#include "jarbox_crop_cache_v2.h"',(NATIVE/"jarbox_crop_cache.h").read_text())
 
 if __name__=="__main__":unittest.main()

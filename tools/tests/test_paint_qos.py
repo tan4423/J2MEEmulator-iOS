@@ -40,5 +40,5 @@ class PaintQoSTest(unittest.TestCase):
         self.assertIn("CTLineDraw(line, rc->ctx)",draw)
         self.assertIn("CFRelease(rc->textAttrsFont)",m.split("static void treo_live_discard(RenderContext *rc) {",1)[1].split("\n}",1)[0])
         scene=(ROOT/"J2MEEmulator/SceneDelegate.swift").read_text()
-        self.assertIn("qos_core_residency=unknown",scene)
+        self.assertNotIn("qos_core_residency=unknown",scene)
 if __name__=="__main__":unittest.main()

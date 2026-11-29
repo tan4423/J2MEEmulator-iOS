@@ -87,7 +87,8 @@ class MultiVMReadinessTest(unittest.TestCase):
                 native_heap_sub(rc->heap_key, pixels)
                 jarbox_native_heap_key_for_runtime(runtime)
                 treo_apply_mode_locked(vm, change->mode, change->now_ns);
-                jarbox_treo_smart_set(state, mode == 8);""",
+                jarbox_treo_smart_set(state,0);
+                __atomic_store_n(&state->angel_sleep_requested,entering,__ATOMIC_RELEASE);""",
             "runtime": "runtime->thrd_info->jarbox_native_generation",
             "vm": "uint64_t jarbox_native_generation; JarBoxSession *session;",
             "session": "JarBoxTreoState treo_state; int render_3d_scale;",
