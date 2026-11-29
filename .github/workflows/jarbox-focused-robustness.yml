@@ -1,0 +1,38 @@
+name: JarBox focused file and RMS recovery
+on:
+  push:
+    branches: [jarbox-host-robustness-d254d40d]
+permissions:
+  contents: read
+jobs:
+  robustness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: d254d40d75040982effe09134caf7005165788c2
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Native file handle ownership
+        run: python3 -m unittest discover -s tools/tests -p test_file_owner_lifecycle.py
+      - name: RMS interrupted commit and existing store regressions
+        run: python3 -m unittest discover -s tools/tests -p test_rms_persistence_audit.py
+      - name: Compile the actual packaged RMS and event API patch
+        run: |
+          set -euo pipefail
+          jars=J2MEEmulator/Resources/jars
+          src=j2me_api/src/javax/microedition
+          mkdir -p "$RUNNER_TEMP/api"
+          javac --release 8 -sourcepath '' -cp "$jars/j2me_api.jar:$jars/minijvm_rt.jar" -d "$RUNNER_TEMP/api" \
+            "$src"/lcdui/{Display,Displayable,Canvas,Graphics,Image,TextBox,NativeBridge,Form,ChoiceGroup,List,Alert}.java \
+            "$src"/lcdui/event/{EventQueue,CanvasEvent,RunnableEvent}.java "$src"/util/ArrayStack.java \
+            "$src"/shell/MIDletRunner.java "$src"/rms/impl/{AndroidRecordStoreManager,RecordStoreImpl,RecordEnumerationImpl,RmsEventLog}.java \
+            "$src"/io/{Connector,MicroCompatibleSocketConnection}.java
+      - name: Native monitor and socket retirement
+        run: |
+          python3 -m unittest discover -s tools/tests -p test_java_monitor_stop.py
+          python3 -m unittest discover -s tools/tests -p test_socket_session_lifecycle.py
