@@ -200,10 +200,15 @@ static void install_audio_observers(void) {
                 g_audio_session_ready=NO;
                 g_audio_session_category=-1;
                 g_audio_interrupted=NO;
-                // Media services invalidated the old player. User re-arms
-                // playback explicitly; do not silently restart Java players.
+                // Recover only JarBox's own ambient player, never Java media.
+                // A prior route-loss or denied-resume decision stays respected.
+                const BOOL resumeAmbient=g_background_requested && !jvm_bridge_scene_is_active();
                 if (g_background_requested || g_background_player)
                     background_stop_locked(BG_AUDIO_RESET);
+                if (resumeAmbient) {
+                    g_background_requested=YES;
+                    (void)background_play_locked();
+                }
             }
             });
         }];
@@ -218,6 +223,8 @@ int j2me_audio_background_start(void) {
     install_audio_observers();
     @synchronized ([AVAudioSession class]) {
         if (g_audio_interrupted) {
+            // Preserve intent, but only resume on the OS ShouldResume event.
+            g_background_requested=YES;
             g_background_reason=BG_AUDIO_INTERRUPTED;
             return 0;
         }

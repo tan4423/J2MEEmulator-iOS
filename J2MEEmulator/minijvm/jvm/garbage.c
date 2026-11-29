@@ -623,6 +623,7 @@ s32 _gc_thread_run(void *para) {
     s64 sleep_after_gc = -1;
 #endif
 #if defined(TREO_IOS_GAME_JIT) && __JVM_OS_IOS__
+    int64_t sleep_healthy_since = -1;
     jvm_bridge_cpu_worker_begin(jvm->session,JARBOX_CPU_GC);
 #endif
 
@@ -662,11 +663,20 @@ s32 _gc_thread_run(void *para) {
 #if defined(TREO_IOS_GAME_JIT) && __JVM_OS_IOS__
         int park_intent = __atomic_load_n(&sleep_state->angel_sleep_requested, __ATOMIC_ACQUIRE);
         sleep_active = sleep_active && park_intent;
-        // Even a compatible rendering fallback may have Energy Utility QoS.
-        // Revoke it under pressure using the existing shared headroom cache.
-        if (park_intent && !__atomic_load_n(&sleep_state->angel_sleep_pressure, __ATOMIC_ACQUIRE)
-            && jvm_bridge_memory_state_cached() != 0)
-            __atomic_store_n(&sleep_state->angel_sleep_pressure, 1, __ATOMIC_RELEASE);
+        // Pressure only reduces the GC interval. Java, Runner and GC keep
+        // Utility QoS. Recover the GC budget from existing heap samples.
+        const int pressure = __atomic_load_n(&sleep_state->angel_sleep_pressure, __ATOMIC_ACQUIRE);
+        const int headroom = park_intent ? jvm_bridge_memory_state_cached() : 0;
+        const int next_pressure = jarbox_sleep_pressure_next(park_intent, pressure,
+            headroom, heap, threshold, cur_mil, &sleep_healthy_since);
+        if (next_pressure != pressure &&
+            __atomic_load_n(&sleep_state->angel_sleep_requested,__ATOMIC_ACQUIRE)) {
+            if (next_pressure || jvm_bridge_memory_state_cached() == 0) {
+                int expected=pressure;
+                (void)__atomic_compare_exchange_n(&sleep_state->angel_sleep_pressure,
+                    &expected,next_pressure,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+            }
+        }
         sleep_active = sleep_active && !__atomic_load_n(&sleep_state->angel_sleep_pressure, __ATOMIC_ACQUIRE);
 #endif
         desired = jarbox_sleep_gc_period((int)desired, sleep_active, heap, threshold, sleep_after_gc);
@@ -720,7 +730,7 @@ s32 _gc_thread_run(void *para) {
 #endif
         if (cur_mil - collector->lastgc >= desired || heap >= threshold) {
 #if defined(TREO_ENERGY_QOS) && TREO_ENERGY_QOS && __JVM_OS_IOS__
-            // The pressure decision above may have revoked the energy policy.
+            // Refresh worker QoS before collection at an existing checkpoint.
             jvm_bridge_energy_checkpoint(jvm->session);
 #endif
             s64 heap_before = heap;

@@ -871,7 +871,7 @@ int jvm_bridge_is_2d_running_for_token(uint64_t token) {
 }
 
 int jvm_bridge_background_audio_policy(void) {
-    int occupied=0, running=0, starting=0, exclusive=0;
+    int occupied=0, eligible=0, exclusive=0;
     pthread_mutex_lock(&g_bridge_lifecycle_lock);
     for (unsigned i=0;i<JARBOX_REGISTRY_MAX_SLOTS;++i) {
         JarBoxVMContext *slot=&g_bridge_slots[i];
@@ -879,13 +879,14 @@ int jvm_bridge_background_audio_policy(void) {
         occupied=1;
         exclusive |= slot->exclusive_3d;
         int phase=atomic_load_explicit(&slot->phase,memory_order_acquire);
-        starting |= phase==BRIDGE_STARTING;
-        running |= phase==BRIDGE_RUNNING &&
+        // Known 2D classification is fixed at admission; start audio before
+        // suspension even if the MIDlet has not reached call_main.
+        eligible |= (phase==BRIDGE_STARTING || phase==BRIDGE_RUNNING) &&
             !atomic_load_explicit(&slot->stop_requested,memory_order_acquire);
     }
     pthread_mutex_unlock(&g_bridge_lifecycle_lock);
     if (!occupied || exclusive) return 0;
-    return running && !starting ? 2 : 1;
+    return eligible ? 2 : 1;
 }
 
 int jvm_bridge_session_is_parked(uint64_t token) {
@@ -975,7 +976,6 @@ void jvm_bridge_energy_checkpoint(JarBoxSession *s) {
     JarBoxTreoState *st=&s->treo_state;
     int requested=jbe_should_request(
         __atomic_load_n(&st->angel_sleep_requested,__ATOMIC_ACQUIRE),
-        __atomic_load_n(&st->angel_sleep_pressure,__ATOMIC_ACQUIRE),
         jarbox_session_phase(s)>=JARBOX_SESSION_STOPPING);
     if (t->energy.disabled &&
         !jbe_retry_ready(&t->energy,requested,bridge_memory_clock())) return;

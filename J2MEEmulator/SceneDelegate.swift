@@ -458,6 +458,10 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         JarBoxFlightRecorder.shared.event("scene_background")
         // Called as the scene transitions from the foreground to the background.
         // Idempotent fallback if the inactive notification was missed.
+        // Do not override an interruption/route-loss on the ordinary path.
+        if jvm_bridge_scene_is_active() != 0, jvm_bridge_background_audio_policy() == 2 {
+            _ = j2me_audio_background_start()
+        }
         j2me_render_set_2d_scene_active(0)
         activeGameViewController?.sceneSuspendGameInput()
         jvm_bridge_set_scene_active(0)

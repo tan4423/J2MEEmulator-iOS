@@ -28,7 +28,7 @@ typedef struct JarBoxTreoState {
     uint64_t probe_fallback_count;
     int smart_enabled;
     int angel_sleep_requested; // owner-scoped iOS park intent
-    int angel_sleep_pressure; // sticky until next park
+    int angel_sleep_pressure; // GC budget only; recover after healthy headroom
     int angel_sleep_gc; // Java acknowledged Sleep, independent of Mode 8
     int angel_sleep_gc_period; // observed periodic GC interval
     uint64_t angel_sleep_gc_budget_hits;

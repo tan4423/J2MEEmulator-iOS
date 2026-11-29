@@ -15,8 +15,9 @@ typedef int (*JarBoxEnergySet)(int, int);
 
 /* A compatible 2D park intent owns the energy decision. Canvas acknowledgement
  * only controls display/GC optimizations, not worker scheduling. */
-static inline int jbe_should_request(int park_intent, int pressure, int stopping) {
-    return park_intent && !pressure && !stopping;
+static inline int jbe_should_request(int park_intent, int stopping) {
+    // Memory headroom governs collection cadence, not scheduling priority.
+    return park_intent && !stopping;
 }
 
 /* Only failed workers consult a monotonic clock. Retry at an existing

@@ -1,5 +1,8 @@
 """UltraSleep iOS wiring: host contracts, not device performance evidence."""
 from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 import unittest
 ROOT=Path(__file__).resolve().parents[2]
 class UltraSleepIOSTest(unittest.TestCase):
@@ -17,8 +20,9 @@ class UltraSleepIOSTest(unittest.TestCase):
         self.assertIn("if ((requested != 0) != asleep) toggleSleep();",reconcile)
     def test_gc_and_display_pressure(self):
         g=(ROOT/"J2MEEmulator/minijvm/jvm/garbage.c").read_text()
-        self.assertIn("if (park_intent && !__atomic_load_n(&sleep_state->angel_sleep_pressure",g)
-        self.assertIn("&& jvm_bridge_memory_state_cached() != 0",g)
+        self.assertIn("park_intent ? jvm_bridge_memory_state_cached() : 0",g)
+        self.assertIn("jarbox_sleep_pressure_next(park_intent, pressure",g)
+        self.assertIn("sleep_healthy_since",g)
         self.assertIn("jarbox_sleep_gc_period((int)desired, sleep_active",g)
         self.assertIn("desired > jvm->garbage_collect_period_ms && heap < threshold",g)
         n=(ROOT/"J2MEEmulator/NativeBridge/j2me_input.c").read_text()
@@ -28,4 +32,36 @@ class UltraSleepIOSTest(unittest.TestCase):
         self.assertIn("pthread_cond_timedwait_relative_np",p)
         self.assertIn("ctx->ring.read_pos",p)
         self.assertIn("ctx->display_wait_sequence == seq",p)
+    def test_pressure_recovery(self):
+        cc=shutil.which("cc")
+        if not cc: self.skipTest("host compiler unavailable")
+        fixture=r'''
+#include <assert.h>
+#include "jarbox_sleep_gc.h"
+int main(void) {
+    int64_t since=-1;
+    assert(jarbox_sleep_pressure_next(1,0,1,100,1000,0,&since)==1);
+    assert(jarbox_sleep_pressure_next(1,1,0,100,1000,100,&since)==1);
+    assert(jarbox_sleep_pressure_next(1,1,0,100,1000,5099,&since)==1);
+    assert(jarbox_sleep_pressure_next(1,1,0,100,1000,5100,&since)==0);
+    assert(jarbox_sleep_pressure_next(1,1,0,100,1000,6000,&since)==1);
+    assert(jarbox_sleep_pressure_next(1,1,1,100,1000,9000,&since)==1);
+    assert(since==-1);
+    assert(jarbox_sleep_pressure_next(1,1,0,800,1000,10000,&since)==1);
+    assert(since==-1);
+    assert(jarbox_sleep_pressure_next(1,1,0,100,1000,11000,&since)==1);
+    assert(jarbox_sleep_pressure_next(0,1,0,100,1000,16000,&since)==1);
+    assert(since==-1);
+    assert(jarbox_sleep_pressure_next(1,1,0,100,1000,17000,&since)==1);
+    assert(jarbox_sleep_pressure_next(1,1,0,100,1000,16000,&since)==1);
+    assert(jarbox_sleep_pressure_next(1,1,0,100,1000,21000,&since)==0);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as td:
+            src=Path(td)/"pressure.c"; exe=Path(td)/"pressure"
+            src.write_text(fixture)
+            subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror","-I",
+                str(ROOT/"J2MEEmulator/minijvm/jvm"),str(src),"-o",str(exe)],check=True,timeout=20)
+            subprocess.run([str(exe)],check=True,timeout=10)
 if __name__=="__main__": unittest.main()

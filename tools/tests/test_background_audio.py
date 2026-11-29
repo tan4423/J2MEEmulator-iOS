@@ -47,11 +47,14 @@ int main(void){
     assert(jvm_bridge_background_audio_policy()==0);
     JarBoxVMContext *a=&g_bridge_slots[0],*b=&g_bridge_slots[63];
     a->active=1;a->phase=BRIDGE_STARTING;
+    assert(jvm_bridge_background_audio_policy()==2);
+    a->stop_requested=1;
     assert(jvm_bridge_background_audio_policy()==1);
+    a->stop_requested=0;
     a->phase=BRIDGE_RUNNING;
     assert(jvm_bridge_background_audio_policy()==2);
     b->active=1;b->phase=BRIDGE_STARTING;
-    assert(jvm_bridge_background_audio_policy()==1);
+    assert(jvm_bridge_background_audio_policy()==2);
     b->phase=BRIDGE_RUNNING;
     assert(jvm_bridge_background_audio_policy()==2);
     a->stop_requested=1;
@@ -105,6 +108,7 @@ int main(void) {
         self.assertIn("AVAudioSessionInterruptionOptionShouldResume",audio)
         self.assertIn("AVAudioSessionRouteChangeReasonOldDeviceUnavailable",audio)
         self.assertIn("AVAudioSessionMediaServicesWereResetNotification",audio)
+        self.assertIn("g_background_requested && !jvm_bridge_scene_is_active()",audio)
         self.assertIn("g_background_player.volume=(float)g_background_volume_percent/100.0f;",audio)
         setter=audio.split("void j2me_audio_background_set_volume(int percent) {",1)[1].split("\n}",1)[0]
         self.assertIn("g_background_player.volume=(float)percent/100.0f;",setter)
