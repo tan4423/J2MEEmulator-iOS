@@ -143,16 +143,10 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
     private let queue = DispatchQueue(label: "app.jarbox.flight", qos: .utility)
     private let run = UUID().uuidString
     private let store: JarBoxFlightStore
-    private var timer: DispatchSourceTimer?
-    private var pending = Set<UInt64>()
-    private var emptyTicks = 0
-    private var policy = JarBoxFlightPolicy()
     private var sequence: UInt64 = 0
     private var writeFailures = 0
     private var build = "unknown"
     private var perf = "unknown"
-    private var abaSaveOwner: UInt64 = 0
-    private var abaSaveUntil: UInt64 = 0
     private init() {
         let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
@@ -167,26 +161,6 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
     func event(_ name: String, token: UInt64 = 0) {
         queue.async {
             self.write("event=\(name) token=\(token)")
-            let switches = self.perf.split(separator: "_")
-            if switches.contains("core-aba-1") || switches.contains("binary-sprite-2") {
-                if name == "park_entered" {
-                    self.abaSaveOwner = token
-                    self.abaSaveUntil = DispatchTime.now().uptimeNanoseconds &+ 240_000_000_000
-                } else if name == "park_exited" && self.abaSaveOwner == token {
-                    self.abaSaveOwner = 0
-                    self.abaSaveUntil = 0
-                }
-            }
-            switch name {
-            case "launch_requested", "launch_admitted":
-                if token != 0 { self.pending.insert(token) }
-                self.start()
-            case "first_surface", "worker_failed", "worker_returned":
-                self.pending.remove(token)
-            case "park_entered", "park_exited":
-                self.tick(forceSave: true)
-            default: break
-            }
         }
     }
     func boot(build: String, model: String, os: String) {
@@ -196,60 +170,14 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
             self.write("event=boot schema=1 device=\(model) ios=\(os) ram=\(ProcessInfo.processInfo.physicalMemory)")
         }
     }
-    private func start() {
-        emptyTicks = 0
-        guard timer == nil else { return }
-        policy = JarBoxFlightPolicy()
-        let source = DispatchSource.makeTimerSource(queue: queue)
-        source.schedule(deadline: .now(), repeating: .seconds(5), leeway: .milliseconds(500))
-        source.setEventHandler { [weak self] in self?.tick() }
-        timer = source
-        source.resume()
-    }
-    private func tick(forceSave: Bool = false) {
-        var process = JarBoxFlightProcess()
-        var slots = [JarBoxFlightSlot](repeating: JarBoxFlightSlot(), count: 64)
-        let count = slots.withUnsafeMutableBufferPointer {
-            jvm_bridge_flight_sample(&process, $0.baseAddress, Int32($0.count), 0)
-        }
-        let rows = slots.prefix(max(0, min(Int(count), slots.count)))
-        let signature = count < 0 ? "busy" : rows.map { "\($0.token):\($0.phase):\($0.stop_requested)" }.joined(separator: ",")
-        let urgent = !pending.isEmpty || count < 0 || rows.contains { $0.phase != 2 || $0.stop_requested != 0 }
-        let decision = policy.observe(wall: process.wall_ns, cpu: process.process_ns,
-                                      valid: process.process_ok != 0, signature: signature, urgent: urgent || forceSave)
-        let abaSave = count == 1 && rows.first?.token == abaSaveOwner &&
-            abaSaveOwner != 0 && DispatchTime.now().uptimeNanoseconds < abaSaveUntil
-        if decision.save || abaSave {
-            let percent = decision.percent.map { String(format: "%.2f", $0) } ?? "unavailable"
-            var detailProcess = JarBoxFlightProcess()
-            let detailCount = slots.withUnsafeMutableBufferPointer {
-                jvm_bridge_flight_sample(&detailProcess, $0.baseAddress, Int32($0.count), 1)
-            }
-            let detail = slots.prefix(max(0, min(Int(detailCount), slots.count))).map { slot in
-                let hot = withUnsafePointer(to: slot) { String(cString: jvm_bridge_flight_hot_text($0)) }
-                return "token=\(slot.token),phase=\(slot.phase),stop=\(slot.stop_requested),mode=\(slot.mode),workers=\(slot.workers),counters_ok=\(slot.counters_ok),gc_cycles=\(slot.gc_cycles),gc_aborts=\(slot.gc_aborts),gc_phase_ok=\(slot.gc_phase_ok),gc_phase_busy=\(slot.gc_phase_busy),gc_phase_invalid=\(slot.gc_phase_invalid),gc_phase_aborted=\(slot.gc_phase_aborted),gc_phase_cycles=\(slot.gc_phase_cycles),gc_phase_scanned=\(slot.gc_phase_scanned),gc_phase_reclaimed=\(slot.gc_phase_reclaimed),gc_phase_freed_bytes=\(slot.gc_phase_freed_bytes),gc_phase_pause_cpu_ns=\(slot.gc_phase_pause_cpu_ns),gc_phase_pause_wall_ns=\(slot.gc_phase_pause_wall_ns),gc_phase_roots_cpu_ns=\(slot.gc_phase_roots_cpu_ns),gc_phase_roots_wall_ns=\(slot.gc_phase_roots_wall_ns),gc_phase_mark_cpu_ns=\(slot.gc_phase_mark_cpu_ns),gc_phase_mark_wall_ns=\(slot.gc_phase_mark_wall_ns),gc_phase_resume_cpu_ns=\(slot.gc_phase_resume_cpu_ns),gc_phase_resume_wall_ns=\(slot.gc_phase_resume_wall_ns),gc_phase_deferred_cpu_ns=\(slot.gc_phase_deferred_cpu_ns),gc_phase_deferred_wall_ns=\(slot.gc_phase_deferred_wall_ns),gc_phase_sweep_cpu_ns=\(slot.gc_phase_sweep_cpu_ns),gc_phase_sweep_wall_ns=\(slot.gc_phase_sweep_wall_ns),canvas_phase_ok=\(slot.canvas_phase_ok),canvas_phase_frames=\(slot.canvas_phase_frames),canvas_phase_pre_ns=\(slot.canvas_phase_pre_ns),canvas_phase_paint_ns=\(slot.canvas_phase_paint_ns),canvas_phase_post_ns=\(slot.canvas_phase_post_ns),canvas_phase_invalid=\(slot.canvas_phase_invalid),canvas_phase_busy=\(slot.canvas_phase_busy),repaints=\(slot.repaint_requests),array_lookup_mode1_calls=\(slot.array_lookup_mode1_calls),char_leaf_calls=\(slot.char_leaf_calls),afk_profile_paint_calls=\(slot.afk_profile_paint_calls),afk_profile_paint_cpu_ns=\(slot.afk_profile_paint_cpu_ns),compatible_font_reuses=\(slot.compatible_font_reuses),compatible_crop_hits=\(slot.compatible_crop_hits),compatible_crop_misses=\(slot.compatible_crop_misses),binary_sprite_fast=\(slot.binary_sprite_fast),binary_sprite_checks=\(slot.binary_sprite_checks),binary_sprite_mismatch=\(slot.binary_sprite_mismatch),region_stage_seen=\(slot.region_stage_seen),region_stage_samples=\(slot.region_stage_samples),region_stage_hit_samples=\(slot.region_stage_hit_samples),region_stage_hit_ns=\(slot.region_stage_hit_ns),region_stage_miss_ns=\(slot.region_stage_miss_ns),region_stage_draw_ns=\(slot.region_stage_draw_ns),region_stage_invalid=\(slot.region_stage_invalid),hot_ok=\(slot.hot_ok),hot_samples=\(slot.hot_samples),hot_busy=\(slot.hot_busy),hot_invalid=\(slot.hot_invalid),hot_rows=\(hot),compatible_state_reuses=\(slot.compatible_state_reuses),compatible_region_culls=\(slot.compatible_region_culls),qos_paint_attempts=\(slot.qos_paint_attempts),qos_paint_applied=\(slot.qos_paint_applied),qos_paint_already_utility=\(slot.qos_paint_already_utility),qos_paint_unrestorable=\(slot.qos_paint_unrestorable),qos_paint_errors=\(slot.qos_paint_errors),qos_paint_restore_errors=\(slot.qos_paint_restore_errors),qos_paint_completed=\(slot.qos_paint_completed),qos_paint_cpu_ns=\(slot.qos_paint_cpu_ns),qos_paint_wall_ns=\(slot.qos_paint_wall_ns),qos_paint_over_budget=\(slot.qos_paint_over_budget),qos_paint_backoff=\(slot.qos_paint_backoff),qos_original_class=\(slot.qos_original_class),qos_observed_class=\(slot.qos_observed_class),qos_paint_normal_completed=\(slot.qos_paint_normal_completed),qos_paint_normal_wall_ns=\(slot.qos_paint_normal_wall_ns),compatible_text_attr_reuses=\(slot.compatible_text_attr_reuses),qos_core_residency=unknown,native_diag_seen=\(slot.native_diag_seen),native_diag_selected_frames=\(slot.native_diag_selected_frames),native_diag_selected_cpu_ns=\(slot.native_diag_selected_cpu_ns),native_diag_plain_frames=\(slot.native_diag_plain_frames),native_diag_plain_cpu_ns=\(slot.native_diag_plain_cpu_ns),native_diag_discarded_frames=\(slot.native_diag_discarded_frames),native_diag_draw_calls=\(slot.native_diag_draw_calls),native_diag_draw_ns=\(slot.native_diag_draw_ns),native_diag_lcd_other_calls=\(slot.native_diag_lcd_other_calls),native_diag_lcd_other_ns=\(slot.native_diag_lcd_other_ns),native_diag_other_calls=\(slot.native_diag_other_calls),native_diag_other_ns=\(slot.native_diag_other_ns),native_diag_drawrgb_calls=\(slot.native_diag_drawrgb_calls),native_diag_drawrgb_pixels=\(slot.native_diag_drawrgb_pixels),native_diag_getrgb_calls=\(slot.native_diag_getrgb_calls),native_diag_getrgb_pixels=\(slot.native_diag_getrgb_pixels),core_aba_start_ns=\(slot.core_aba_start_ns),core_aba_elapsed_ns=\(slot.core_aba_elapsed_ns),core_aba_phase=\(slot.core_aba_phase),nso_core_profile=\(slot.nso_core_profile),nso_core_armed=\(slot.nso_core_armed),nso_core_rejected=\(slot.nso_core_rejected),nso_core_frames=\(slot.nso_core_frames),nso_core_faults=\(slot.nso_core_faults),scoped_native_draw_skips=\(slot.scoped_native_draw_skips),scoped_vm_draw_skips=\(slot.scoped_vm_draw_skips),residual_verified=\(slot.residual_verified),residual_ready=\(slot.residual_ready),residual_compiles=\(slot.residual_compiles),residual_calls=\(slot.residual_calls),residual_skips=\(slot.residual_skips),residual_deopts=\(slot.residual_deopts),residual_faults=\(slot.residual_faults),block_ir_seen=\(slot.block_ir_seen),block_ir_plans=\(slot.block_ir_plans),block_ir_shared_hits=\(slot.block_ir_shared_hits),block_ir_bytes=\(slot.block_ir_bytes),render_island_plans=\(slot.render_island_plans),render_island_skips=\(slot.render_island_skips),render_island_ops=\(slot.render_island_ops),render_wrapper_skips=\(slot.render_wrapper_skips),render_island_bytes=\(slot.render_island_bytes),glyph_loops=\(slot.glyph_loops),glyph_chars=\(slot.glyph_chars),glyph_draws=\(slot.glyph_draws),glyph_attempts=\(slot.glyph_attempts),glyph_scope_refusals=\(slot.glyph_scope_refusals),glyph_link_refusals=\(slot.glyph_link_refusals),glyph_data_refusals=\(slot.glyph_data_refusals),nso_repaint_skips=\(slot.nso_repaint_skips),nso_service_skips=\(slot.nso_service_skips),nso_paint_skips=\(slot.nso_paint_skips),cpu_ok=\(slot.cpu_ok),runner_ns=\(slot.runner_ns),java_ns=\(slot.java_ns),gc_ns=\(slot.gc_ns),const_arith_fusions=\(slot.const_arith_fusions),const_branch_fusions=\(slot.const_branch_fusions),decoded_int_calls=\(slot.decoded_int_calls),event_sleep_handled=\(slot.event_sleep_handled),event_sleep_fallbacks=\(slot.event_sleep_fallbacks),shared_zip_probes=\(slot.shared_zip_probes),shared_zip_hits=\(slot.shared_zip_hits),shared_zip_negative_hits=\(slot.shared_zip_negative_hits),shared_prepared_candidates=\(slot.shared_prepared_candidates),shared_prepared_hits=\(slot.shared_prepared_hits),startup_image_decodes=\(slot.startup_image_decodes),startup_image_hits=\(slot.startup_image_hits),startup_image_decode_ns=\(slot.startup_image_decode_ns)"
-            }.joined(separator: ";")
-            write("event=sample mono_ns=\(process.wall_ns) gap_ns=\(decision.gap) process_cpu_ok=\(process.process_ok) process_cpu_ns=\(process.process_ns) cpu_percent=\(percent) headroom_bytes=\(process.headroom_bytes) footprint_ok=\(process.footprint_ok) footprint_bytes=\(process.footprint_bytes) memory_state=\(process.memory_state) thermal=\(ProcessInfo.processInfo.thermalState.rawValue) low_power=\(ProcessInfo.processInfo.isLowPowerModeEnabled ? 1 : 0) registry=\(signature) detail_mono_ns=\(detailProcess.wall_ns) detail_count=\(detailCount) slots=[\(detail)]", durable: forceSave || urgent || (decision.percent ?? 0) >= 60)
-        }
-        // Explicit samples are not periodic timer ticks for idle shutdown.
-        if forceSave { return }
-        emptyTicks = count == 0 ? emptyTicks + 1 : 0
-        if emptyTicks >= 3 {
-            timer?.cancel()
-            timer = nil
-            pending.removeAll()
-            write("event=idle_sampling_stopped")
-        }
-    }
     func export(extra: String, fullHistory: Bool = false, completion: @escaping @Sendable (String) -> Void) {
         queue.async {
-            self.tick(forceSave: true)
             self.write("event=manual_export")
             let scope = fullHistory ? "retained_history" : "current_run"
             let header = "JarBox Flight Recorder v1\nexport_scope=\(scope) run=\(self.run)\nwrite_failures_this_run=\(self.writeFailures)\nphase: 1 STARTING, 2 RUNNING, 3 CLEANUP; CPU one core=100%; counters cumulative; gaps may be suspension\n\n"
             let journal = self.store.report(run: fullHistory ? nil : self.run)
             // The separate background report may belong to another process/build.
-            completion(header + journal + (fullHistory ? "\n\n--- Latest background report ---\n" + extra : ""))
+            completion(extra + "\n\n--- Lifecycle journal ---\n" + header + journal)
         }
     }
     func clearHistory(completion: @escaping @Sendable (Bool) -> Void) {
@@ -257,7 +185,6 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
             do {
                 try self.store.clear()
                 self.write("event=history_cleared")
-                self.tick(forceSave: true)
                 completion(true)
             } catch {
                 self.writeFailures += 1
@@ -342,37 +269,6 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
         let counts = "starts=\(a.starts),stops=\(a.stops),interruptions=\(a.interruptions),route_changes=\(a.route_changes),media_resets=\(a.media_resets),failures=\(a.failures)"
         let volume = "volume_percent=\(a.volume_percent),player_volume_percent=\(a.player_volume_percent),volume_changes=\(a.volume_changes)"
         return "audio_\(name):" + state + "," + counts + "," + volume
-    }
-    static func showAudio(from controller: UIViewController) {
-        guard controller.presentedViewController == nil else { return }
-        let a = j2me_audio_background_snapshot()
-        let state = a.playing != 0 ? "Đang phát" : a.requested != 0 ? "Tạm gián đoạn" : "Đang tắt"
-        let reasons = ["Tắt", "Đang phát", "Phiên chưa sẵn sàng hoặc không phải 2D",
-                       "Audio bị gián đoạn", "Thiết bị nghe bị ngắt", "Media services reset",
-                       "Không phát được audio", "iOS không cho tự phát lại", "Đã dừng âm nền vì nhiệt độ critical"]
-        let reasonIndex = Int(a.reason)
-        let reason = reasons.indices.contains(reasonIndex) ? reasons[reasonIndex] : "Không rõ"
-        let warning = thermalCode() >= 2 ? "\nMáy đang nóng: giảm số tab, không tiếp tục thử dài hạn khi nhiệt độ cao." : ProcessInfo.processInfo.isLowPowerModeEnabled ? "\nĐang bật tiết kiệm pin: iOS có thể hạn chế chạy nền." : ""
-        let message = "Trạng thái: \(state) · \(reason)\nÂm lượng riêng: \(a.volume_percent)%\n\n0% chỉ tắt tiếng, không dừng player. Mức 0% cần kiểm thử trên thiết bị. Không ảnh hưởng âm lượng game hoặc ứng dụng khác." + warning
-        let alert = UIAlertController(title: "Âm nền Treo (thử nghiệm)", message: message, preferredStyle: .alert)
-        if a.requested != 0 {
-            alert.addAction(UIAlertAction(title: "Tắt âm nền", style: .destructive) { _ in j2me_audio_background_stop() })
-        } else if a.policy == 2 && thermalCode() != 3 {
-            alert.addAction(UIAlertAction(title: "Bật âm nền", style: .default) { _ in
-                let ok = j2me_audio_background_start()
-                NSLog("[JarBoxAudio] user_start=%d", ok)
-            })
-        }
-        // Direct actions avoid presenting another alert while dismissing this one.
-        for percent: Int32 in [0, 1, 5, 15, 35, 70, 100] {
-            let name = percent == 0 ? "0% · Im lặng" : "Âm lượng \(percent)%"
-            let title = percent == a.volume_percent ? name + " ✓" : name
-            alert.addAction(UIAlertAction(title: title, style: .default) { _ in
-                j2me_audio_background_set_volume(percent)
-            })
-        }
-        alert.addAction(UIAlertAction(title: "Đóng", style: .cancel))
-        controller.present(alert, animated: true)
     }
     private static var build: String {
         Bundle.main.object(forInfoDictionaryKey: "JarBoxBuildCommit") as? String ?? "unknown"
@@ -475,79 +371,20 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
         let incidents = defaults.stringArray(forKey: incidentKey) ?? []
         return background + "\n\nRecent lifecycle events (best effort):\n" + incidents.joined(separator: "\n")
     }
-    // Existing export action is the short current-process report.
-    static func showFlight(from controller: UIViewController) {
+    // Single user-facing log: live owner snapshots + bounded lifecycle journal
+    // + last scene transition evidence. No continuous sample timer.
+    static func showLog(from controller: UIViewController, current: String) {
         guard controller.presentedViewController == nil else { return }
-        JarBoxFlightRecorder.shared.export(extra: "") { [weak controller] text in
+        let extra = current + "\n" + environmentLine("current") + "\n\n" + report()
+        JarBoxFlightRecorder.shared.export(extra: extra) { [weak controller] text in
             DispatchQueue.main.async {
                 guard let controller, controller.presentedViewController == nil else { return }
-                presentFlightShare(from: controller, item: text, temporaryFile: nil)
+                let activity = UIActivityViewController(activityItems: [text], applicationActivities: nil)
+                activity.popoverPresentationController?.sourceView = controller.view
+                activity.popoverPresentationController?.sourceRect = CGRect(x: controller.view.bounds.midX, y: controller.view.bounds.midY, width: 1, height: 1)
+                controller.present(activity, animated: true)
             }
         }
-    }
-    static func showFullFlight(from controller: UIViewController) {
-        guard controller.presentedViewController == nil else { return }
-        let extra = report()
-        JarBoxFlightRecorder.shared.export(extra: extra, fullHistory: true) { [weak controller] text in
-            // All compression and file writing happen on the export queue.
-            let input = Data(text.utf8)
-            var length = 0
-            let bytes = input.withUnsafeBytes {
-                jvm_bridge_flight_gzip($0.bindMemory(to: UInt8.self).baseAddress, input.count, &length)
-            }
-            var file: URL?
-            if let bytes {
-                defer { jvm_bridge_flight_gzip_free(bytes) }
-                let url = FileManager.default.temporaryDirectory.appendingPathComponent("JarBoxFlight-\(UUID().uuidString).txt.gz")
-                do {
-                    try Data(bytes: bytes, count: length).write(to: url, options: .atomic)
-                    file = url
-                } catch { try? FileManager.default.removeItem(at: url) }
-            }
-            let exportedFile = file
-            DispatchQueue.main.async {
-                guard let controller, controller.presentedViewController == nil else {
-                    if let exportedFile { try? FileManager.default.removeItem(at: exportedFile) }
-                    return
-                }
-                if let exportedFile {
-                    presentFlightShare(from: controller, item: exportedFile, temporaryFile: exportedFile)
-                } else {
-                    // Lossless fallback when gzip or temporary file creation fails.
-                    presentFlightShare(from: controller, item: text, temporaryFile: nil)
-                }
-            }
-        }
-    }
-    private static func presentFlightShare(from controller: UIViewController, item: Any, temporaryFile: URL?) {
-        let activity = UIActivityViewController(activityItems: [item], applicationActivities: nil)
-        if let temporaryFile {
-            activity.completionWithItemsHandler = { _, _, _, _ in
-                try? FileManager.default.removeItem(at: temporaryFile)
-            }
-        }
-        activity.popoverPresentationController?.sourceView = controller.view
-        activity.popoverPresentationController?.sourceRect = CGRect(x: controller.view.bounds.midX, y: controller.view.bounds.midY, width: 1, height: 1)
-        controller.present(activity, animated: true)
-    }
-    static func clearFlight(from controller: UIViewController) {
-        guard controller.presentedViewController == nil else { return }
-        let alert = UIAlertController(title: "Xóa lịch sử Flight Recorder?", message: "Chỉ xóa hai tệp nhật ký Flight Recorder; dữ liệu game và báo cáo Treo tắt màn hình riêng vẫn được giữ. Phiên hiện tại tiếp tục ghi mẫu mới.", preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "Hủy", style: .cancel))
-        alert.addAction(UIAlertAction(title: "Xóa log", style: .destructive) { _ in
-            JarBoxFlightRecorder.shared.clearHistory { ok in
-                if !ok { NSLog("[JarBoxFlight] clear history failed") }
-            }
-        })
-        controller.present(alert, animated: true)
-    }
-    static func show(from controller: UIViewController) {
-        guard controller.presentedViewController == nil else { return }
-        let text = report()
-        let alert = UIAlertController(title: "Log Treo tắt màn hình", message: text, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "Sao chép", style: .default) { _ in UIPasteboard.general.string = text })
-        alert.addAction(UIAlertAction(title: "Đóng", style: .cancel))
-        controller.present(alert, animated: true)
     }
 }
 

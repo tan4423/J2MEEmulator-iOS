@@ -1517,14 +1517,7 @@ class GameViewController: UIViewController {
     /// On-demand, read-only report. No new sampling timer or game hook.
     func showDeepHeadlessReport(from presenter: UIViewController?) {
         guard let presenter, presenter.presentedViewController == nil else { return }
-        let report = deepHeadlessReport()
-        let alert = UIAlertController(title: "Log JarBox",
-                                      message: report, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "Sao chép", style: .default) { _ in
-            UIPasteboard.general.string = report
-        })
-        alert.addAction(UIAlertAction(title: "Đóng", style: .cancel))
-        presenter.present(alert, animated: true)
+        JarBoxBackgroundDiagnostics.showLog(from: presenter, current: deepHeadlessReport())
     }
 
     func deepHeadlessReport() -> String {

@@ -54,9 +54,6 @@ enum JarBoxGameStorage {
         URL(fileURLWithPath: path).lastPathComponent
     }
 
-
-
-
     nonisolated static func installId(for path: String) -> String {
         let name = exactFileName(for: path)
         let digest = SHA256.hash(data: Data(name.utf8))
@@ -1656,13 +1653,7 @@ class AppsListViewController: UIViewController,
                 self?.showJarBoxOverview()
             },
             UIAction(title: "Log JarBox", image: UIImage(systemName: "doc.text")) { [weak self] _ in
-                guard let self else { return }
-                let reports = self.liveGames.map { $0.deepHeadlessReport() }
-                let message = reports.isEmpty ? "Không có phiên game đang chạy." : reports.joined(separator: "\n\n")
-                let alert = UIAlertController(title: "Log JarBox", message: message, preferredStyle: .alert)
-                alert.addAction(UIAlertAction(title: "Sao chép", style: .default) { _ in UIPasteboard.general.string = message })
-                alert.addAction(UIAlertAction(title: "Đóng", style: .cancel))
-                self.present(alert, animated: true)
+                self?.showJarBoxLog()
             },
             UIAction(title: "Cài đặt", image: UIImage(systemName: "gearshape")) { [weak self] _ in
                 self?.showJarBoxSettings()
@@ -1675,6 +1666,12 @@ class AppsListViewController: UIViewController,
             })
         }
         return UIMenu(title: "JarBox", children: actions)
+    }
+
+    private func showJarBoxLog() {
+        let reports = liveGames.map { $0.deepHeadlessReport() }
+        let message = reports.isEmpty ? "Không có phiên game đang chạy." : reports.joined(separator: "\n\n")
+        JarBoxBackgroundDiagnostics.showLog(from: self, current: message)
     }
 
     private func showJarBoxSettings() {
@@ -2419,7 +2416,6 @@ class AppsListViewController: UIViewController,
                 return UIMenu(children: [UIAction(title: "Không đọc được các tab",
                                                    attributes: .disabled) { _ in }])
             }
-            let isRunning = self.hasNativeGame(for: app.path)
             let stop = self.stopMenu(for: app, tabs: tabs)
             let infoAction = UIAction(title: "Thông tin trò chơi",
                                       image: UIImage(systemName: "info.circle")) { [weak self] _ in
@@ -2496,9 +2492,9 @@ class AppsListViewController: UIViewController,
                                       message: lines.joined(separator: "\n"),
                                       preferredStyle: .alert)
         if let game = activeGame {
-            alert.addAction(UIAlertAction(title: "Sao chép log JarBox", style: .default) { [weak game] _ in
-                guard let game else { return }
-                UIPasteboard.general.string = game.deepHeadlessReport()
+            alert.addAction(UIAlertAction(title: "Log JarBox", style: .default) { [weak self, weak game] _ in
+                guard let self, let game else { return }
+                DispatchQueue.main.async { JarBoxBackgroundDiagnostics.showLog(from: self, current: game.deepHeadlessReport()) }
             })
         }
         alert.addAction(UIAlertAction(title: "Nhật ký save", style: .default) { [weak self] _ in
