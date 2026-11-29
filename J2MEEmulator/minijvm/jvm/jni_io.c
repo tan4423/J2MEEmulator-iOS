@@ -583,10 +583,11 @@ static s32 sock_recv_raw(VmSock *vmsock, mbedtls_net_context *transport, u8 *buf
     // Poll in bounded slices so cancellation remains responsive even with
     // a long Java receive timeout. EINTR/WANT_READ never means a NUL byte.
     s32 remaining = timeout;
-    while (!runtime->thrd_info->is_interrupt) {
+    while (!runtime->thrd_info->is_interrupt &&
+           !(runtime->jvm->session && __atomic_load_n(&runtime->jvm->session->network_stopping,__ATOMIC_ACQUIRE))) {
         s32 ret;
         if (vmsock->non_block) {
-            ret = mbedtls_net_recv(transport, buf, count);
+            ret = jarbox_net_recv_now(transport, buf, count);
         } else {
             s32 wait = 100;
             if (timeout > 0) {
@@ -600,7 +601,9 @@ static s32 sock_recv_raw(VmSock *vmsock, mbedtls_net_context *transport, u8 *buf
             if (ret == MBEDTLS_ERR_SSL_TIMEOUT && timeout > 0)
                 remaining -= wait;
         }
-        if (runtime->thrd_info->is_interrupt) return strict ? -3 : -1;
+        // Bytes already consumed from TCP must be reported to Java.
+        // Cancellation cannot undo kernel progress without losing framing.
+        if (ret<=0 && runtime->thrd_info->is_interrupt) return strict ? -3 : -1;
         if (ret == MBEDTLS_ERR_SSL_TIMEOUT) {
             if (vmsock->non_block) return -2;
             if (timeout > 0 && remaining <= 0) return -2;
@@ -613,7 +616,9 @@ static s32 sock_recv_raw(VmSock *vmsock, mbedtls_net_context *transport, u8 *buf
         }
         if (ret == MBEDTLS_ERR_SSL_WANT_READ) {
             if (vmsock->non_block) return 0;
+#if !defined(__APPLE__) && !defined(__linux__)
             thrd_yield();
+#endif
             continue;
         }
         if (runtime->jvm->session) jbh_io(&runtime->jvm->session->treo_state.game_health,1,ret>0?ret:-1);
@@ -633,6 +638,9 @@ static s32 sock_recv_impl(VmSock *vmsock, u8 *buf, s32 count, Runtime *runtime, 
         return strict?-3:-1;
     mbedtls_net_context transport={0};transport.fd=lease.fd;
     s32 result=sock_recv_raw(vmsock,&transport,buf,count,runtime,strict);
+#if __JVM_OS_IOS__
+    const s32 raw_result=result;
+#endif
     // The HTTP timeout must target this leased fd, not a handle that
     // another thread may already have closed or reconnected.
     if(!strict && result==-2 && jarbox_net_http_fail(2,&transport.fd))result=-1;
@@ -641,8 +649,8 @@ static s32 sock_recv_impl(VmSock *vmsock, u8 *buf, s32 count, Runtime *runtime, 
     if(measure && !runtime->thrd_info->is_stop && !runtime->thrd_info->is_interrupt) {
         JarBoxGameHealth *h=&runtime->jvm->session->treo_state.game_health;
         const uint64_t end=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)/1000000;
-        if(result==-2)jbh_mark(&h->rx_timeout,end,result);
-        else if(result<0)jbh_mark(&h->rx_terminal,end,result);
+        if(raw_result==-2)jbh_mark(&h->rx_timeout,end,raw_result);
+        else if(raw_result<0)jbh_mark(&h->rx_terminal,end,raw_result);
         if(end>=start && end-start>=1000)
             jbh_mark(&h->rx_wait_long,end,(int)(end-start>32767?32767:end-start));
     }

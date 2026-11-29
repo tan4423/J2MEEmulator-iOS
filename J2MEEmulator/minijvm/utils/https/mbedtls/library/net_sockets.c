@@ -822,6 +822,16 @@ static int jarbox_net_recv_ready(int fd,unsigned char *buf,size_t len) {
     return MBEDTLS_ERR_NET_RECV_FAILED;
 }
 #endif
+int jarbox_net_recv_now(void *ctx,unsigned char *buf,size_t len) {
+#if defined(__APPLE__) || defined(__linux__)
+    int fd=((mbedtls_net_context *)ctx)->fd;
+    if(fd<0)return MBEDTLS_ERR_NET_INVALID_CONTEXT;
+    if(!len)return 0;
+    return jarbox_net_recv_ready(fd,buf,len);
+#else
+    return mbedtls_net_recv(ctx,buf,len);
+#endif
+}
 int mbedtls_net_recv_timeout( void *ctx, unsigned char *buf, size_t len,
                       uint32_t timeout )
 {

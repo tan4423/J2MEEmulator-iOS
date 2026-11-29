@@ -57,7 +57,7 @@ static int next(u8 *p, int wait) {
     if (interrupt_after && pos >= interrupt_after) th.is_interrupt = 1;
     return r;
 }
-static int mbedtls_net_recv(NetCtx *ctx, u8 *p, int nbytes) {(void)ctx;(void)nbytes;return next(p,0);}
+static int jarbox_net_recv_now(NetCtx *ctx, u8 *p, int nbytes) {(void)ctx;(void)nbytes;return next(p,0);}
 static int mbedtls_net_recv_timeout(NetCtx *ctx, u8 *p, int nbytes, int wait) {(void)ctx;(void)nbytes;return next(p,wait);}
 static int jarbox_net_send_slice(NetCtx *ctx,const u8 *p,int nbytes,int wait){(void)ctx;(void)p;(void)nbytes;return next(0,wait);}
 static void reset(int a,int b,int c,int d,int size) {
@@ -81,6 +81,8 @@ int main(void) {
     CHECK(sock_recv(&s,b,1,&rt)==-2 && now==250 && maxwait==100);
     reset(MBEDTLS_ERR_SSL_TIMEOUT,1,0,0,2);interrupt_after=1;
     CHECK(sock_recv(&s,b,1,&rt)==-1 && pos==1);
+    reset(1,0,0,0,1);interrupt_after=1;
+    CHECK(sock_recv_impl(&s,b,1,&rt,1)==1 && pos==1 && b[0]==0);
     reset(0,0,0,0,1);
     CHECK(sock_recv(&s,b,1,&rt)==-1 && jarbox_socket_byte_result(-1,0)==-1);
     reset(-99,0,0,0,1);
@@ -101,6 +103,7 @@ int main(void) {
     Session owner={0};vm.session=&owner;owner.network_stopping=1;
     reset(1,0,0,0,1);
     CHECK(sock_send(&s,b,1,&rt)==-1 && pos==0);
+    CHECK(sock_recv_impl(&s,b,1,&rt,1)==-3 && pos==0);
     vm.session=0;
     http_read_ms=25;
     reset(MBEDTLS_ERR_SSL_TIMEOUT,0,0,0,1);
@@ -142,7 +145,8 @@ POLL_MAIN = r"""
 int main(void) {
     int pair[2]; unsigned char b=0;
     if(socketpair(AF_UNIX,SOCK_STREAM,0,pair))return 1;
-    if(jarbox_net_recv_ready(pair[0],&b,1)!=MBEDTLS_ERR_SSL_WANT_READ)return 6;
+    mbedtls_net_context early={pair[0]};
+    if(jarbox_net_recv_now(&early,&b,1)!=MBEDTLS_ERR_SSL_WANT_READ)return 6;
     if(write(pair[1],"q",1)!=1 || jarbox_net_recv_ready(pair[0],&b,1)!=1 || b!='q')return 7;
     if(fcntl(pair[0],F_GETFL)&O_NONBLOCK)return 8;
     int high=fcntl(pair[0],F_DUPFD,FD_SETSIZE+16);

@@ -188,6 +188,8 @@ int mbedtls_net_recv( void *ctx, unsigned char *buf, size_t len );
 int mbedtls_net_send( void *ctx, const unsigned char *buf, size_t len );
 /* Internal cancellation slice, not a Java write deadline. */
 int jarbox_net_send_slice(void *ctx,const unsigned char *buf,size_t len,uint32_t timeout);
+/* Immediate per-call read: never change the descriptor's blocking flags. */
+int jarbox_net_recv_now(void *ctx,unsigned char *buf,size_t len);
 
 /**
  * \brief          Read at most 'len' characters, blocking for at most
