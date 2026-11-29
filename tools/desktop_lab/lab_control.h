@@ -83,6 +83,8 @@ static void ctl_poll(int physical){
         int x=0,y=0,end=0;char key[16]={0};
         const char *state="refused";
         if(!strcmp(req,"status"))state="ok";
+        else if(!strcmp(req,"hotspot start"))state=lab_hot_start()?"ok":"refused";
+        else if(!strcmp(req,"hotspot stop")){lab_hot_finish();state="ok";}
         else if(!strcmp(req,"snapshot"))state=ctl_snapshot()?"ok":"snapshot_failed";
         else if(!strcmp(req,"sleep toggle"))state=queue_sleep_toggle(physical)?"queued":"refused";
         else if(!strcmp(req,"stop")){atomic_store(&stop_requested,1);state="stopping";}

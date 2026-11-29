@@ -1186,14 +1186,23 @@ static inline void treo_native_paint_exit(int token) {
 }
 #endif
 
-#if defined(TREO_HOTSPOT_DIAG) && TREO_HOTSPOT_DIAG && __JVM_OS_IOS__
+#if (defined(TREO_HOTSPOT_DIAG) && TREO_HOTSPOT_DIAG && __JVM_OS_IOS__) || (defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB)
 #include <time.h>
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+#include <stdatomic.h>
+extern _Atomic int jarbox_lab_hot_enabled;
+#endif
 static inline void jarbox_hot_checkpoint(Runtime *r,MethodInfo *m,const u8 *pc) {
     JavaThreadInfo *t=r->thrd_info;
     if (!t || (++t->jarbox_hot_ticks&255u)!=0) return;
     JarBoxSession *s=r->jvm->session;
-    if (!s || r->jvm->jdwp_enable || t->is_stop || t->suspend_count ||
-        jarbox_treo_mode_get(&s->treo_state)!=1) return;
+    if (!s || r->jvm->jdwp_enable || t->is_stop || t->suspend_count) return;
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+    if (!atomic_load_explicit(&jarbox_lab_hot_enabled,memory_order_relaxed) ||
+        !__atomic_load_n(&s->treo_state.angel_sleep_gc,__ATOMIC_ACQUIRE)) return;
+#else
+    if (jarbox_treo_mode_get(&s->treo_state)!=1) return;
+#endif
     struct timespec ts;
     if (clock_gettime(CLOCK_THREAD_CPUTIME_ID,&ts)) {
         __atomic_fetch_add(&s->treo_state.hotspot.invalid,1,__ATOMIC_RELAXED);

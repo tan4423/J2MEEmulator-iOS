@@ -839,6 +839,12 @@ s32 jthread_run(void *para) {
     Utf8String *methodType = utf8_create_c("()V");
     MethodInfo *method = NULL;
     method = find_instance_methodInfo_by_name(jthread, methodName, methodType, runtime);
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+    // One record per worker start, code identity only, no game payload.
+    extern void jarbox_lab_worker_entry(const char *name);
+    jarbox_lab_worker_entry(method && method->_this_class && method->_this_class->name ?
+                            utf8_cstr(method->_this_class->name) : "unknown");
+#endif
 #if _JVM_DEBUG_LOG_LEVEL > 5
     jvm_printf("therad_loader    %s.%s%s  \n", utf8_cstr(method->_this_class->name),
                utf8_cstr(method->name), utf8_cstr(method->descriptor));

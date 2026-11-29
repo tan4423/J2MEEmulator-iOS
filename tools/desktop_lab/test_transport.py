@@ -113,6 +113,8 @@ with socket.socket() as listener:
                         assert c["sleep_gc_active"]==1 and c["sleep_gc_period_ms"]==5000,(b,c)
                         assert 0<=c["gc_cycles"]-b["gc_cycles"]<=1,(b,c)
                         print("LAB_SLEEP_GC_PERIOD_PASS")
+                        assert cmd("profile counters")["state"]=="ok"
+                        assert cmd("hotspot start")["state"]=="ok"
                         # Held allocation exceeds the 3 MiB budget before the 5 s timer.
                         deadline=time.monotonic()+8
                         while True:
@@ -121,6 +123,9 @@ with socket.socket() as listener:
                             assert time.monotonic()<deadline,(b,c)
                             time.sleep(.1)
                         print("LAB_SLEEP_GC_BUDGET_PASS")
+                        assert cmd("hotspot stop")["state"]=="ok"
+                        assert cmd("hotspot start")["state"]=="refused"
+                        assert cmd("profile graph")["state"]=="ok"
                         assert c["paints"]==b["paints"] and c["frames"]==b["frames"],(a,b,c)
                         assert cmd("sleep toggle")["state"]=="queued"
                         deadline=time.monotonic()+8
