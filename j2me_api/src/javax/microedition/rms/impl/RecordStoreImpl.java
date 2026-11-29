@@ -335,15 +335,20 @@ public class RecordStoreImpl extends RecordStore {
 			System.arraycopy(data, offset, recordData, 0, numBytes);
 		}
 
-		int nextRecordID = getNextRecordID();
-		synchronized (recordsLock) {
-			records.put(nextRecordID, recordData);
-			version++;
-			lastModified = System.currentTimeMillis();
-			lastRecordId = nextRecordID;
+		int nextRecordID;
+		// Same lock order as open/close/cache publication: manager -> records.
+		// Reserve the ID and persist as one operation, so close/reopen cannot
+		// detach a record map while a writer still owns it.
+		synchronized (recordStoreManager) {
+			synchronized (recordsLock) {
+				nextRecordID = getNextRecordID();
+				records.put(nextRecordID, recordData);
+				version++;
+				lastModified = System.currentTimeMillis();
+				lastRecordId = nextRecordID;
+			}
+			recordStoreManager.saveRecord(this, nextRecordID);
 		}
-
-		recordStoreManager.saveRecord(this, nextRecordID);
 
 		fireRecordListener(ExtendedRecordListener.RECORD_ADD, nextRecordID);
 
@@ -356,15 +361,17 @@ public class RecordStoreImpl extends RecordStore {
 			throw new RecordStoreNotOpenException();
 		}
 
-		synchronized (recordsLock) {
-			if (records.remove(recordId) == null) {
-				throw new InvalidRecordIDException();
+		synchronized (recordStoreManager) {
+			synchronized (recordsLock) {
+				if (!open) throw new RecordStoreNotOpenException();
+				if (records.remove(recordId) == null) {
+					throw new InvalidRecordIDException();
+				}
+				version++;
+				lastModified = System.currentTimeMillis();
 			}
-			version++;
-			lastModified = System.currentTimeMillis();
+			recordStoreManager.deleteRecord(this, recordId);
 		}
-
-		recordStoreManager.deleteRecord(this, recordId);
 
 		fireRecordListener(ExtendedRecordListener.RECORD_DELETE, recordId);
 	}
@@ -433,16 +440,18 @@ public class RecordStoreImpl extends RecordStore {
 		byte[] recordData = new byte[numBytes];
 		System.arraycopy(newData, offset, recordData, 0, numBytes);
 
-		synchronized (recordsLock) {
-			if (!records.containsKey(recordId)) {
-				throw new InvalidRecordIDException();
+		synchronized (recordStoreManager) {
+			synchronized (recordsLock) {
+				if (!open) throw new RecordStoreNotOpenException();
+				if (!records.containsKey(recordId)) {
+					throw new InvalidRecordIDException();
+				}
+				records.put(recordId, recordData);
+				version++;
+				lastModified = System.currentTimeMillis();
 			}
-			records.put(recordId, recordData);
-			version++;
-			lastModified = System.currentTimeMillis();
+			recordStoreManager.saveRecord(this, recordId);
 		}
-
-		recordStoreManager.saveRecord(this, recordId);
 
 		fireRecordListener(ExtendedRecordListener.RECORD_CHANGE, recordId);
 	}

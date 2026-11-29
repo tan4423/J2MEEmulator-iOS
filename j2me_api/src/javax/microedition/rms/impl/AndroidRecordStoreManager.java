@@ -191,17 +191,19 @@ public class AndroidRecordStoreManager implements RecordStoreManager {
 		evictClosedStore(recordStoreName);
 
 		File dataDir = getDataDir();
-		String prefix = recordStoreName + ".";
+		String headerName = getHeaderFileName(recordStoreName);
 		String[] files = dataDir.list();
-		if (files != null) {
-			for (String name : files) {
-				int dot = name.indexOf('.', prefix.length() + 1);
-				if ((dot == -1 || dot == name.lastIndexOf('.')) && name.startsWith(prefix)) {
-					//noinspection ResultOfMethodCallIgnored
-					new File(dataDir, name).delete();
-				}
+		if (files == null) throw new RecordStoreException("RMS directory unavailable");
+		for (String name : files) {
+			if (isRecordFile(recordStoreName, name)) {
+				File target = new File(dataDir, name);
+				if (target.exists() && !target.delete())
+					throw new RecordStoreException("RMS record delete failed");
 			}
 		}
+		File header = new File(dataDir, headerName);
+		if (header.exists() && !header.delete())
+			throw new RecordStoreException("RMS header delete failed");
 
 		recordStores.remove(recordStoreName);
 		RmsEventLog.note("DELETE_STORE", recordStoreName, -1, -1);
@@ -240,6 +242,10 @@ public class AndroidRecordStoreManager implements RecordStoreManager {
 			recordStoreImpl.readHeader(dis);
 			recordStoreImpl.setOpen();
 		} catch (FileNotFoundException e) {
+			if (headerFile.exists()) {
+				RmsEventLog.note("READ_ERROR", recordStoreName, -1, -1);
+				throw new RecordStoreException("RMS header unreadable; original save preserved");
+			}
 			if (!createIfNecessary) {
 				throw new RecordStoreNotFoundException(recordStoreName);
 			}
@@ -271,11 +277,11 @@ public class AndroidRecordStoreManager implements RecordStoreManager {
 		// never reopen a half-populated in-memory store as if it were valid.
 		synchronized (recordStoreImpl.recordsLock) {
 			File dataDir = getDataDir();
-			String prefix = recordStoreName + ".";
 			String[] files = dataDir.list();
+			if (files == null) throw new RecordStoreException("RMS directory unavailable");
 			if (files != null) {
 				for (String name : files) {
-					if (name.startsWith(prefix) && name.endsWith(RECORD_STORE_RECORD_SUFFIX)) {
+					if (isRecordFile(recordStoreName, name)) {
 						File file = new File(dataDir, name);
 						try (DataInputStream dis = new DataInputStream(new FileInputStream(file))) {
 							recordStoreImpl.readRecord(dis);
@@ -385,6 +391,20 @@ public class AndroidRecordStoreManager implements RecordStoreManager {
 	public int getSizeAvailable(RecordStoreImpl recordStoreImpl) {
 		// TODO should return free space on device
 		return 1024 * 1024;
+	}
+
+	// Exact on-disk grammar: <store>.<positive decimal record ID>.rsr.
+	// Store names may contain dots; prefix-only matches cross store boundaries.
+	private static boolean isRecordFile(String store, String name) {
+		String prefix = store + ".";
+		if (!name.startsWith(prefix) || !name.endsWith(RECORD_STORE_RECORD_SUFFIX)) return false;
+		int start = prefix.length(), end = name.length() - RECORD_STORE_RECORD_SUFFIX.length();
+		if (start >= end || name.charAt(start) == '0') return false;
+		for (int i = start; i < end; i++) {
+			char c = name.charAt(i);
+			if (c < '0' || c > '9') return false;
+		}
+		return true;
 	}
 
 	private String getHeaderFileName(String recordStoreName) {

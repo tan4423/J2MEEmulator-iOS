@@ -134,6 +134,53 @@ public class RmsSmoke {
             }
             return;
         }
+        if ("write-race".equals(mode)) {
+            final RecordStore r = RecordStore.openRecordStore("auto", true);
+            final java.util.Set<Integer> ids = java.util.Collections.synchronizedSet(new java.util.HashSet<Integer>());
+            final java.util.concurrent.atomic.AtomicReference<Throwable> failure =
+                    new java.util.concurrent.atomic.AtomicReference<Throwable>();
+            Thread[] workers = new Thread[4];
+            for (int j = 0; j < workers.length; j++) {
+                final int owner = j;
+                workers[j] = new Thread(new Runnable() {
+                    public void run() {
+                        try {
+                            for (int i = 0; i < 40; i++) {
+                                byte[] data = {(byte)owner, (byte)i};
+                                int id = r.addRecord(data, 0, data.length);
+                                if (!ids.add(id)) throw new AssertionError("duplicate record ID");
+                                r.setRecord(id, data, 0, data.length);
+                            }
+                        } catch (Throwable e) { failure.compareAndSet(null, e); }
+                    }
+                });
+                workers[j].start();
+            }
+            for (Thread worker : workers) worker.join();
+            if (failure.get() != null) throw new AssertionError("write race", failure.get());
+            if (ids.size()!=160 || r.getNumRecords()!=160) throw new AssertionError("lost record");
+            r.closeRecordStore();
+            RecordStore other = RecordStore.openRecordStore("auto.extra", true);
+            other.addRecord(new byte[]{99},0,1);
+            other.closeRecordStore();
+            return;
+        }
+        if ("write-race-read".equals(mode)) {
+            RecordStore r=RecordStore.openRecordStore("auto", false);
+            if (r.getNumRecords()!=160) throw new AssertionError("lost or cross-store record");
+            boolean[][] seen=new boolean[4][40];
+            for (int i=1;i<=160;i++) {
+                byte[] value=r.getRecord(i);
+                if (value.length!=2 || seen[value[0]][value[1]]) throw new AssertionError("corrupt record");
+                seen[value[0]][value[1]]=true;
+            }
+            r.closeRecordStore();
+            RecordStore.deleteRecordStore("auto");
+            RecordStore other=RecordStore.openRecordStore("auto.extra",false);
+            if (other.getNumRecords()!=1 || other.getRecord(1)[0]!=99) throw new AssertionError("neighbor store damaged");
+            other.closeRecordStore();
+            return;
+        }
         if ("cache-race".equals(mode)) {
             final java.util.concurrent.CountDownLatch ready = new java.util.concurrent.CountDownLatch(4);
             final java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
@@ -295,6 +342,15 @@ class RmsPersistenceAuditTest(unittest.TestCase):
         root.mkdir()
         self.run_case(classes, root, "write", "RACE_PRIVATE")
         self.run_case(classes, root, "cache-race", "RACE_PRIVATE")
+
+    def test_concurrent_writes_and_exact_store_names(self):
+        classes = self.compile()
+        root = self.root / "write-race"
+        root.mkdir()
+        self.run_case(classes, root, "write-race")
+        self.run_case(classes, root, "write-race-read")
+        self.assertTrue((root / "rms/auto.extra.1.rsr").is_file())
+        self.assertFalse((root / "rms/auto.rsh").exists())
 
     def test_cache_byte_limit_and_eviction(self):
         classes = self.compile()
