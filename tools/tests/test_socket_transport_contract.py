@@ -20,6 +20,7 @@ typedef int32_t s32;
 typedef int64_t s64;
 typedef uint8_t u8;
 typedef struct { int fd; } NetCtx;
+typedef NetCtx mbedtls_net_context;
 typedef struct { NetCtx contex; s32 rcv_time_out; int non_block; } VmSock;
 typedef struct { int is_interrupt; } Thread;
 typedef struct { int game_health; } Treo;
@@ -27,6 +28,9 @@ typedef struct { Treo treo_state; unsigned network_stopping; } Session;
 typedef struct { Session *session; } VM;
 typedef struct { Thread *thrd_info; VM *jvm; } Runtime;
 static VM vm;
+typedef struct {int fd;void *entry;} JarBoxNetLease;
+static int jarbox_net_acquire(Session *s,int *fd,JarBoxNetLease *l){(void)s;l->fd=*fd;l->entry=0;return *fd>=0;}
+static void jarbox_net_release(JarBoxNetLease *l){l->fd=-1;}
 static void jbh_io(int *h,int rx,int n){(void)h;(void)rx;(void)n;}
 #define MBEDTLS_ERR_SSL_TIMEOUT -10
 #define MBEDTLS_ERR_SSL_WANT_READ -11

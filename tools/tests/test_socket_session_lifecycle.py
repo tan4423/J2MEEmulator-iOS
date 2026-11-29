@@ -120,6 +120,33 @@ int main(void){
     CHECK(jarbox_net_release_owner(b)==2);
     close(peer);close(listener);
     jarbox_session_release(a);jarbox_session_release(b);
+    // Close while an I/O lease exists: descriptor cannot be recycled,
+    // peer is woken, another owner cannot acquire the old connection.
+    a=jarbox_session_create(&va);b=jarbox_session_create(&vb);
+    CHECK(a&&b);
+    int x[2];CHECK(socketpair(AF_UNIX,SOCK_STREAM,0,x)==0);
+    prior=jarbox_net_scope_enter(a,0);
+    CHECK(jarbox_net_register(x[0])==x[0]);
+    jarbox_net_scope_leave(prior);
+    mbedtls_net_context cx={x[0]};
+    JarBoxNetLease readlease,writelease,wrong;
+    CHECK(!jarbox_net_acquire(b,&cx.fd,&wrong));
+    CHECK(jarbox_net_acquire(a,&cx.fd,&readlease));
+    CHECK(jarbox_net_acquire(a,&cx.fd,&writelease));
+    jarbox_net_close_context(&cx,1);
+    CHECK(cx.fd==-1 && fcntl(x[0],F_GETFD)>=0);
+    CHECK(!jarbox_net_acquire(a,&cx.fd,&wrong));
+    CHECK(recv(x[1],&c,1,0)==0 && recv(readlease.fd,&c,1,0)==0);
+    int spare[2];CHECK(socketpair(AF_UNIX,SOCK_STREAM,0,spare)==0);
+    CHECK(spare[0]!=x[0] && spare[1]!=x[0]);
+    jarbox_net_release(&readlease);
+    CHECK(fcntl(x[0],F_GETFD)>=0);
+    jarbox_net_release(&writelease);
+    CHECK(fcntl(x[0],F_GETFD)<0);
+    CHECK(jarbox_net_release_owner(a)==0);
+    CHECK(send(spare[0],"z",1,0)==1 && recv(spare[1],&c,1,0)==1 && c=='z');
+    close(spare[0]);close(spare[1]);close(x[1]);
+    jarbox_session_release(a);jarbox_session_release(b);
     return 0;
 }
 """

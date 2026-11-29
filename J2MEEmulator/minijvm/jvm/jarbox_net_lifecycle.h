@@ -18,6 +18,11 @@ unsigned jarbox_net_release_owner(JarBoxSession *owner);
 int jarbox_net_duplicate_for_tls(int fd);
 // Serialize half-shutdown with context close. No descriptor reuse window.
 int jarbox_net_shutdown_fd(int *fd, int direction);
+/* Borrow a registered descriptor for one native operation. Closing
+ * invalidates the Java handle immediately but defers fd recycling. */
+typedef struct { int fd; void *entry; } JarBoxNetLease;
+int jarbox_net_acquire(JarBoxSession *owner,int *fd,JarBoxNetLease *lease);
+void jarbox_net_release(JarBoxNetLease *lease);
 /* Thread-local, nested request scope; nonzero failure stays sticky until end.
  * No Java references or payloads retained. 1=connect timeout, 2=read timeout. */
 int jarbox_net_http_begin(JarBoxSession *owner, int connect_ms, int read_ms);

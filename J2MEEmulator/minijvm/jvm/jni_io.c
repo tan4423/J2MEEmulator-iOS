@@ -573,7 +573,7 @@ static s32 jarbox_java_socket_shutdown(Runtime *runtime, JClass *clazz) {
  * @param runtime
  * @return
  */
-static s32 sock_recv_raw(VmSock *vmsock, u8 *buf, s32 count, Runtime *runtime, int strict) {
+static s32 sock_recv_raw(VmSock *vmsock, mbedtls_net_context *transport, u8 *buf, s32 count, Runtime *runtime, int strict) {
     if (count == 0) return 0;
     if (count < 0) return -1;
     const s32 scoped_timeout = jarbox_net_http_read_ms();
@@ -586,7 +586,7 @@ static s32 sock_recv_raw(VmSock *vmsock, u8 *buf, s32 count, Runtime *runtime, i
     while (!runtime->thrd_info->is_interrupt) {
         s32 ret;
         if (vmsock->non_block) {
-            ret = mbedtls_net_recv(&vmsock->contex, buf, count);
+            ret = mbedtls_net_recv(transport, buf, count);
         } else {
             s32 wait = 100;
             if (timeout > 0) {
@@ -596,7 +596,7 @@ static s32 sock_recv_raw(VmSock *vmsock, u8 *buf, s32 count, Runtime *runtime, i
                     remaining = (s32)(timeout - elapsed);
                 if (remaining < wait) wait = remaining;
             }
-            ret = mbedtls_net_recv_timeout(&vmsock->contex, buf, count, wait);
+            ret = mbedtls_net_recv_timeout(transport, buf, count, wait);
             if (ret == MBEDTLS_ERR_SSL_TIMEOUT && timeout > 0)
                 remaining -= wait;
         }
@@ -627,7 +627,16 @@ static s32 sock_recv_impl(VmSock *vmsock, u8 *buf, s32 count, Runtime *runtime, 
     const int measure=count>0 && !vmsock->non_block && runtime->jvm->session;
     const uint64_t start=measure?clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)/1000000:0;
 #endif
-    s32 result=sock_recv_raw(vmsock,buf,count,runtime,strict);
+    if(count<=0)return count==0?0:-1;
+    JarBoxNetLease lease;
+    if(!jarbox_net_acquire(runtime->jvm->session,&vmsock->contex.fd,&lease))
+        return strict?-3:-1;
+    mbedtls_net_context transport={0};transport.fd=lease.fd;
+    s32 result=sock_recv_raw(vmsock,&transport,buf,count,runtime,strict);
+    // The HTTP timeout must target this leased fd, not a handle that
+    // another thread may already have closed or reconnected.
+    if(!strict && result==-2 && jarbox_net_http_fail(2,&transport.fd))result=-1;
+    jarbox_net_release(&lease);
 #if __JVM_OS_IOS__
     if(measure && !runtime->thrd_info->is_stop && !runtime->thrd_info->is_interrupt) {
         JarBoxGameHealth *h=&runtime->jvm->session->treo_state.game_health;
@@ -641,20 +650,15 @@ static s32 sock_recv_impl(VmSock *vmsock, u8 *buf, s32 count, Runtime *runtime, 
     return result;
 }
 static s32 sock_recv(VmSock *vmsock, u8 *buf, s32 count, Runtime *runtime) {
-    s32 result = sock_recv_impl(vmsock, buf, count, runtime, 0);
-    // Legacy GCF bulk-read loops subtract -2 from their progress counter.
-    // Stop that transport with EOF; the enclosing HTTP Java scope raises
-    // the actual timeout and discards partial data, never a successful body.
-    if (result == -2 && jarbox_net_http_fail(2, &vmsock->contex.fd)) return -1;
-    return result;
+    return sock_recv_impl(vmsock, buf, count, runtime, 0);
 }
 
-static s32 sock_send(VmSock *vmsock, const u8 *buf, s32 count, Runtime *runtime) {
+static s32 sock_send_raw(VmSock *vmsock, mbedtls_net_context *transport, const u8 *buf, s32 count, Runtime *runtime) {
     if (count == 0) return 0;
     if (count < 0 || jarbox_net_http_status()) return -1;
     while (!runtime->thrd_info->is_interrupt &&
            !(runtime->jvm->session && __atomic_load_n(&runtime->jvm->session->network_stopping,__ATOMIC_ACQUIRE))) {
-        s32 ret = jarbox_net_send_slice(&vmsock->contex, buf, count, vmsock->non_block?0:100);
+        s32 ret = jarbox_net_send_slice(transport, buf, count, vmsock->non_block?0:100);
         if (ret == MBEDTLS_ERR_SSL_WANT_WRITE) {
             if (vmsock->non_block) return 0;
 #if !defined(__APPLE__) && !defined(__linux__)
@@ -676,6 +680,15 @@ static s32 sock_send(VmSock *vmsock, const u8 *buf, s32 count, Runtime *runtime)
     return -1;
 }
 
+static s32 sock_send(VmSock *vmsock, const u8 *buf, s32 count, Runtime *runtime) {
+    if(count<=0)return count==0?0:-1;
+    JarBoxNetLease lease;
+    if(!jarbox_net_acquire(runtime->jvm->session,&vmsock->contex.fd,&lease))return -1;
+    mbedtls_net_context transport={0};transport.fd=lease.fd;
+    s32 result=sock_send_raw(vmsock,&transport,buf,count,runtime);
+    jarbox_net_release(&lease);
+    return result;
+}
 static int jarbox_socket_range_valid(s32 capacity, s32 offset, s32 count) {
     return capacity >= 0 && offset >= 0 && count >= 0 &&
            offset <= capacity && count <= capacity - offset;
@@ -860,8 +873,12 @@ s32 org_mini_net_SocketNative_available0(Runtime *runtime, JClass *clazz) {
     s32 available = 0;
     if (jarbox_net_byte_array(vmarr,sizeof(VmSock))) {
         VmSock *sock = (VmSock *)vmarr->arr_body;
-        if(sock->contex.fd>=0) JBN_WORKER(runtime);
-        available = jarbox_socket_bytes_available(sock->contex.fd);
+        JarBoxNetLease lease;
+        if(jarbox_net_acquire(runtime->jvm->session,&sock->contex.fd,&lease)) {
+            JBN_WORKER(runtime);
+            available = jarbox_socket_bytes_available(lease.fd);
+            jarbox_net_release(&lease);
+        }
 #if defined(__APPLE__)
         if (available > 0 &&
             !__atomic_exchange_n(&sock->net_available_once, 1, __ATOMIC_RELAXED)) {
@@ -898,7 +915,9 @@ s32 org_mini_net_SocketNative_close0(Runtime *runtime, JClass *clazz) {
         jvm_bridge_note_net_trace(event);
     }
 #endif
+    jthread_block_enter(runtime);
     mbedtls_net_free(ctx);
+    jthread_block_exit(runtime);
 #if _JVM_DEBUG_LOG_LEVEL > 5
     invoke_deepth(runtime);
     jvm_printf("org_mini_net_SocketNative_close0  \n");

@@ -112,6 +112,7 @@ typedef struct JarBoxNetFd {
     struct JarBoxNetFd *next;
     JarBoxSession *owner;
     int fd;
+    unsigned leases, closing;
 } JarBoxNetFd;
 static JarBoxNetFd *jarbox_net_fds;
 static pthread_mutex_t jarbox_net_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -196,6 +197,7 @@ static int jarbox_net_register(int fd) {
     }
     entry->owner = jarbox_net_scope.owner;
     entry->fd = fd;
+    entry->leases=entry->closing=0;
     entry->next = jarbox_net_fds;
     jarbox_net_fds = entry;
     pthread_mutex_unlock(&jarbox_net_lock);
@@ -208,6 +210,40 @@ static int jarbox_net_socket(int family, int type, int protocol) {
     }
     return jarbox_net_register((int)socket(family, type, protocol));
 }
+int jarbox_net_acquire(JarBoxSession *owner,int *fd,JarBoxNetLease *lease) {
+    *lease=(JarBoxNetLease){-1,NULL};
+    if(!fd)return 0;
+    pthread_mutex_lock(&jarbox_net_lock);
+    int value=*fd;
+    if(value>=0 && !jarbox_net_owner_stopped(owner)) {
+        JarBoxNetFd *p=jarbox_net_fds;
+        while(p && p->fd!=value)p=p->next;
+        if(p && p->owner==owner && !p->closing && p->leases<UINT_MAX) {
+            ++p->leases;lease->fd=value;lease->entry=p;
+        } else if(!p && !owner) {
+            // Non-VM callers retain the historical unmanaged contract.
+            lease->fd=value;
+        }
+    }
+    pthread_mutex_unlock(&jarbox_net_lock);
+    return lease->fd>=0;
+}
+void jarbox_net_release(JarBoxNetLease *lease) {
+    JarBoxNetFd *entry=lease->entry;
+    *lease=(JarBoxNetLease){-1,NULL};
+    if(!entry)return;
+    int fd=-1;
+    pthread_mutex_lock(&jarbox_net_lock);
+    if(--entry->leases==0 && entry->closing) {
+        JarBoxNetFd **p=&jarbox_net_fds;
+        while(*p && *p!=entry)p=&(*p)->next;
+        if(*p) {
+            *p=entry->next;fd=entry->fd;free(entry);
+        }
+    }
+    pthread_mutex_unlock(&jarbox_net_lock);
+    if(fd>=0)close(fd);
+}
 static void jarbox_net_close_context(mbedtls_net_context *ctx, int shutdown_first) {
     pthread_mutex_lock(&jarbox_net_lock);
     int fd = ctx->fd;
@@ -217,10 +253,17 @@ static void jarbox_net_close_context(mbedtls_net_context *ctx, int shutdown_firs
         while (*p && (*p)->fd != fd) p = &(*p)->next;
         if (*p) {
             JarBoxNetFd *entry = *p;
-            *p = entry->next;
-            free(entry);
+            if(entry->leases) {
+                entry->closing=1;
+                // Wake the outstanding syscall before deferring close.
+                shutdown(fd,SHUT_RDWR);
+                fd=-1;
+            } else {
+                *p = entry->next;
+                free(entry);
+            }
         }
-        if (shutdown_first) shutdown(fd, SHUT_RDWR);
+        if (shutdown_first && fd>=0) shutdown(fd, SHUT_RDWR);
     }
     pthread_mutex_unlock(&jarbox_net_lock);
     // SO_LINGER can make close slow. Never hold the global registry lock
@@ -256,8 +299,12 @@ unsigned jarbox_net_release_owner(JarBoxSession *owner) {
     while (*p) {
         JarBoxNetFd *entry = *p;
         if (entry->owner != owner) { p = &entry->next; continue; }
-        *p = entry->next;
         shutdown(entry->fd, SHUT_RDWR);
+        if(entry->leases) {
+            // Normally impossible after worker drain; fail safe anyway.
+            entry->closing=1;p=&entry->next;continue;
+        }
+        *p = entry->next;
         entry->next = detached;
         detached = entry;
         ++count;
@@ -278,7 +325,7 @@ int jarbox_net_duplicate_for_tls(int fd) {
     pthread_mutex_lock(&jarbox_net_lock);
     JarBoxNetFd *p = jarbox_net_fds;
     while (p && p->fd != fd) p = p->next;
-    int copy = jarbox_net_scope.owner && (!p || p->owner != jarbox_net_scope.owner)
+    int copy = jarbox_net_scope.owner && (!p || p->owner != jarbox_net_scope.owner || p->closing)
                ? -1 : dup(fd);
     pthread_mutex_unlock(&jarbox_net_lock);
     return jarbox_net_register(copy);
@@ -344,6 +391,10 @@ void jarbox_net_scope_leave(JarBoxNetScope prior) { (void)prior; }
 unsigned jarbox_net_stop_owner(JarBoxSession *owner) { (void)owner; return 0; }
 unsigned jarbox_net_release_owner(JarBoxSession *owner) { (void)owner; return 0; }
 int jarbox_net_duplicate_for_tls(int fd) { return fd; }
+int jarbox_net_acquire(JarBoxSession *owner,int *fd,JarBoxNetLease *lease) {
+    (void)owner;*lease=(JarBoxNetLease){fd?*fd:-1,NULL};return lease->fd>=0;
+}
+void jarbox_net_release(JarBoxNetLease *lease) {*lease=(JarBoxNetLease){-1,NULL};}
 int jarbox_net_shutdown_fd(int *fd, int direction) {
     return fd && *fd >= 0 ? shutdown(*fd, direction) : -1;
 }
