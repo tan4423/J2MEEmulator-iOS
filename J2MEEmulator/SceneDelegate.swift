@@ -197,6 +197,7 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
     private static var starts: [(UInt64, JarBoxBackgroundSample?)] = []
     private static var audioStart = JarBoxBackgroundAudioSnapshot()
     private static var environmentStart = ""
+    private static var energyStart = ""
     private static var powerEvidence = JarBoxPowerEvidence()
     private static var observers: [NSObjectProtocol] = []
     private static func thermalCode() -> Int {
@@ -243,6 +244,7 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
         // Keep all exported diagnostics scoped to the current app process.
         UserDefaults.standard.removeObject(forKey: key)
         UserDefaults.standard.removeObject(forKey: incidentKey)
+        _ = JarBoxGameStorage.auditRunStartMillis
         JarBoxFlightRecorder.shared.boot(build: build, model: machineIdentifier(), os: UIDevice.current.systemVersion)
         let center = NotificationCenter.default
         for name in [ProcessInfo.thermalStateDidChangeNotification, Notification.Name.NSProcessInfoPowerStateDidChange] {
@@ -295,8 +297,8 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
             return (token, ok ? point : nil)
         }
         let ids = starts.map { String($0.0) }.joined(separator: ",")
-        let qos = starts.map { energyLine($0.0, "begin") }.joined(separator: "\n")
-        save("JarBox Background v1\nbuild=\(build)\nstatus=INCOMPLETE_NO_RESUME_RECORDED\nentered=\(entered!)\nvisible_token=\(visible)\ntokens=\(ids)\n\(audioLine("begin", audioStart))\n\(environmentStart)\n\(qos)")
+        energyStart = starts.map { energyLine($0.0, "begin") }.joined(separator: "\n")
+        save("JarBox Background v1\nbuild=\(build)\nstatus=INCOMPLETE_NO_RESUME_RECORDED\nentered=\(entered!)\nvisible_token=\(visible)\ntokens=\(ids)\n\(audioLine("begin", audioStart))\n\(environmentStart)\n\(energyStart)")
     }
     private static func energyLine(_ token: UInt64, _ phase: String) -> String {
         var state = JarBoxTreoSnapshot()
@@ -318,7 +320,7 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
         powerEvidence.observe(thermal: thermalCode(), lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
         var lines = ["JarBox Background v1", "build=\(build)", "status=RETURNED",
                      "device_model=\(machineIdentifier()),ios=\(UIDevice.current.systemVersion),physical_ram_bytes=\(ProcessInfo.processInfo.physicalMemory)",
-                     environmentStart, environmentLine("end"), "power_observations:" + powerEvidence.log,
+                     environmentStart, environmentLine("end"), energyStart, "power_observations:" + powerEvidence.log,
                      "source=\(visible == 0 ? "library" : "game")", "visible_token=\(visible)",
                      "wall_seconds=\(seconds)", "sessions=\(starts.count)",
                      audioLine("begin", audioStart),

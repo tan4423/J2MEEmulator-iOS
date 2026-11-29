@@ -494,6 +494,12 @@ enum JarBoxGameStorage {
         }
     }
 
+    // Reset only known metadata logs, once per root in this app process.
+    // SESSION_START calls this before the Java worker opens the RMS logger.
+    nonisolated static let auditRunStartMillis = Int64(Date().timeIntervalSince1970 * 1000)
+    nonisolated private static let auditLock = NSLock()
+    nonisolated(unsafe) private static var auditRoots = Set<String>()
+
     // Metadata only: never save RMS bodies, passwords or arbitrary game text.
     // Records are bounded and appended only on lifecycle/settings actions.
     nonisolated static func appendSettingEvent(jarPath: String, documents: String,
@@ -506,6 +512,14 @@ enum JarBoxGameStorage {
                                        cloneID: cloneID)
             let logPath = (root as NSString).appendingPathComponent("settings-events.log")
             let fm = FileManager.default
+            auditLock.lock()
+            defer { auditLock.unlock() }
+            if auditRoots.insert(root).inserted {
+                for name in ["rms-events.log", "settings-events.log"] {
+                    let old = (root as NSString).appendingPathComponent(name)
+                    if fm.fileExists(atPath: old) { try? fm.removeItem(atPath: old) }
+                }
+            }
             if !fm.fileExists(atPath: logPath) {
                 _ = fm.createFile(atPath: logPath, contents: nil)
             }
@@ -2118,7 +2132,12 @@ class AppsListViewController: UIViewController,
                   let contents = try? String(contentsOfFile: path, encoding: .utf8)
             else { continue }
             for row in contents.split(separator: "\n", omittingEmptySubsequences: true) {
-                entries.append(String(row))
+                // Roots not yet opened in this process may still have an old
+                // bounded audit file; never mix it into this run's report.
+                let timestamp = Int64(row.split(separator: "\t").first ?? "") ?? 0
+                if timestamp >= JarBoxGameStorage.auditRunStartMillis {
+                    entries.append(String(row))
+                }
             }
         }
         // Both sources start with Unix milliseconds. Nothing is polled
