@@ -63,6 +63,15 @@ public class EventQueue implements Runnable {
         }
     }
 
+    // Internal scheduler transition: wake the emulator's own idle worker
+    // once, without enqueuing a game event or changing the wait predicate.
+    // miniJVM's Object.wait exit checkpoint applies/restores owner QoS.
+    public void schedulingPolicyChanged() {
+        synchronized (queue) {
+            if (enabled && !stopped && thread != null) queue.notifyAll();
+        }
+    }
+
     public boolean isEmpty() {
         synchronized (queue) { return queue.isEmpty(); }
     }

@@ -54,9 +54,17 @@ public class Display {
             setCurrentInternal(sleepScreen, before, true, true);
         }
     }
+    // Only the Display event loop consumes this marker. Native owner
+    // transitions already wake Display; no new timer or game callback.
+    private int lastEventQueueEnergyIntent = -1;
+
     private void reconcileSleepIntent() {
         int requested = NativeBridge.angelSleepRequested();
         if (requested < 0) return; // desktop H remains independent
+        if (lastEventQueueEnergyIntent != requested) {
+            lastEventQueueEnergyIntent = requested;
+            eventQueue.schedulingPolicyChanged();
+        }
         boolean asleep = current != null && current == sleepScreen;
         if (asleep && requested != 0) {
             // A parked game can later choose a GameCanvas or an explicit buffer

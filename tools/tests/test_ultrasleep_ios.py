@@ -18,6 +18,14 @@ class UltraSleepIOSTest(unittest.TestCase):
         self.assertIn("synchronized (screenChange) { target = sleepSaved; }",reconcile)
         self.assertIn("!((Canvas)target).sleepEligible()",reconcile)
         self.assertIn("if ((requested != 0) != asleep) toggleSleep();",reconcile)
+        self.assertIn("if (lastEventQueueEnergyIntent != requested)",reconcile)
+        self.assertIn("eventQueue.schedulingPolicyChanged();",reconcile)
+        self.assertLess(reconcile.index("eventQueue.schedulingPolicyChanged();"),reconcile.index("boolean asleep"))
+        q=(ROOT/"j2me_api/src/javax/microedition/lcdui/event/EventQueue.java").read_text()
+        signal=q.split("public void schedulingPolicyChanged() {",1)[1].split("\n    }",1)[0]
+        self.assertIn("queue.notifyAll()",signal)
+        self.assertNotIn("postEvent",signal)
+        self.assertNotIn("interrupt",signal)
     def test_logical_display_identity_and_physical_visibility(self):
         d=(ROOT/"j2me_api/src/javax/microedition/lcdui/Display.java").read_text()
         v=(ROOT/"j2me_api/src/javax/microedition/lcdui/Displayable.java").read_text()

@@ -63,6 +63,26 @@ public class QueueStress {
         q.postEvent(new Probe(resumed::countDown));await(resumed);
         q.stopProcessing();
         check(entered.get()==left.get(),"immediate event lifecycle");
+        // A scheduler-only notification must return the existing idle
+        // worker from wait without posting any game event.
+        q.startProcessing();
+        java.lang.reflect.Field workerField=EventQueue.class.getDeclaredField("thread");
+        workerField.setAccessible(true);
+        Thread worker=(Thread)workerField.get(q);
+        java.lang.management.ThreadMXBean mx=java.lang.management.ManagementFactory.getThreadMXBean();
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+        while(worker.getState()!=Thread.State.WAITING && System.nanoTime()<deadline) Thread.sleep(1);
+        check(worker.getState()==Thread.State.WAITING,"worker not idle");
+        long waits=mx.getThreadInfo(worker.getId()).getWaitedCount();
+        int previousCount=count.get();
+        q.schedulingPolicyChanged();
+        deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+        while((worker.getState()!=Thread.State.WAITING || mx.getThreadInfo(worker.getId()).getWaitedCount()<=waits)
+                && System.nanoTime()<deadline) Thread.sleep(1);
+        check(worker.getState()==Thread.State.WAITING && mx.getThreadInfo(worker.getId()).getWaitedCount()>waits,
+                "policy notification did not wake and repark");
+        check(q.isEmpty() && count.get()==previousCount,"scheduler generated game event");
+        q.stopProcessing();
         EventQueue a=new EventQueue(),b=new EventQueue();
         a.startProcessing(); b.startProcessing();
         a.stopProcessing();
