@@ -1638,7 +1638,7 @@ class AppsListViewController: UIViewController,
     func collectionView(_ collectionView: UICollectionView,
                         willEndContextMenu configuration: UIContextMenuConfiguration,
                         animator: UIContextMenuInteractionAnimating?) {
-        let finished = { [weak self] in
+        let finished: () -> Void = { [weak self] in
             self?.contextMenuVisible = false
         }
         if let animator { animator.addCompletion(finished) } else { finished() }
