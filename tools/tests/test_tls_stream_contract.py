@@ -56,5 +56,18 @@ class TLSStreamContractTest(unittest.TestCase):
             c.write_text(PRE+source[start:]+MAIN)
             subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror",str(c),"-o",str(exe)],check=True,timeout=30)
             subprocess.run([str(exe)],check=True,timeout=10)
+    def test_native_wrap_lease_and_array_contract(self):
+        source=(ROOT/"J2MEEmulator/minijvm/jvm/jni_io.c").read_text()
+        wrap=source.split("s32 org_mini_net_SocketNative_sslc_wrap(",1)[1].split("\n}",1)[0]
+        self.assertIn("jarbox_net_c_string(host_arr,2,1024)",wrap)
+        self.assertLess(wrap.index("jarbox_net_acquire"),wrap.index("ret=sslc_wrap"))
+        self.assertLess(wrap.index("ret=sslc_wrap"),wrap.index("jarbox_net_release"))
+        self.assertIn("lease.fd,host_arr->arr_body",wrap)
+        for name in ("sslc_read","sslc_write"):
+            body=source.split("s32 org_mini_net_SocketNative_"+name+"(",1)[1].split("\n}",1)[0]
+            self.assertIn("jarbox_net_byte_array(data_arr,0)",body)
+        connect=source.split("static s32 jarbox_socket_connect(",1)[1].split("\n}",1)[0]
+        self.assertIn("setsockopt(lease.fd,IPPROTO_TCP,TCP_NODELAY",connect)
+        self.assertLess(connect.index("setsockopt(lease.fd"),connect.index("jthread_block_exit(runtime)"))
 if __name__=="__main__":
     unittest.main()

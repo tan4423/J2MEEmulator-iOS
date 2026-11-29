@@ -46,7 +46,9 @@ class SocketAvailabilityTest(unittest.TestCase):
         source = SOURCE.read_text(encoding="utf-8")
         body = source[source.index("s32 org_mini_net_SocketNative_available0("):
                       source.index("s32 org_mini_net_SocketNative_close0(", source.index("s32 org_mini_net_SocketNative_available0("))]
-        self.assertIn("jarbox_socket_bytes_available(sock->contex.fd)", body)
+        self.assertIn("jarbox_socket_bytes_available(lease.fd)", body)
+        self.assertIn("jarbox_net_acquire",body)
+        self.assertIn("jarbox_net_release",body)
         self.assertIn("tcp_first_available:has_pending_bytes", body)
         self.assertNotIn("push_int(runtime->stack, 0)", body)
 

@@ -515,6 +515,17 @@ static s32 jarbox_socket_connect(Runtime *runtime, s32 timeout_ms, int strict) {
         }
 #if defined(__APPLE__)
         const int connect_errno = ret == 0 ? 0 : errno;
+        // Configure low-latency mode before returning to Java. The leased
+        // descriptor cannot be recycled while setsockopt is running.
+        if(ret==0 && proto==MBEDTLS_NET_PROTO_TCP) {
+            JarBoxNetLease lease;
+            if(jarbox_net_acquire(runtime->jvm->session,&ctx->fd,&lease)) {
+                int enabled=1;
+                int result=setsockopt(lease.fd,IPPROTO_TCP,TCP_NODELAY,&enabled,sizeof(enabled));
+                jarbox_net_release(&lease);
+                fprintf(stderr,"[J2ME NET] TCP_NODELAY %s\n",result==0?"enabled":"not applied");
+            }
+        }
 #endif
         jthread_block_exit(runtime);
 #if defined(__APPLE__)
@@ -529,17 +540,7 @@ static s32 jarbox_socket_connect(Runtime *runtime, s32 timeout_ms, int strict) {
             jvm_bridge_note_net_trace(event);
         }
 #endif
-#if defined(__APPLE__)
-        // Apply only to successfully connected outbound TCP sockets. Keep the
-        // original connection usable if the OS rejects the latency option.
-        if (ret == 0 && proto == MBEDTLS_NET_PROTO_TCP) {
-            int enabled = 1;
-            int result = setsockopt(ctx->fd, IPPROTO_TCP, TCP_NODELAY,
-                                    &enabled, sizeof(enabled));
-            fprintf(stderr, "[J2ME NET] TCP_NODELAY %s\n",
-                    result == 0 ? "enabled" : "not applied");
-        }
-#endif
+
 #if _JVM_DEBUG_LOG_LEVEL > 5
         invoke_deepth(runtime);
         jvm_printf("org_mini_net_SocketNative_open0  \n");
@@ -1089,7 +1090,7 @@ s32 org_mini_net_SocketNative_sslc_construct_entry(Runtime *runtime, JClass *cla
 s32 org_mini_net_SocketNative_sslc_init(Runtime *runtime, JClass *clazz) {
     s32 v = -1;
     Instance *jbyte_arr = (Instance *) localvar_getRefer(runtime->localvar, 0);
-    if (jbyte_arr && jbyte_arr->arr_length >= (s32)sizeof(SSLC_Entry)) {
+    if (jarbox_net_byte_array(jbyte_arr,sizeof(SSLC_Entry))) {
         v = sslc_init((SSLC_Entry *) jbyte_arr->arr_body);
     }
     push_int(runtime->stack, v);
@@ -1105,18 +1106,21 @@ s32 org_mini_net_SocketNative_sslc_wrap(Runtime *runtime, JClass *clazz) {
     Instance *jbyte_arr = (Instance *) localvar_getRefer(runtime->localvar, 0);
     Instance *conn_arr = (Instance *) localvar_getRefer(runtime->localvar, 1);
     Instance *host_arr = (Instance *) localvar_getRefer(runtime->localvar, 2);
-    if (jbyte_arr && jbyte_arr->arr_length >= (s32)sizeof(SSLC_Entry) &&
-        conn_arr && conn_arr->arr_length >= (s32)sizeof(VmSock) && host_arr &&
-        host_arr->arr_length > 1 && host_arr->arr_body[host_arr->arr_length - 1] == '\0') {
+    if (jarbox_net_byte_array(jbyte_arr,sizeof(SSLC_Entry)) &&
+        jarbox_net_byte_array(conn_arr,sizeof(VmSock)) &&
+        jarbox_net_c_string(host_arr,2,1024)) {
         VmSock *vmsock = (VmSock *) conn_arr->arr_body;
-        mbedtls_net_context *ctx = &vmsock->contex;
-        JarBoxNetScope prior = jarbox_net_scope_enter(runtime->jvm->session, 0);
+        JarBoxNetLease lease;
         JBN_WORKER(runtime);
         jthread_block_enter(runtime);
-        ret = sslc_wrap((SSLC_Entry *) jbyte_arr->arr_body, ctx->fd, host_arr->arr_body);
-        if (ret < 0) sslc_close((SSLC_Entry *)jbyte_arr->arr_body);
+        if(jarbox_net_acquire(runtime->jvm->session,&vmsock->contex.fd,&lease)) {
+            JarBoxNetScope prior=jarbox_net_scope_enter(runtime->jvm->session,0);
+            ret=sslc_wrap((SSLC_Entry *)jbyte_arr->arr_body,lease.fd,host_arr->arr_body);
+            if(ret<0)sslc_close((SSLC_Entry *)jbyte_arr->arr_body);
+            jarbox_net_scope_leave(prior);
+            jarbox_net_release(&lease);
+        }
         jthread_block_exit(runtime);
-        jarbox_net_scope_leave(prior);
     }
     push_int(runtime->stack, ret);
 #if _JVM_DEBUG_LOG_LEVEL > 5
@@ -1131,10 +1135,8 @@ s32 org_mini_net_SocketNative_sslc_connect(Runtime *runtime, JClass *clazz) {
     Instance *jbyte_arr = (Instance *) localvar_getRefer(runtime->localvar, 0);
     Instance *host_arr = (Instance *) localvar_getRefer(runtime->localvar, 1);
     Instance *port_arr = (Instance *) localvar_getRefer(runtime->localvar, 2);
-    if (jbyte_arr && jbyte_arr->arr_length >= (s32)sizeof(SSLC_Entry) && host_arr && port_arr &&
-        host_arr->arr_length > 1 && port_arr->arr_length > 1 &&
-        host_arr->arr_body[host_arr->arr_length - 1] == '\0' &&
-        port_arr->arr_body[port_arr->arr_length - 1] == '\0') {
+    if (jarbox_net_byte_array(jbyte_arr,sizeof(SSLC_Entry)) &&
+        jarbox_net_c_string(host_arr,2,1024) && jarbox_net_c_string(port_arr,2,6)) {
         JarBoxNetScope prior = jarbox_net_scope_enter(runtime->jvm->session, 0);
         JBN_WORKER(runtime);
         jthread_block_enter(runtime);
@@ -1154,7 +1156,7 @@ s32 org_mini_net_SocketNative_sslc_connect(Runtime *runtime, JClass *clazz) {
 s32 org_mini_net_SocketNative_sslc_close(Runtime *runtime, JClass *clazz) {
     s32 ret = -1;
     Instance *jbyte_arr = (Instance *) localvar_getRefer(runtime->localvar, 0);
-    if (jbyte_arr && jbyte_arr->arr_length >= (s32)sizeof(SSLC_Entry)) {
+    if (jarbox_net_byte_array(jbyte_arr,sizeof(SSLC_Entry))) {
         jthread_block_enter(runtime);
         ret = sslc_close((SSLC_Entry *) jbyte_arr->arr_body);
         jthread_block_exit(runtime);
@@ -1173,7 +1175,7 @@ s32 org_mini_net_SocketNative_sslc_read(Runtime *runtime, JClass *clazz) {
     Instance *data_arr = (Instance *) localvar_getRefer(runtime->localvar, 1);
     s32 offset = localvar_getInt(runtime->localvar, 2);
     s32 len = localvar_getInt(runtime->localvar, 3);
-    if (jbyte_arr && jbyte_arr->arr_length >= (s32)sizeof(SSLC_Entry) && data_arr &&
+    if (jarbox_net_byte_array(jbyte_arr,sizeof(SSLC_Entry)) && jarbox_net_byte_array(data_arr,0) &&
         jarbox_socket_range_valid(data_arr->arr_length, offset, len)) {
         if (len == 0) { push_int(runtime->stack, 0); return 0; }
         JBN_WORKER(runtime);
@@ -1196,7 +1198,7 @@ s32 org_mini_net_SocketNative_sslc_write(Runtime *runtime, JClass *clazz) {
     Instance *data_arr = (Instance *) localvar_getRefer(runtime->localvar, 1);
     s32 offset = localvar_getInt(runtime->localvar, 2);
     s32 len = localvar_getInt(runtime->localvar, 3);
-    if (jbyte_arr && jbyte_arr->arr_length >= (s32)sizeof(SSLC_Entry) && data_arr &&
+    if (jarbox_net_byte_array(jbyte_arr,sizeof(SSLC_Entry)) && jarbox_net_byte_array(data_arr,0) &&
         jarbox_socket_range_valid(data_arr->arr_length, offset, len)) {
         if (len == 0) { push_int(runtime->stack, 0); return 0; }
         JBN_WORKER(runtime);
