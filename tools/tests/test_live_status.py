@@ -52,6 +52,16 @@ class LiveStatusTest(unittest.TestCase):
         self.assertIn("let rows = statusTabRows()", overview)
         self.assertIn("jvm_bridge_session_is_active_for_token($0.token) != 0", overview)
 
+    def test_energy_status_reuses_existing_snapshot(self):
+        source = LIB.read_text(encoding="utf-8")
+        body = method(source, "@objc private func refreshEnergyStatus()")
+        for field in ("sleep_requested", "sleep_active", "energy_java_utility", "energy_gc_utility", "energy_runner_utility"):
+            self.assertIn(field, body)
+        self.assertIn("jvm_bridge_treo_snapshot_for_token(row.token, &state)", body)
+        self.assertNotIn("Timer(", body)
+        self.assertNotIn("treo_process_cpu_seconds()", body)
+        self.assertIn("refreshEnergyStatus()", method(source, "private func refreshStatus()"))
+
     def test_native_snapshot_reads_existing_gc_samples_through_token_lease(self):
         gc = GC.read_text(encoding="utf-8")
         self.assertEqual(gc.count("__atomic_store_n(&collector->jarbox_status_heap_sample,"), 2)

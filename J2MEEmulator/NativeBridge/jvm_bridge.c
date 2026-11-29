@@ -382,6 +382,27 @@ static pthread_mutex_t g_bridge_lifecycle_lock = PTHREAD_MUTEX_INITIALIZER;
 // Lock order: focus transition -> lifecycle -> registry. Never hold this
 // mutex while joining Java threads or waiting for the heap lease gate.
 static pthread_mutex_t g_bridge_focus_transition_lock = PTHREAD_MUTEX_INITIALIZER;
+// Scene visibility is independent of the retained focus token. Default
+// hidden until UIKit reports active. Transitions and RUNNING publication
+// use the same focus lock, so a late startup cannot miss Sleep.
+static atomic_int g_bridge_scene_active = 0;
+static _Thread_local int g_bridge_dedicated_runner = 0;
+void jvm_bridge_mark_dedicated_runner(void) { g_bridge_dedicated_runner=1; }
+int jvm_bridge_scene_is_active(void) {
+    return atomic_load_explicit(&g_bridge_scene_active,memory_order_acquire);
+}
+static void bridge_reconcile_sleep_locked(uint64_t token) {
+    if (!token || !jvm_bridge_is_2d_running_for_token(token)) return;
+    const int visible=jvm_bridge_scene_is_active() && jarbox_focus_visible(&g_bridge_focus)==token;
+    if (visible) (void)treo_park_end_for_token(token);
+    else (void)treo_park_begin_for_token(token,0);
+}
+void jvm_bridge_set_scene_active(int active) {
+    pthread_mutex_lock(&g_bridge_focus_transition_lock);
+    atomic_store_explicit(&g_bridge_scene_active,active!=0,memory_order_release);
+    bridge_reconcile_sleep_locked(jarbox_focus_visible(&g_bridge_focus));
+    pthread_mutex_unlock(&g_bridge_focus_transition_lock);
+}
 static JarBoxVMContext *bridge_claim_worker(uint64_t token) {
     pthread_mutex_lock(&g_bridge_lifecycle_lock);
     JarBoxVMContext *slot = bridge_claim_worker_locked(token);
@@ -793,6 +814,9 @@ int jvm_bridge_park_session(uint64_t token) {
         if (parked) (void)jarbox_session_park(held);
         jarbox_session_callback_done(held);
     }
+#if defined(__APPLE__) && __JVM_OS_IOS__
+    if (parked) bridge_reconcile_sleep_locked(token);
+#endif
     pthread_mutex_unlock(&g_bridge_focus_transition_lock);
     return parked;
 }
@@ -828,6 +852,9 @@ int jvm_bridge_focus_session(uint64_t token) {
         (void)jarbox_focus_park_one(&g_bridge_focus, token);
     }
     jarbox_session_callback_done(held);
+#if defined(__APPLE__) && __JVM_OS_IOS__
+    bridge_reconcile_sleep_locked(token);
+#endif
     pthread_mutex_unlock(&g_bridge_focus_transition_lock);
     return selected;
 }
@@ -913,7 +940,8 @@ static int energy_set(int cls,int relative) {
 static void energy_active_delta(JarBoxCpuThread *t,int before) {
     if (before==(int)t->energy.verified) return;
     JarBoxTreoState *s=&t->owner->treo_state;
-    uint64_t *count=t->kind==JARBOX_CPU_GC ? &s->energy_gc_utility : &s->energy_java_utility;
+    uint64_t *count=t->kind==JARBOX_CPU_GC ? &s->energy_gc_utility :
+        t->kind==JARBOX_CPU_RUNNER ? &s->energy_runner_utility : &s->energy_java_utility;
     if (t->energy.verified) __atomic_fetch_add(count,1,__ATOMIC_RELAXED);
     else __atomic_fetch_sub(count,1,__ATOMIC_RELAXED);
 }
@@ -939,8 +967,10 @@ void jvm_bridge_energy_checkpoint(JarBoxSession *s) {
 }
 static void energy_begin(JarBoxCpuThread *t) {
     JarBoxTreoState *s=&t->owner->treo_state;
-    // Runner lives on a shared GCD worker. Never mutate it or UIKit/main.
-    if (pthread_main_np() || (t->kind!=JARBOX_CPU_JAVA && t->kind!=JARBOX_CPU_GC)) {
+    // Only dedicated JVM threads can change QoS. Legacy GCD runners
+    // and UIKit/main remain excluded.
+    if (pthread_main_np() || (t->kind!=JARBOX_CPU_JAVA && t->kind!=JARBOX_CPU_GC &&
+        !(t->kind==JARBOX_CPU_RUNNER && g_bridge_dedicated_runner))) {
         ENERGY_NOTE(s,energy_skipped); return;
     }
     int cls=0,relative=0;
@@ -948,15 +978,16 @@ static void energy_begin(JarBoxCpuThread *t) {
     // A legacy pthread with unspecified QoS cannot restore that class via
     // the public setter. Establish a documented DEFAULT baseline once on
     // our dedicated threads; never do this to a shared GCD worker.
-    if (cls==QOS_CLASS_UNSPECIFIED) {
+    if (cls==QOS_CLASS_UTILITY || cls==QOS_CLASS_BACKGROUND)
+        ENERGY_NOTE(s,energy_already_low);
+    // Child pthreads can inherit a sleeping parent's QoS. Give dedicated
+    // workers a restorable normal baseline instead of remaining low forever.
+    if (cls==QOS_CLASS_UNSPECIFIED || cls==QOS_CLASS_UTILITY || cls==QOS_CLASS_BACKGROUND) {
         if (energy_set(QOS_CLASS_DEFAULT,0) || energy_get(&cls,&relative) ||
             cls!=QOS_CLASS_DEFAULT || relative!=0) {
             ENERGY_NOTE(s,energy_errors); return;
         }
         ENERGY_NOTE(s,energy_normalized);
-    }
-    if (cls==QOS_CLASS_UTILITY || cls==QOS_CLASS_BACKGROUND) {
-        ENERGY_NOTE(s,energy_already_low); return;
     }
     if (cls!=QOS_CLASS_DEFAULT && cls!=QOS_CLASS_USER_INITIATED) {
         ENERGY_NOTE(s,energy_skipped); return;
@@ -1440,6 +1471,18 @@ static void bridge_treo_snapshot(MiniJVM *vm, void *arg) {
     out->energy_restore_errors=__atomic_load_n(&s->energy_restore_errors,__ATOMIC_RELAXED);
     out->energy_java_utility=__atomic_load_n(&s->energy_java_utility,__ATOMIC_RELAXED);
     out->energy_gc_utility=__atomic_load_n(&s->energy_gc_utility,__ATOMIC_RELAXED);
+    out->energy_runner_utility=__atomic_load_n(&s->energy_runner_utility,__ATOMIC_RELAXED);
+#if defined(__APPLE__) && __JVM_OS_IOS__
+    // Existing worker registry only. No thread_info, clocks, heap walk or
+    // sampling timer for this status snapshot.
+    pthread_mutex_lock(&bridge_cpu_lock);
+    for (JarBoxCpuThread *t=vm->session->cpu_threads;t;t=t->next) {
+        if (t->kind==JARBOX_CPU_JAVA) ++out->energy_java_live;
+        else if (t->kind==JARBOX_CPU_GC) ++out->energy_gc_live;
+        else if (t->kind==JARBOX_CPU_RUNNER) ++out->energy_runner_live;
+    }
+    pthread_mutex_unlock(&bridge_cpu_lock);
+#endif
 }
 int jvm_bridge_treo_snapshot_for_token(uint64_t token, JarBoxTreoSnapshot *out) {
     if (!out) return 0;
@@ -1775,17 +1818,22 @@ static int bridge_run_slot(JarBoxVMContext *slot, const char *midlet_jar_path) {
         return -1;
     }
 
+    pthread_mutex_lock(&g_bridge_focus_transition_lock);
     pthread_mutex_lock(&g_bridge_lifecycle_lock);
     const int cancelled = atomic_load_explicit(&slot->stop_requested, memory_order_acquire);
-    if (!cancelled)
+    if (!cancelled) {
         atomic_store_explicit(&slot->phase, BRIDGE_RUNNING, memory_order_release);
+        if (slot->jvm && slot->jvm->session)
+            (void)jarbox_session_enter_foreground(slot->jvm->session);
+    }
     pthread_mutex_unlock(&g_bridge_lifecycle_lock);
+    if (!cancelled)
+        bridge_reconcile_sleep_locked(atomic_load_explicit(&slot->token,memory_order_acquire));
+    pthread_mutex_unlock(&g_bridge_focus_transition_lock);
     if (cancelled) {
         printf("[JarBoxVM][Lifecycle] MIDlet start cancelled before call_main\n");
         return -9;
     }
-    if (slot->jvm && slot->jvm->session)
-        (void)jarbox_session_enter_foreground(slot->jvm->session);
     jvm_bridge_note_net_trace("vm_stage:midlet_runner_enter");
     printf("[JVM Bridge] Running MIDlet from: %s\n", midlet_jar_path);
 

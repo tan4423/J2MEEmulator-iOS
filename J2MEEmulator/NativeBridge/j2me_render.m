@@ -1038,6 +1038,12 @@ static void treo_park_transition_visitor(MiniJVM *vm, void *arg) {
     pthread_mutex_lock(&g_treo_transition_lock);
     const int entering=change->entering;
     const int requested=entering && change->allow_sleep;
+    if (jarbox_treo_mode_get(state)==(entering?1:0) &&
+        __atomic_load_n(&state->angel_sleep_requested,__ATOMIC_ACQUIRE)==requested) {
+        change->mode=entering?1:0;
+        pthread_mutex_unlock(&g_treo_transition_lock);
+        return;
+    }
     if (requested && !__atomic_load_n(&state->angel_sleep_requested,__ATOMIC_ACQUIRE))
         __atomic_store_n(&state->angel_sleep_pressure,0,__ATOMIC_RELEASE);
     __atomic_store_n(&state->angel_sleep_requested,requested,__ATOMIC_RELEASE);

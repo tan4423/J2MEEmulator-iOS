@@ -408,6 +408,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         // Called as the scene is being released by the system.
         // This occurs shortly after the scene enters the background, or when its session is discarded.
         j2me_render_set_2d_scene_active(0)
+        jvm_bridge_set_scene_active(0)
         activeGameViewController?.sceneSuspendGameInput()
         updateSpringboardSceneActivity(false)
     }
@@ -426,7 +427,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         j2me_audio_background_stop()
         JarBoxStatusNotification.clear()
         j2me_render_set_2d_scene_active(1)
-        activeGameViewController?.endSceneBackgroundTreo()
+        jvm_bridge_set_scene_active(1)
         updateSpringboardSceneActivity(true)
         if let nav = window?.rootViewController as? UINavigationController,
            let library = nav.viewControllers.first as? AppsListViewController {
@@ -441,6 +442,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             _ = j2me_audio_background_start()
         }
         j2me_render_set_2d_scene_active(0)
+        jvm_bridge_set_scene_active(0)
         activeGameViewController?.sceneSuspendGameInput()
         updateSpringboardSceneActivity(false)
     }
@@ -457,8 +459,8 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         // Called as the scene transitions from the foreground to the background.
         // Idempotent fallback if the inactive notification was missed.
         j2me_render_set_2d_scene_active(0)
+        jvm_bridge_set_scene_active(0)
         activeGameViewController?.sceneSuspendGameInput()
-        activeGameViewController?.beginSceneBackgroundTreo()
         j2me_audio_background_revalidate()
         JarBoxBackgroundDiagnostics.begin()
         if let nav = window?.rootViewController as? UINavigationController,

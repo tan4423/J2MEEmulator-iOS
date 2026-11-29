@@ -684,6 +684,9 @@ final class JarBoxStatusController: UIViewController {
     private let batteryLabel = UILabel()
     private let cpuDetail = UILabel()
     private let ramDetail = UILabel()
+    private let energyLabel = UILabel()
+    private let energyDetail = UILabel()
+    private let energyButton = UIButton(type: .system)
     private let cpuButton = UIButton(type: .system)
     private let ramButton = UIButton(type: .system)
     private var timer: Timer?
@@ -710,7 +713,7 @@ final class JarBoxStatusController: UIViewController {
         stack.spacing = 10
         stack.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(stack)
-        for label in [cpuLabel, ramLabel, ramAvailableLabel, thermalLabel, batteryLabel, cpuDetail, ramDetail] {
+        for label in [cpuLabel, ramLabel, ramAvailableLabel, thermalLabel, batteryLabel, cpuDetail, ramDetail, energyLabel, energyDetail] {
             label.textAlignment = .left
             label.numberOfLines = 0
             label.font = .monospacedDigitSystemFont(ofSize: 16, weight: .regular)
@@ -721,7 +724,13 @@ final class JarBoxStatusController: UIViewController {
             label.textColor = .secondaryLabel
             label.isHidden = true
         }
-        for button in [cpuButton, ramButton] {
+        energyLabel.text = "Sleep & Energy"
+        energyLabel.font = .systemFont(ofSize: 17, weight: .semibold)
+        energyDetail.font = .monospacedDigitSystemFont(ofSize: 14, weight: .regular)
+        energyDetail.textColor = .secondaryLabel
+        energyButton.setTitle("Làm mới", for: .normal)
+        energyButton.addTarget(self, action: #selector(refreshEnergyStatus), for: .touchUpInside)
+        for button in [cpuButton, ramButton, energyButton] {
             button.contentHorizontalAlignment = .right
             button.setContentCompressionResistancePriority(.required, for: .horizontal)
             button.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
@@ -743,7 +752,7 @@ final class JarBoxStatusController: UIViewController {
         let cpuRow = metricRow(cpuLabel, cpuButton)
         let ramRow = metricRow(ramLabel, ramButton)
         for child in [cpuRow, cpuDetail, ramRow, ramDetail, ramAvailableLabel,
-                      thermalLabel, batteryLabel] as [UIView] {
+                      thermalLabel, batteryLabel, metricRow(energyLabel, energyButton), energyDetail] as [UIView] {
             stack.addArrangedSubview(child)
         }
         stack.setCustomSpacing(20, after: cpuDetail)
@@ -895,6 +904,39 @@ final class JarBoxStatusController: UIViewController {
         let battery = UIDevice.current.batteryLevel
         batteryLabel.text = battery >= 0 ? String(format: "Pin: %.0f%%", Double(battery) * 100) : "Pin: —"
         refreshDetails()
+        refreshEnergyStatus()
+    }
+
+    @objc private func refreshEnergyStatus() {
+        guard visible, viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive else { return }
+        let rows = readTabs?() ?? []
+        let visibleToken = jvm_bridge_visible_session_token()
+        let time = Date().formatted(date: .omitted, time: .standard)
+        let details = detailLines(rows) { row in
+            var state = JarBoxTreoSnapshot()
+            guard jvm_bridge_treo_snapshot_for_token(row.token, &state) != 0 else {
+                return "Đang khởi động/dừng · chưa có dữ liệu"
+            }
+            let sleep: String
+            if state.sleep_requested != 0 {
+                sleep = state.sleep_active != 0 ? "Sleep" : "Chờ xác nhận Sleep"
+            } else if state.sleep_active != 0 {
+                sleep = "Đang Wake"
+            } else {
+                sleep = row.token == visibleToken ? "Đang hiển thị" : "Chưa nhận Sleep"
+            }
+            let low = state.energy_java_utility + state.energy_gc_utility + state.energy_runner_utility
+            let total = state.energy_java_live + state.energy_gc_live + state.energy_runner_live
+            let qos: String
+            if state.energy_enabled == 0 { qos = "Energy tắt" }
+            else if total == 0 { qos = "QoS chưa xác nhận" }
+            else { qos = "Utility \(low)/\(total) luồng đã xác nhận" }
+            let pressure = state.sleep_pressure != 0 ? " · Ưu tiên RAM" : ""
+            let errors = state.energy_errors + state.energy_restore_errors
+            let warning = errors > 0 ? " · lỗi QoS: \(errors)" : ""
+            return "\(sleep)\(pressure)\n    \(qos)\(warning)\n    Java \(state.energy_java_utility)/\(state.energy_java_live) · GC \(state.energy_gc_utility)/\(state.energy_gc_live) · Runner \(state.energy_runner_utility)/\(state.energy_runner_live)"
+        }
+        energyDetail.text = details + "\n\nMẫu: " + time + " · QoS không xác nhận lõi E"
     }
 
     private func refreshDetails() {

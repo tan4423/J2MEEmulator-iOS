@@ -75,7 +75,8 @@ typedef struct {
     int energy_enabled;
     uint64_t energy_eligible, energy_normalized, energy_skipped, energy_already_low;
     uint64_t energy_applies, energy_restores, energy_errors, energy_restore_errors;
-    uint64_t energy_java_utility, energy_gc_utility;
+    uint64_t energy_java_utility, energy_gc_utility, energy_runner_utility;
+    uint64_t energy_java_live, energy_gc_live, energy_runner_live;
 } JarBoxTreoSnapshot;
 int jvm_bridge_treo_snapshot_for_token(uint64_t token, JarBoxTreoSnapshot *out);
 // Separate on-demand CPU snapshot; never called by periodic HUD polling.
@@ -83,6 +84,9 @@ struct JarBoxSession;
 void jvm_bridge_cpu_worker_begin(struct JarBoxSession *session,int kind);
 void jvm_bridge_cpu_worker_end(struct JarBoxSession *session);
 void jvm_bridge_energy_checkpoint(struct JarBoxSession *session);
+void jvm_bridge_mark_dedicated_runner(void);
+int jvm_bridge_scene_is_active(void);
+void jvm_bridge_set_scene_active(int active);
 int jvm_bridge_cpu_is_java_worker(struct JarBoxSession *session);
 void jvm_bridge_cpu_mode_changed(struct JarBoxSession *session);
 int jvm_bridge_cpu_snapshot_for_token(uint64_t token,JarBoxCpuSnapshot *out);

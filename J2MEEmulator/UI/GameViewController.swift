@@ -280,7 +280,6 @@ class GameViewController: UIViewController {
     weak var sessionLibrary: AppsListViewController?
     // Automatic Treo belongs to the parked JVM, not a black-screen UI.
     // Explicitly undone on resume, Stop and JVM termination.
-    private var sceneBackgroundTreoToken: UInt64 = 0
     private var parkedTreoActive = false
     // Event-based measurements only: no library timer or CPU poller.
     private var parkedStartedAt: TimeInterval?
@@ -1210,7 +1209,14 @@ class GameViewController: UIViewController {
         backButton.isEnabled = false
         closeTabButton.accessibilityLabel = "Hủy khởi động game"
         DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: watchdog)
-        DispatchQueue.global(qos: .userInitiated).async(execute: worker)
+        // Dedicated lifetime thread: never change a shared GCD worker's QoS.
+        let runner = Thread {
+            jvm_bridge_mark_dedicated_runner()
+            worker.perform()
+        }
+        runner.name = "JarBox MIDlet"
+        runner.qualityOfService = .userInitiated
+        runner.start()
     }
 
     private func finishStartupWatchdog(readySurface: String? = nil) {
@@ -1461,30 +1467,6 @@ class GameViewController: UIViewController {
         if ownsVisibleGameSession() { cancelGameInput() }
     }
 
-    // Keep the current controller and native focus identity. Background
-    // is not a library presentation or a reason to restart the JVM.
-    func beginSceneBackgroundTreo() {
-        guard sceneBackgroundTreoToken == 0, ownsVisibleGameSession(),
-              startupWatchdog == nil, !parkedTreoActive,
-              jvm_bridge_is_2d_running_for_token(gameSessionToken) != 0,
-              treo_mode_for_token(gameSessionToken) == 0 else { return }
-        let token = gameSessionToken
-        let mode = treo_park_begin_for_token(token, 0)
-        guard mode != 0 else { return }
-        sceneBackgroundTreoToken = token
-        NSLog("[JarBoxVM][BackgroundTreo] enter token=%llu mode=%d", token, mode)
-    }
-
-    func endSceneBackgroundTreo() {
-        let token = sceneBackgroundTreoToken
-        sceneBackgroundTreoToken = 0
-        // Restore only a live, still-visible owner whose Treo we enabled.
-        guard token != 0, token == gameSessionToken, ownsVisibleGameSession(),
-              !parkedTreoActive else { return }
-        _ = treo_park_end_for_token(token)
-        NSLog("[JarBoxVM][BackgroundTreo] exit token=%llu", token)
-    }
-
     private func startParkedTreo() {
         guard ownsLiveGameSession(), !parkedTreoActive else { return }
         // A library is not a visible JVM: all running games must stay
@@ -1527,7 +1509,7 @@ class GameViewController: UIViewController {
             lines.append("sleep_requested=\(treo.sleep_requested) sleep_active=\(treo.sleep_active) pressure=\(treo.sleep_pressure) gc_period_ms=\(treo.sleep_gc_period_ms) budget_hits=\(treo.sleep_gc_budget_hits)")
             lines.append("gc_cycles=\(treo.gc_worker_cycles) gc_cpu_ns=\(treo.gc_worker_cpu_ns) gc_aborts=\(treo.gc_worker_aborts)")
             lines.append("paint_calls=\(treo.paint_calls) paint_cpu_ns=\(treo.paint_cpu_ns) requests=\(treo.repaint_requests)")
-            lines.append("energy_enabled=\(treo.energy_enabled) java_utility_live=\(treo.energy_java_utility) gc_utility_live=\(treo.energy_gc_utility) eligible_started=\(treo.energy_eligible) normalized_default=\(treo.energy_normalized) already_low=\(treo.energy_already_low) skipped=\(treo.energy_skipped)")
+            lines.append("energy_enabled=\(treo.energy_enabled) java_utility_live=\(treo.energy_java_utility)/\(treo.energy_java_live) gc_utility_live=\(treo.energy_gc_utility)/\(treo.energy_gc_live) runner_utility_live=\(treo.energy_runner_utility)/\(treo.energy_runner_live) eligible_started=\(treo.energy_eligible) normalized_default=\(treo.energy_normalized) already_low=\(treo.energy_already_low) skipped=\(treo.energy_skipped)")
             lines.append("energy_applies=\(treo.energy_applies) restores=\(treo.energy_restores) errors=\(treo.energy_errors) restore_errors=\(treo.energy_restore_errors) core_residency=unknown")
         } else { lines.append("session_snapshot=unavailable") }
         var heap: UInt64 = 0
@@ -1593,7 +1575,10 @@ class GameViewController: UIViewController {
         parkedCPUStart = nil
         // One owner transaction disables the guard, restores normal GC,
         // wakes Display, and requests a redraw before the next frame.
-        _ = treo_park_end_for_token(gameSessionToken)
+        // A late UIKit resume completion must not wake a game after lock.
+        if jvm_bridge_visible_session_token() != gameSessionToken || jvm_bridge_scene_is_active() != 0 {
+            _ = treo_park_end_for_token(gameSessionToken)
+        }
         JarBoxFlightRecorder.shared.event("park_exited", token: gameSessionToken)
         NSLog("[JarBoxVM][ParkTreo] disabled elapsed=%.1fs process_CPU=%@%%", elapsed, percent)
     }

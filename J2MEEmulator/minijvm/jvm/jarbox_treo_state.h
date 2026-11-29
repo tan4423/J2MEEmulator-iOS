@@ -35,7 +35,7 @@ typedef struct JarBoxTreoState {
     // Energy: cumulative transition counters, active counts are live workers.
     uint64_t energy_eligible, energy_normalized, energy_skipped, energy_already_low;
     uint64_t energy_applies, energy_restores, energy_errors, energy_restore_errors;
-    uint64_t energy_java_utility, energy_gc_utility;
+    uint64_t energy_java_utility, energy_gc_utility, energy_runner_utility;
     int smart_fallback;
     // Per-JVM NSO signature; do not let launching B change A's fast path.
     int nso_family_verified;

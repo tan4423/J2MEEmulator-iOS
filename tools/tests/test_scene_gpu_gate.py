@@ -77,16 +77,18 @@ class SceneGpuGateTest(unittest.TestCase):
             self.assertIn("j2me_render_set_2d_scene_active(0)", body)
         active = scene.split("func sceneDidBecomeActive(",1)[1].split("\n    }",1)[0]
         self.assertIn("j2me_render_set_2d_scene_active(1)", active)
-        self.assertIn("endSceneBackgroundTreo()", active)
-        vc = (ROOT/"J2MEEmulator/UI/GameViewController.swift").read_text()
-        start = vc.split("func beginSceneBackgroundTreo() {",1)[1].split("\n    }",1)[0]
-        end = vc.split("func endSceneBackgroundTreo() {",1)[1].split("\n    }",1)[0]
-        for guard in ("sceneBackgroundTreoToken == 0", "ownsVisibleGameSession()",
-                      "jvm_bridge_is_2d_running_for_token", "treo_mode_for_token(gameSessionToken) == 0"):
-            self.assertIn(guard,start)
-        self.assertIn("token == gameSessionToken",end)
-        self.assertIn("!parkedTreoActive",end)
-        self.assertIn("treo_park_end_for_token(token)",end)
+        self.assertIn("jvm_bridge_set_scene_active(1)", active)
+        for name in ("sceneWillResignActive", "sceneDidEnterBackground", "sceneDidDisconnect"):
+            body = scene.split("func "+name+"(",1)[1].split("\n    }",1)[0]
+            self.assertIn("jvm_bridge_set_scene_active(0)", body)
+        bridge = (NATIVE/"jvm_bridge.c").read_text()
+        reconcile = bridge.split("static void bridge_reconcile_sleep_locked(",1)[1].split("\n}",1)[0]
+        self.assertIn("jvm_bridge_scene_is_active() && jarbox_focus_visible", reconcile)
+        self.assertIn("treo_park_begin_for_token(token,0)", reconcile)
+        self.assertIn("treo_park_end_for_token(token)", reconcile)
+        startup = bridge.split("static int bridge_run_slot(",1)[1].split("\n}",1)[0]
+        self.assertLess(startup.index("pthread_mutex_lock(&g_bridge_focus_transition_lock)"), startup.index("BRIDGE_RUNNING"))
+        self.assertLess(startup.index("bridge_reconcile_sleep_locked("), startup.index("pthread_mutex_unlock(&g_bridge_focus_transition_lock)"))
 
 if __name__ == "__main__":
     unittest.main()
