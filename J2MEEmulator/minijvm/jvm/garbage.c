@@ -636,6 +636,9 @@ s32 _gc_thread_run(void *para) {
         if (gc_thread_status(collector) == GARBAGE_THREAD_STOP) {
             break;
         }
+        #if defined(TREO_ENERGY_QOS) && TREO_ENERGY_QOS && __JVM_OS_IOS__
+        jvm_bridge_energy_checkpoint(jvm->session);
+        #endif
         if (gc_thread_status(collector) == GARBAGE_THREAD_PAUSE) {
             threadSleep(1000);
             continue;
@@ -712,6 +715,10 @@ s32 _gc_thread_run(void *para) {
         }
 #endif
         if (cur_mil - collector->lastgc >= desired || heap >= threshold) {
+#if defined(TREO_ENERGY_QOS) && TREO_ENERGY_QOS && __JVM_OS_IOS__
+            // The pressure decision above may have revoked the energy policy.
+            jvm_bridge_energy_checkpoint(jvm->session);
+#endif
             s64 heap_before = heap;
 #if defined(TREO_IOS_GAME_JIT) && __JVM_OS_IOS__
             treo_diag_gc_cycle_begin();

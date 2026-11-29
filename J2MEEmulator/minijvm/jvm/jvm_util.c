@@ -1220,6 +1220,9 @@ void jthread_block_enter(Runtime *runtime) {
 void jthread_block_exit(Runtime *runtime) {
     runtime->thrd_info->is_blocking = 0;
     check_suspend_and_pause(runtime);
+#if defined(TREO_ENERGY_QOS) && TREO_ENERGY_QOS && __JVM_OS_IOS__
+    jvm_bridge_energy_checkpoint(runtime->jvm->session);
+#endif
 }
 
 s32 jthread_resume(Runtime *runtime) {
@@ -1326,6 +1329,9 @@ s32 jthread_wakeup(Runtime *runtime) {
 
 s32 jthread_sleep(Runtime *runtime, s64 ms) {
     static const s64 PERIOD = 500;
+#if defined(TREO_ENERGY_QOS) && TREO_ENERGY_QOS && __JVM_OS_IOS__
+    jvm_bridge_energy_checkpoint(runtime->jvm->session);
+#endif
     jthread_block_enter(runtime);
     u8 thread_status = runtime->thrd_info->thread_status;
     runtime->thrd_info->thread_status = THREAD_STATUS_SLEEPING;

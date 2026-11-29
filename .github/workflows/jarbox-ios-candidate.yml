@@ -1,7 +1,7 @@
 name: JarBox iOS candidate validation
 on:
   push:
-    branches: [loader-ios-jit-probe]
+    branches: [loader-ios-jit-probe, jarbox-energy-v1]
     paths:
       - '.github/workflows/jarbox-ios-candidate.yml'
       - 'tools/run_ios_candidate_ci.py'
@@ -35,8 +35,8 @@ on:
       configuration:
         description: 'Isolated binary raster, intrinsic candidate or matched control'
         type: choice
-        options: [binary-trial, binary, intrinsics, control, residual, headless, headless-render, headless-render-gc, headless-reconstructed, deep-treo-unified, deep-treo-profile]
-        default: control
+        options: [energy, binary-trial, binary, intrinsics, control, residual, headless, headless-render, headless-render-gc, headless-reconstructed, deep-treo-unified, deep-treo-profile]
+        default: energy
 permissions:
   contents: read
 jobs:
@@ -46,7 +46,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        configuration: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.configuration) || '["control"]') }}
+        configuration: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.configuration) || '["control","energy"]') }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       CONFIGURATION: ${{ matrix.configuration }}

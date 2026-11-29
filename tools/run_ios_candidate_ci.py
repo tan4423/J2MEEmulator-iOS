@@ -10,6 +10,7 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 CANDIDATES = ('JARBOX_VM_ARRAY_LOOKUP_MODE1_EXPERIMENT', 'JARBOX_VM_CHAR_LEAF_EXPERIMENT')
 BINARY = 'JARBOX_BINARY_SPRITE_EXPERIMENT'
+ENERGY = 'JARBOX_ENERGY_QOS'
 RESIDUAL = 'JARBOX_RESIDUAL_EXPERIMENT'
 BLOCK_IR = 'JARBOX_BLOCK_IR_EXPERIMENT'
 RENDER_ISLAND = 'JARBOX_RENDER_ISLAND_EXPERIMENT'
@@ -27,7 +28,7 @@ RECONSTRUCTED = ('headless-reconstructed', DEEP_TREO_UNIFIED, DEEP_TREO_PROFILE)
 
 
 def prepare(config, configuration, environ):
-    if configuration not in ('control', 'intrinsics', 'binary', 'binary-trial', 'residual', 'headless', 'headless-render', 'headless-render-gc', *RECONSTRUCTED):
+    if configuration not in ('energy', 'control', 'intrinsics', 'binary', 'binary-trial', 'residual', 'headless', 'headless-render', 'headless-render-gc', *RECONSTRUCTED):
         raise ValueError('invalid configuration')
     workflow = config['workflows']['jit-probe-unsigned']
     variables = workflow['environment']['vars']
@@ -45,6 +46,9 @@ def prepare(config, configuration, environ):
         raise ValueError('invalid build recipe')
     env = {k: v for k, v in environ.items() if not k.startswith('JARBOX_')}
     env.update(variables)
+    if variables.get(ENERGY) != '1':
+        raise ValueError('Energy branch must declare its explicit default')
+    env[ENERGY] = '1' if configuration == 'energy' else '0'
     for k in CANDIDATES:
         env[k] = '1' if configuration == 'intrinsics' else '0'
     env[BINARY] = {'binary': '1', 'binary-trial': '2'}.get(configuration, '0')
@@ -75,7 +79,7 @@ def verify_ipa(path, commit, configuration):
     enabled = '1' if configuration == 'intrinsics' else '0'
     for key, value in [('array-mode1', enabled), ('char-leaf', enabled),
                        ('binary-sprite', {'binary': '1', 'binary-trial': '2'}.get(configuration, '0')),
-                       ('core-aba', '0'), ('ninja-core', '1' if configuration in ('residual', 'headless', 'headless-render', 'headless-render-gc', *RECONSTRUCTED) else '0'),
+                       ('energy-qos', '1' if configuration == 'energy' else '0'), ('core-aba', '0'), ('ninja-core', '1' if configuration in ('residual', 'headless', 'headless-render', 'headless-render-gc', *RECONSTRUCTED) else '0'),
                        ('residual', '1' if configuration in ('residual', 'headless', 'headless-render', 'headless-render-gc', *RECONSTRUCTED) else '0'),
                        ('block-ir', '1' if configuration in ('headless', 'headless-render', 'headless-render-gc', *RECONSTRUCTED) else '0'),
                        ('render-island', '1' if configuration in ('headless-render', 'headless-render-gc', *RECONSTRUCTED) else '0'),
@@ -95,7 +99,7 @@ def verify_ipa(path, commit, configuration):
 def main():
     import yaml
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--configuration', choices=('control', 'intrinsics', 'binary', 'binary-trial', 'residual', 'headless', 'headless-render', 'headless-render-gc', *RECONSTRUCTED), default='binary-trial')
+    p.add_argument('--configuration', choices=('energy', 'control', 'intrinsics', 'binary', 'binary-trial', 'residual', 'headless', 'headless-render', 'headless-render-gc', *RECONSTRUCTED), default='binary-trial')
     p.add_argument('--plan', action='store_true', help='validate recipe and print switches only')
     a = p.parse_args()
     script, env = prepare(yaml.safe_load((ROOT / 'codemagic.yaml').read_text()), a.configuration, os.environ)

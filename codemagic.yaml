@@ -10,6 +10,7 @@ workflows:
         JARBOX_VM_SWITCH_BASELINE: "0"
         JARBOX_VM_PAINT_BRIDGE_BASELINE: "0"
         JARBOX_PAINT_SAMPLE_DISABLED: "1"
+        JARBOX_ENERGY_QOS: "1" # isolated Energy V1 branch
         JARBOX_VM_UTF16_BASELINE: "0"
         JARBOX_VM_IMAGE_CACHE_BASELINE: "1" # OFF by default: measured ~0 hits in 188.7s
         JARBOX_VM_ARRAY_LOOKUP_EXPERIMENT: "0" # historical mode-8 experiment stays OFF
@@ -457,6 +458,11 @@ workflows:
             perf_sleep=1
           fi
           perf_qos=0
+          perf_energy=0
+          if [[ "${JARBOX_ENERGY_QOS:-0}" == "1" ]]; then
+            const_fusion_flags="$const_fusion_flags -DTREO_ENERGY_QOS=1"
+            perf_energy=1
+          fi
           if [[ "${JARBOX_PAINT_QOS_EXPERIMENT:-0}" == "1" ]]; then
             const_fusion_flags="$const_fusion_flags -DTREO_PAINT_QOS_EXPERIMENT=1"
             perf_qos=1
@@ -569,7 +575,7 @@ workflows:
             const_fusion_flags="$const_fusion_flags -DTREO_BINARY_SPRITE_EXPERIMENT=1 -DTREO_BINARY_ABA=1"
             perf_binary=2
           fi
-          perf_profile="const-arith-${perf_arith}_const-branch-${perf_branch}_decoded-int-${perf_decoded}_event-sleep-${perf_sleep}_paint-qos-${perf_qos}_ninja-core-${perf_core}_native-paint-diag-${perf_native_diag}_crop-v2-${perf_crop}_region-stage-${perf_region}_hotspot-${perf_hot}_core-aba-${perf_aba}_gc-phase-${perf_gc_phase}_canvas-phase-${perf_canvas_phase}_array-mode1-${perf_array_mode1}_char-leaf-${perf_char_leaf}_binary-sprite-${perf_binary}_residual-${perf_residual}_block-ir-${perf_block_ir}_render-island-${perf_render_island}_gc-index-${perf_gc_index}_reconstruct-${perf_reconstruct}"
+          perf_profile="const-arith-${perf_arith}_const-branch-${perf_branch}_decoded-int-${perf_decoded}_event-sleep-${perf_sleep}_paint-qos-${perf_qos}_energy-qos-${perf_energy}_ninja-core-${perf_core}_native-paint-diag-${perf_native_diag}_crop-v2-${perf_crop}_region-stage-${perf_region}_hotspot-${perf_hot}_core-aba-${perf_aba}_gc-phase-${perf_gc_phase}_canvas-phase-${perf_canvas_phase}_array-mode1-${perf_array_mode1}_char-leaf-${perf_char_leaf}_binary-sprite-${perf_binary}_residual-${perf_residual}_block-ir-${perf_block_ir}_render-island-${perf_render_island}_gc-index-${perf_gc_index}_reconstruct-${perf_reconstruct}"
           echo "[JarBoxVM][BUILD] perf_profile=$perf_profile const_fusion_flags=${const_fusion_flags:-off}"
           xcodebuild -list -project "$J2ME_PROJECT"
           xcodebuild -project "$J2ME_PROJECT" \
@@ -653,6 +659,7 @@ workflows:
         JARBOX_VM_SWITCH_BASELINE: "0"
         JARBOX_VM_PAINT_BRIDGE_BASELINE: "0"
         JARBOX_PAINT_SAMPLE_DISABLED: "1"
+        JARBOX_ENERGY_QOS: "1" # isolated Energy V1 branch
         JARBOX_VM_UTF16_BASELINE: "0"
         JARBOX_VM_IMAGE_CACHE_BASELINE: "1" # OFF by default: measured ~0 hits in 188.7s
         JARBOX_VM_ARRAY_LOOKUP_EXPERIMENT: "0" # historical mode-8 experiment stays OFF

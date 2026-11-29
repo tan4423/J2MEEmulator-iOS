@@ -72,12 +72,17 @@ typedef struct {
     int mode, family, canvas, smart_period_ms, smart_fallback;
     int sleep_requested, sleep_active, sleep_gc_period_ms, sleep_pressure;
     uint64_t sleep_gc_budget_hits, paint_calls, paint_cpu_ns;
+    int energy_enabled;
+    uint64_t energy_eligible, energy_normalized, energy_skipped, energy_already_low;
+    uint64_t energy_applies, energy_restores, energy_errors, energy_restore_errors;
+    uint64_t energy_java_utility, energy_gc_utility;
 } JarBoxTreoSnapshot;
 int jvm_bridge_treo_snapshot_for_token(uint64_t token, JarBoxTreoSnapshot *out);
 // Separate on-demand CPU snapshot; never called by periodic HUD polling.
 struct JarBoxSession;
 void jvm_bridge_cpu_worker_begin(struct JarBoxSession *session,int kind);
 void jvm_bridge_cpu_worker_end(struct JarBoxSession *session);
+void jvm_bridge_energy_checkpoint(struct JarBoxSession *session);
 int jvm_bridge_cpu_is_java_worker(struct JarBoxSession *session);
 void jvm_bridge_cpu_mode_changed(struct JarBoxSession *session);
 int jvm_bridge_cpu_snapshot_for_token(uint64_t token,JarBoxCpuSnapshot *out);

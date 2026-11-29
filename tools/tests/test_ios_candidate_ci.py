@@ -5,14 +5,14 @@ from pathlib import Path
 from zipfile import ZipFile
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from run_ios_candidate_ci import BINARY, RESIDUAL, BLOCK_IR, RENDER_ISLAND, GC_INDEX, RECONSTRUCT, CANDIDATES, OFF, DEEP_TREO_UNIFIED, DEEP_TREO_PROFILE, prepare, verify_ipa
+from run_ios_candidate_ci import ENERGY, BINARY, RESIDUAL, BLOCK_IR, RENDER_ISLAND, GC_INDEX, RECONSTRUCT, CANDIDATES, OFF, DEEP_TREO_UNIFIED, DEEP_TREO_PROFILE, prepare, verify_ipa
 from generate_residual_build_identity import generate
 import hashlib
 
 
 def config():
     return {'workflows': {'jit-probe-unsigned': {
-        'environment': {'vars': dict.fromkeys(CANDIDATES + (BINARY, RESIDUAL, BLOCK_IR, RENDER_ISLAND, GC_INDEX, RECONSTRUCT) + OFF, '0')},
+        'environment': {'vars': {**dict.fromkeys(CANDIDATES + (BINARY, RESIDUAL, BLOCK_IR, RENDER_ISLAND, GC_INDEX, RECONSTRUCT) + OFF, '0'), ENERGY: '1'}},
         'scripts': [{'name': 'Build and package unsigned iPhone IPA', 'script': 'set -euo pipefail\ntrue'}]
     }}}
 
@@ -80,6 +80,13 @@ class IOSCandidateTest(unittest.TestCase):
         self.assertTrue(all(prepare(c, 'control', {})[1][k] == '0' for k in CANDIDATES + OFF))
         self.assertEqual(c['workflows']['jit-probe-unsigned']['environment']['vars'][CANDIDATES[0]], '0')
 
+    def test_energy_isolation(self):
+        control=prepare(config(),'control',{})[1]
+        energy=prepare(config(),'energy',{})[1]
+        self.assertEqual(control[ENERGY],'0')
+        self.assertEqual(energy[ENERGY],'1')
+        self.assertEqual({k:v for k,v in control.items() if k!=ENERGY},{k:v for k,v in energy.items() if k!=ENERGY})
+
     def test_changed_default(self):
         c = config()
         c['workflows']['jit-probe-unsigned']['environment']['vars'][OFF[0]] = '1'
@@ -99,7 +106,7 @@ class IOSCandidateTest(unittest.TestCase):
             with self.assertRaises(ValueError):generate(root,out)
 
     def test_headless_packaged_identity(self):
-        profile='const-arith-0_const-branch-0_decoded-int-0_event-sleep-0_paint-qos-0_ninja-core-1_core-aba-0_array-mode1-0_char-leaf-0_binary-sprite-0_residual-1_block-ir-1_render-island-0_gc-index-0_reconstruct-0'
+        profile='const-arith-0_const-branch-0_decoded-int-0_event-sleep-0_paint-qos-0_energy-qos-0_ninja-core-1_core-aba-0_array-mode1-0_char-leaf-0_binary-sprite-0_residual-1_block-ir-1_render-island-0_gc-index-0_reconstruct-0'
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/'test.ipa'
             with ZipFile(p,'w') as z:
@@ -139,7 +146,7 @@ class IOSCandidateTest(unittest.TestCase):
                 verify_ipa(p,'a','headless')
 
     def test_archive(self):
-        profile = 'const-arith-0_const-branch-0_decoded-int-0_event-sleep-0_paint-qos-0_ninja-core-0_core-aba-0_array-mode1-1_char-leaf-1_binary-sprite-0_residual-0_block-ir-0_render-island-0_gc-index-0_reconstruct-0'
+        profile = 'const-arith-0_const-branch-0_decoded-int-0_event-sleep-0_paint-qos-0_energy-qos-0_ninja-core-0_core-aba-0_array-mode1-1_char-leaf-1_binary-sprite-0_residual-0_block-ir-0_render-island-0_gc-index-0_reconstruct-0'
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / 'test.ipa'
             for actual, sha, extra in [(profile, 'a', False), (profile.replace('core-aba-0','core-aba-1'), 'a', False), (profile, 'b', False), (profile, 'a', True), (profile+'_char-leaf-0','a',False), (profile.replace('block-ir-0','block-ir-1'),'a',False)]:

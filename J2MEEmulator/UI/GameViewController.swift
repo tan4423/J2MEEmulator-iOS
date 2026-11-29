@@ -1528,6 +1528,8 @@ class GameViewController: UIViewController {
             lines.append("sleep_requested=\(treo.sleep_requested) sleep_active=\(treo.sleep_active) pressure=\(treo.sleep_pressure) gc_period_ms=\(treo.sleep_gc_period_ms) budget_hits=\(treo.sleep_gc_budget_hits)")
             lines.append("gc_cycles=\(treo.gc_worker_cycles) gc_cpu_ns=\(treo.gc_worker_cpu_ns) gc_aborts=\(treo.gc_worker_aborts)")
             lines.append("paint_calls=\(treo.paint_calls) paint_cpu_ns=\(treo.paint_cpu_ns) requests=\(treo.repaint_requests)")
+            lines.append("energy_enabled=\(treo.energy_enabled) java_utility_live=\(treo.energy_java_utility) gc_utility_live=\(treo.energy_gc_utility) eligible_started=\(treo.energy_eligible) normalized_default=\(treo.energy_normalized) already_low=\(treo.energy_already_low) skipped=\(treo.energy_skipped)")
+            lines.append("energy_applies=\(treo.energy_applies) restores=\(treo.energy_restores) errors=\(treo.energy_errors) restore_errors=\(treo.energy_restore_errors) core_residency=unknown")
         } else { lines.append("session_snapshot=unavailable") }
         var heap: UInt64 = 0
         if jvm_bridge_status_heap_bytes_for_token(gameSessionToken, &heap) != 0 { lines.append("heap_sample_bytes=\(heap)") }

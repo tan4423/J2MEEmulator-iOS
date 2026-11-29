@@ -1,0 +1,52 @@
+#ifndef JARBOX_ENERGY_POLICY_H
+#define JARBOX_ENERGY_POLICY_H
+#include <stdint.h>
+
+/* One state per dedicated native worker, never shared between pthreads.
+ * The OS adapter supplies verified get/set operations. No clocks or timers. */
+typedef struct {
+    int baseline, relative;
+    unsigned eligible, changed, verified, disabled, retry;
+} JarBoxEnergyWorker;
+enum { JBE_APPLIED=1, JBE_RESTORED=2, JBE_ERROR=4, JBE_RESTORE_ERROR=8 };
+typedef int (*JarBoxEnergyGet)(int *, int *);
+typedef int (*JarBoxEnergySet)(int, int);
+
+static inline unsigned jbe_restore(JarBoxEnergyWorker *w, JarBoxEnergyGet get, JarBoxEnergySet set) {
+    int actual=0, relative=0;
+    if (!w->changed) return 0;
+    if (set(w->baseline,w->relative) || get(&actual,&relative) ||
+        actual!=w->baseline || relative!=w->relative) {
+        w->disabled=1;
+        w->retry=16; /* retry at natural checkpoints, never spin */
+        return JBE_RESTORE_ERROR;
+    }
+    w->changed=0;
+    w->verified=0;
+    w->retry=0;
+    return JBE_RESTORED;
+}
+
+static inline unsigned jbe_checkpoint(JarBoxEnergyWorker *w, int requested, int utility,
+                                      JarBoxEnergyGet get, JarBoxEnergySet set) {
+    if (!w->eligible) return 0;
+    if (w->changed) {
+        if (requested && !w->disabled) return 0;
+        if (w->retry) { --w->retry; return 0; }
+        return jbe_restore(w,get,set);
+    }
+    if (!requested || w->disabled) return 0;
+    if (set(utility,0)) {
+        w->disabled=1;
+        return JBE_ERROR;
+    }
+    w->changed=1;
+    int actual=0, relative=0;
+    if (get(&actual,&relative) || actual!=utility || relative!=0) {
+        w->disabled=1;
+        return JBE_ERROR|jbe_restore(w,get,set);
+    }
+    w->verified=1;
+    return JBE_APPLIED;
+}
+#endif

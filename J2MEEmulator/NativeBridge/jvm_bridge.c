@@ -33,6 +33,10 @@
 #include <time.h>
 #include <mach/mach.h>
 #include <sys/resource.h>
+#if defined(TREO_ENERGY_QOS) && TREO_ENERGY_QOS
+#include <pthread/qos.h>
+#include "jarbox_energy_policy.h"
+#endif
 #endif
 
 // Called only on the export queue, never from a game worker.
@@ -889,9 +893,91 @@ typedef struct JarBoxCpuThread {
     thread_t port;
     uint64_t baseline_ns, latest_ns;
     int kind, ready;
+#if defined(TREO_ENERGY_QOS) && TREO_ENERGY_QOS
+    JarBoxEnergyWorker energy;
+#endif
 } JarBoxCpuThread;
 static pthread_mutex_t bridge_cpu_lock=PTHREAD_MUTEX_INITIALIZER;
 static _Thread_local JarBoxCpuThread bridge_cpu_thread;
+#if defined(TREO_ENERGY_QOS) && TREO_ENERGY_QOS
+#define ENERGY_NOTE(s,f) __atomic_fetch_add(&(s)->f,1,__ATOMIC_RELAXED)
+static int energy_get(int *cls,int *relative) {
+    qos_class_t q=QOS_CLASS_UNSPECIFIED;
+    int rc=pthread_get_qos_class_np(pthread_self(),&q,relative);
+    if (!rc) *cls=(int)q;
+    return rc;
+}
+static int energy_set(int cls,int relative) {
+    return pthread_set_qos_class_self_np((qos_class_t)cls,relative);
+}
+static void energy_active_delta(JarBoxCpuThread *t,int before) {
+    if (before==(int)t->energy.verified) return;
+    JarBoxTreoState *s=&t->owner->treo_state;
+    uint64_t *count=t->kind==JARBOX_CPU_GC ? &s->energy_gc_utility : &s->energy_java_utility;
+    if (t->energy.verified) __atomic_fetch_add(count,1,__ATOMIC_RELAXED);
+    else __atomic_fetch_sub(count,1,__ATOMIC_RELAXED);
+}
+static void energy_record(JarBoxCpuThread *t,unsigned flags,int before) {
+    JarBoxTreoState *s=&t->owner->treo_state;
+    if (flags&JBE_APPLIED) ENERGY_NOTE(s,energy_applies);
+    if (flags&JBE_RESTORED) ENERGY_NOTE(s,energy_restores);
+    if (flags&JBE_ERROR) ENERGY_NOTE(s,energy_errors);
+    if (flags&JBE_RESTORE_ERROR) ENERGY_NOTE(s,energy_restore_errors);
+    energy_active_delta(t,before);
+}
+void jvm_bridge_energy_checkpoint(JarBoxSession *s) {
+    JarBoxCpuThread *t=&bridge_cpu_thread;
+    if (!s || t->owner!=s || !t->energy.eligible) return;
+    JarBoxTreoState *st=&s->treo_state;
+    int requested=__atomic_load_n(&st->angel_sleep_requested,__ATOMIC_ACQUIRE) &&
+                  __atomic_load_n(&st->angel_sleep_gc,__ATOMIC_ACQUIRE) &&
+                 !__atomic_load_n(&st->angel_sleep_pressure,__ATOMIC_ACQUIRE) &&
+                  jarbox_session_phase(s)<JARBOX_SESSION_STOPPING;
+    int before=t->energy.verified;
+    unsigned flags=jbe_checkpoint(&t->energy,requested,QOS_CLASS_UTILITY,energy_get,energy_set);
+    if (flags) energy_record(t,flags,before);
+}
+static void energy_begin(JarBoxCpuThread *t) {
+    JarBoxTreoState *s=&t->owner->treo_state;
+    // Runner lives on a shared GCD worker. Never mutate it or UIKit/main.
+    if (pthread_main_np() || (t->kind!=JARBOX_CPU_JAVA && t->kind!=JARBOX_CPU_GC)) {
+        ENERGY_NOTE(s,energy_skipped); return;
+    }
+    int cls=0,relative=0;
+    if (energy_get(&cls,&relative)) { ENERGY_NOTE(s,energy_errors); return; }
+    // A legacy pthread with unspecified QoS cannot restore that class via
+    // the public setter. Establish a documented DEFAULT baseline once on
+    // our dedicated threads; never do this to a shared GCD worker.
+    if (cls==QOS_CLASS_UNSPECIFIED) {
+        if (energy_set(QOS_CLASS_DEFAULT,0) || energy_get(&cls,&relative) ||
+            cls!=QOS_CLASS_DEFAULT || relative!=0) {
+            ENERGY_NOTE(s,energy_errors); return;
+        }
+        ENERGY_NOTE(s,energy_normalized);
+    }
+    if (cls==QOS_CLASS_UTILITY || cls==QOS_CLASS_BACKGROUND) {
+        ENERGY_NOTE(s,energy_already_low); return;
+    }
+    if (cls!=QOS_CLASS_DEFAULT && cls!=QOS_CLASS_USER_INITIATED) {
+        ENERGY_NOTE(s,energy_skipped); return;
+    }
+    t->energy=(JarBoxEnergyWorker){.baseline=cls,.relative=relative,.eligible=1};
+    ENERGY_NOTE(s,energy_eligible);
+    jvm_bridge_energy_checkpoint(t->owner);
+}
+static void energy_end(JarBoxCpuThread *t) {
+    if (!t->energy.eligible) return;
+    int before=t->energy.verified;
+    unsigned flags=jbe_restore(&t->energy,energy_get,energy_set);
+    // The dedicated pthread is exiting; no active worker remains even if
+    // restoration failed. Do not carry any state into another session.
+    t->energy.verified=0;
+    energy_record(t,flags,before);
+}
+#undef ENERGY_NOTE
+#else
+void jvm_bridge_energy_checkpoint(JarBoxSession *s) {(void)s;}
+#endif
 int jvm_bridge_cpu_is_java_worker(JarBoxSession *s) {
     return s && bridge_cpu_thread.owner==s && bridge_cpu_thread.kind==JARBOX_CPU_JAVA;
 }
@@ -929,9 +1015,15 @@ void jvm_bridge_cpu_worker_begin(JarBoxSession *s,int kind) {
     if (!t->ready) ++s->cpu_sample_errors;
     t->next=s->cpu_threads; s->cpu_threads=t;
     pthread_mutex_unlock(&bridge_cpu_lock);
+#if defined(TREO_ENERGY_QOS) && TREO_ENERGY_QOS
+    energy_begin(t);
+#endif
 }
 void jvm_bridge_cpu_worker_end(JarBoxSession *s) {
     JarBoxCpuThread *t=&bridge_cpu_thread;
+#if defined(TREO_ENERGY_QOS) && TREO_ENERGY_QOS
+    if (s && t->owner==s) energy_end(t);
+#endif
     pthread_mutex_lock(&bridge_cpu_lock);
     if (s && t->owner==s) {
         bridge_cpu_refresh_thread(t);
@@ -986,6 +1078,7 @@ static void bridge_cpu_snapshot(MiniJVM *vm,void *arg) {
 #else
 void jvm_bridge_cpu_worker_begin(JarBoxSession *s,int kind) {(void)s;(void)kind;}
 void jvm_bridge_cpu_worker_end(JarBoxSession *s) {(void)s;}
+void jvm_bridge_energy_checkpoint(JarBoxSession *s) {(void)s;}
 int jvm_bridge_cpu_is_java_worker(JarBoxSession *s) {(void)s;return 0;}
 void jvm_bridge_cpu_mode_changed(JarBoxSession *s) {(void)s;}
 #endif
@@ -1334,6 +1427,19 @@ static void bridge_treo_snapshot(MiniJVM *vm, void *arg) {
     out->sleep_gc_budget_hits=__atomic_load_n(&s->angel_sleep_gc_budget_hits,__ATOMIC_RELAXED);
     out->paint_calls=__atomic_load_n(&s->afk_profile_paint_calls,__ATOMIC_RELAXED);
     out->paint_cpu_ns=__atomic_load_n(&s->afk_profile_paint_cpu_ns,__ATOMIC_RELAXED);
+#if defined(TREO_ENERGY_QOS) && TREO_ENERGY_QOS
+    out->energy_enabled=1;
+#endif
+    out->energy_eligible=__atomic_load_n(&s->energy_eligible,__ATOMIC_RELAXED);
+    out->energy_normalized=__atomic_load_n(&s->energy_normalized,__ATOMIC_RELAXED);
+    out->energy_skipped=__atomic_load_n(&s->energy_skipped,__ATOMIC_RELAXED);
+    out->energy_already_low=__atomic_load_n(&s->energy_already_low,__ATOMIC_RELAXED);
+    out->energy_applies=__atomic_load_n(&s->energy_applies,__ATOMIC_RELAXED);
+    out->energy_restores=__atomic_load_n(&s->energy_restores,__ATOMIC_RELAXED);
+    out->energy_errors=__atomic_load_n(&s->energy_errors,__ATOMIC_RELAXED);
+    out->energy_restore_errors=__atomic_load_n(&s->energy_restore_errors,__ATOMIC_RELAXED);
+    out->energy_java_utility=__atomic_load_n(&s->energy_java_utility,__ATOMIC_RELAXED);
+    out->energy_gc_utility=__atomic_load_n(&s->energy_gc_utility,__ATOMIC_RELAXED);
 }
 int jvm_bridge_treo_snapshot_for_token(uint64_t token, JarBoxTreoSnapshot *out) {
     if (!out) return 0;
