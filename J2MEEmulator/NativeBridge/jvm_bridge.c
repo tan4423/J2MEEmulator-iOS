@@ -929,10 +929,10 @@ void jvm_bridge_energy_checkpoint(JarBoxSession *s) {
     JarBoxCpuThread *t=&bridge_cpu_thread;
     if (!s || t->owner!=s || !t->energy.eligible) return;
     JarBoxTreoState *st=&s->treo_state;
-    int requested=__atomic_load_n(&st->angel_sleep_requested,__ATOMIC_ACQUIRE) &&
-                  __atomic_load_n(&st->angel_sleep_gc,__ATOMIC_ACQUIRE) &&
-                 !__atomic_load_n(&st->angel_sleep_pressure,__ATOMIC_ACQUIRE) &&
-                  jarbox_session_phase(s)<JARBOX_SESSION_STOPPING;
+    int requested=jbe_should_request(
+        __atomic_load_n(&st->angel_sleep_requested,__ATOMIC_ACQUIRE),
+        __atomic_load_n(&st->angel_sleep_pressure,__ATOMIC_ACQUIRE),
+        jarbox_session_phase(s)>=JARBOX_SESSION_STOPPING);
     int before=t->energy.verified;
     unsigned flags=jbe_checkpoint(&t->energy,requested,QOS_CLASS_UTILITY,energy_get,energy_set);
     if (flags) energy_record(t,flags,before);

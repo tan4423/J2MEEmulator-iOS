@@ -12,6 +12,12 @@ enum { JBE_APPLIED=1, JBE_RESTORED=2, JBE_ERROR=4, JBE_RESTORE_ERROR=8 };
 typedef int (*JarBoxEnergyGet)(int *, int *);
 typedef int (*JarBoxEnergySet)(int, int);
 
+/* A compatible 2D park intent owns the energy decision. Canvas acknowledgement
+ * only controls display/GC optimizations, not worker scheduling. */
+static inline int jbe_should_request(int park_intent, int pressure, int stopping) {
+    return park_intent && !pressure && !stopping;
+}
+
 static inline unsigned jbe_restore(JarBoxEnergyWorker *w, JarBoxEnergyGet get, JarBoxEnergySet set) {
     int actual=0, relative=0;
     if (!w->changed) return 0;

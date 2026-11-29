@@ -660,8 +660,12 @@ s32 _gc_thread_run(void *para) {
         JarBoxTreoState *sleep_state = &jvm->session->treo_state;
         int sleep_active = __atomic_load_n(&sleep_state->angel_sleep_gc, __ATOMIC_ACQUIRE);
 #if defined(TREO_IOS_GAME_JIT) && __JVM_OS_IOS__
-        sleep_active = sleep_active && __atomic_load_n(&sleep_state->angel_sleep_requested, __ATOMIC_ACQUIRE);
-        if (sleep_active && jvm_bridge_memory_state_cached() != 0)
+        int park_intent = __atomic_load_n(&sleep_state->angel_sleep_requested, __ATOMIC_ACQUIRE);
+        sleep_active = sleep_active && park_intent;
+        // Even a compatible rendering fallback may have Energy Utility QoS.
+        // Revoke it under pressure using the existing shared headroom cache.
+        if (park_intent && !__atomic_load_n(&sleep_state->angel_sleep_pressure, __ATOMIC_ACQUIRE)
+            && jvm_bridge_memory_state_cached() != 0)
             __atomic_store_n(&sleep_state->angel_sleep_pressure, 1, __ATOMIC_RELEASE);
         sleep_active = sleep_active && !__atomic_load_n(&sleep_state->angel_sleep_pressure, __ATOMIC_ACQUIRE);
 #endif

@@ -14,6 +14,12 @@ static int cls, rel, sets, gets, fail, wrong;
 static int get(int *c,int *r){++gets;*c=cls;*r=rel;return 0;}
 static int set(int c,int r){++sets;if(fail)return 1;cls=wrong&&c==UTILITY?DEFAULT:c;rel=r;return 0;}
 int main(void){
+    for(int park=0;park<=1;park++)
+        for(int pressure=0;pressure<=1;pressure++)
+            for(int stopping=0;stopping<=1;stopping++)
+                assert(jbe_should_request(park,pressure,stopping)==(park&&!pressure&&!stopping));
+    // Canvas acceptance is intentionally not an input to QoS.
+    assert(jbe_should_request(1,0,0));
     JarBoxEnergyWorker a={.baseline=USER,.relative=-2,.eligible=1};
     JarBoxEnergyWorker b={.baseline=DEFAULT,.relative=0,.eligible=1};
     cls=USER;rel=-2;
@@ -99,8 +105,9 @@ class EnergyPolicyTest(unittest.TestCase):
     def test_scoped_wiring(self):
         b=(ROOT/"J2MEEmulator/NativeBridge/jvm_bridge.c").read_text()
         f=b.split("void jvm_bridge_energy_checkpoint(JarBoxSession *s) {",1)[1].split("\n}",1)[0]
-        for x in ("t->owner!=s","angel_sleep_requested","angel_sleep_gc","angel_sleep_pressure","JARBOX_SESSION_STOPPING"):
+        for x in ("t->owner!=s","jbe_should_request","angel_sleep_requested","angel_sleep_pressure","JARBOX_SESSION_STOPPING"):
             self.assertIn(x,f)
+        self.assertNotIn("angel_sleep_gc",f)
         self.assertIn("t->kind!=JARBOX_CPU_JAVA && t->kind!=JARBOX_CPU_GC",b)
         self.assertIn("pthread_main_np()",b)
         self.assertIn("if (s && t->owner==s) energy_end(t);",b)

@@ -17,7 +17,8 @@ class UltraSleepIOSTest(unittest.TestCase):
         self.assertIn("if ((requested != 0) != asleep) toggleSleep();",reconcile)
     def test_gc_and_display_pressure(self):
         g=(ROOT/"J2MEEmulator/minijvm/jvm/garbage.c").read_text()
-        self.assertIn("sleep_active && jvm_bridge_memory_state_cached() != 0",g)
+        self.assertIn("if (park_intent && !__atomic_load_n(&sleep_state->angel_sleep_pressure",g)
+        self.assertIn("&& jvm_bridge_memory_state_cached() != 0",g)
         self.assertIn("jarbox_sleep_gc_period((int)desired, sleep_active",g)
         self.assertIn("desired > jvm->garbage_collect_period_ms && heap < threshold",g)
         n=(ROOT/"J2MEEmulator/NativeBridge/j2me_input.c").read_text()
