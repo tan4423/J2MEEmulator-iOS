@@ -128,7 +128,7 @@ static int jarbox_socket_note_read_begin(VmSock *sock, int wanted, int byte_mode
     const s32 scoped = jarbox_net_http_read_ms();
     snprintf(event, sizeof(event), "tcp_first_read_begin:kind=%s,wanted=%d,timeout_ms=%d,nonblock=%u",
              byte_mode ? "byte" : "buffer", wanted,
-             scoped > 0 ? scoped : sock->rcv_time_out, (unsigned)sock->non_block);
+             scoped > 0 ? scoped : __atomic_load_n(&sock->rcv_time_out,__ATOMIC_RELAXED), (unsigned)__atomic_load_n(&sock->non_block,__ATOMIC_RELAXED));
     jvm_bridge_note_net_trace(event);
     return 1;
 }
@@ -323,6 +323,14 @@ s32 host_2_ip(c8 *hostname, c8 *buf, s32 buflen) {
     WSADATA wsaData;
     WSAStartup(MAKEWORD(1, 1), &wsaData);
 #endif  /*  WIN32  */
+    // Numeric IPv4/IPv6 endpoints need no resolver round trip. Scoped
+    // IPv6 and host names retain the OS resolver path.
+    struct in_addr numeric4;
+    struct in6_addr numeric6;
+    if(inet_pton(AF_INET,hostname,&numeric4)==1)
+        return inet_ntop(AF_INET,&numeric4,buf,buflen)?0:-1;
+    if(inet_pton(AF_INET6,hostname,&numeric6)==1)
+        return inet_ntop(AF_INET6,&numeric6,buf,buflen)?0:-1;
     struct addrinfo hints;
     struct addrinfo *result, *rp;
     s32 s;
@@ -577,7 +585,7 @@ static s32 sock_recv_raw(VmSock *vmsock, mbedtls_net_context *transport, u8 *buf
     if (count == 0) return 0;
     if (count < 0) return -1;
     const s32 scoped_timeout = jarbox_net_http_read_ms();
-    const s32 timeout = scoped_timeout > 0 ? scoped_timeout : vmsock->rcv_time_out;
+    const s32 timeout = scoped_timeout > 0 ? scoped_timeout : __atomic_load_n(&vmsock->rcv_time_out,__ATOMIC_RELAXED);
     if (jarbox_net_http_status()) return -1;
     const s64 started = timeout > 0 ? nanoTime() : 0;
     // Poll in bounded slices so cancellation remains responsive even with
@@ -586,7 +594,7 @@ static s32 sock_recv_raw(VmSock *vmsock, mbedtls_net_context *transport, u8 *buf
     while (!runtime->thrd_info->is_interrupt &&
            !(runtime->jvm->session && __atomic_load_n(&runtime->jvm->session->network_stopping,__ATOMIC_ACQUIRE))) {
         s32 ret;
-        if (vmsock->non_block) {
+        if (__atomic_load_n(&vmsock->non_block,__ATOMIC_RELAXED)) {
             ret = jarbox_net_recv_now(transport, buf, count);
         } else {
             s32 wait = 100;
@@ -605,7 +613,7 @@ static s32 sock_recv_raw(VmSock *vmsock, mbedtls_net_context *transport, u8 *buf
         // Cancellation cannot undo kernel progress without losing framing.
         if (ret<=0 && runtime->thrd_info->is_interrupt) return strict ? -3 : -1;
         if (ret == MBEDTLS_ERR_SSL_TIMEOUT) {
-            if (vmsock->non_block) return -2;
+            if (__atomic_load_n(&vmsock->non_block,__ATOMIC_RELAXED)) return -2;
             if (timeout > 0 && remaining <= 0) return -2;
 #if defined(TREO_ENERGY_QOS) && TREO_ENERGY_QOS && __JVM_OS_IOS__
             // The native receive loop already wakes in bounded slices.
@@ -615,7 +623,7 @@ static s32 sock_recv_raw(VmSock *vmsock, mbedtls_net_context *transport, u8 *buf
             continue;
         }
         if (ret == MBEDTLS_ERR_SSL_WANT_READ) {
-            if (vmsock->non_block) return 0;
+            if (__atomic_load_n(&vmsock->non_block,__ATOMIC_RELAXED)) return 0;
 #if !defined(__APPLE__) && !defined(__linux__)
             thrd_yield();
 #endif
@@ -629,7 +637,7 @@ static s32 sock_recv_raw(VmSock *vmsock, mbedtls_net_context *transport, u8 *buf
 
 static s32 sock_recv_impl(VmSock *vmsock, u8 *buf, s32 count, Runtime *runtime, int strict) {
 #if __JVM_OS_IOS__
-    const int measure=count>0 && !vmsock->non_block && runtime->jvm->session;
+    const int measure=count>0 && !__atomic_load_n(&vmsock->non_block,__ATOMIC_RELAXED) && runtime->jvm->session;
     const uint64_t start=measure?clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)/1000000:0;
 #endif
     if(count<=0)return count==0?0:-1;
@@ -666,9 +674,9 @@ static s32 sock_send_raw(VmSock *vmsock, mbedtls_net_context *transport, const u
     if (count < 0 || jarbox_net_http_status()) return -1;
     while (!runtime->thrd_info->is_interrupt &&
            !(runtime->jvm->session && __atomic_load_n(&runtime->jvm->session->network_stopping,__ATOMIC_ACQUIRE))) {
-        s32 ret = jarbox_net_send_slice(transport, buf, count, vmsock->non_block?0:100);
+        s32 ret = jarbox_net_send_slice(transport, buf, count, __atomic_load_n(&vmsock->non_block,__ATOMIC_RELAXED)?0:100);
         if (ret == MBEDTLS_ERR_SSL_WANT_WRITE) {
-            if (vmsock->non_block) return 0;
+            if (__atomic_load_n(&vmsock->non_block,__ATOMIC_RELAXED)) return 0;
 #if !defined(__APPLE__) && !defined(__linux__)
             thrd_yield();
 #endif
@@ -940,7 +948,19 @@ s32 org_mini_net_SocketNative_setOption0(Runtime *runtime, JClass *clazz) {
     s32 val2 = localvar_getInt(runtime->localvar, 3);
     s32 ret = -1;
     if (jarbox_net_byte_array(vmarr, sizeof(VmSock))) {
-        ret = sock_option((VmSock *) vmarr->arr_body, type, val, val2);
+        VmSock *sock=(VmSock *)vmarr->arr_body;
+        JarBoxNetLease lease;
+        if(jarbox_net_acquire(runtime->jvm->session,&sock->contex.fd,&lease)) {
+            // Use the pinned descriptor, not the concurrently invalidated handle.
+            VmSock local={0};local.contex.fd=lease.fd;
+            ret=sock_option(&local,type,val,val2);
+            if(ret==0) {
+                if(type==SOCK_OP_TYPE_NON_BLOCK)__atomic_store_n(&sock->non_block,local.non_block,__ATOMIC_RELAXED);
+                if(type==SOCK_OP_TYPE_TIMEOUT)__atomic_store_n(&sock->rcv_time_out,local.rcv_time_out,__ATOMIC_RELAXED);
+                if(type==SOCK_OP_TYPE_REUSEADDR)__atomic_store_n(&sock->reuseaddr,local.reuseaddr,__ATOMIC_RELAXED);
+            }
+            jarbox_net_release(&lease);
+        }
     }
     push_int(runtime->stack, ret);
 #if _JVM_DEBUG_LOG_LEVEL > 5
@@ -957,7 +977,14 @@ s32 org_mini_net_SocketNative_getOption0(Runtime *runtime, JClass *clazz) {
 
     s32 ret = -1;
     if (jarbox_net_byte_array(vmarr, sizeof(VmSock))) {
-        ret = sock_get_option((VmSock *) vmarr->arr_body, type);
+        VmSock *sock=(VmSock *)vmarr->arr_body;
+        JarBoxNetLease lease;
+        if(jarbox_net_acquire(runtime->jvm->session,&sock->contex.fd,&lease)) {
+            VmSock local={0};local.contex.fd=lease.fd;
+            local.non_block=__atomic_load_n(&sock->non_block,__ATOMIC_RELAXED);
+            ret=sock_get_option(&local,type);
+            jarbox_net_release(&lease);
+        }
     }
     push_int(runtime->stack, ret);
 #if _JVM_DEBUG_LOG_LEVEL > 5
@@ -976,8 +1003,13 @@ s32 org_mini_net_SocketNative_getSockAddr(Runtime *runtime, JClass *clazz) {
         VmSock *sock = (VmSock *)vmarr->arr_body;
         struct sockaddr_storage addr = {0};
         socklen_t size = sizeof(addr);
-        int status = mode == 0 ? getpeername(sock->contex.fd, (struct sockaddr *)&addr, &size)
-                               : getsockname(sock->contex.fd, (struct sockaddr *)&addr, &size);
+        int status=-1;
+        JarBoxNetLease lease;
+        if(jarbox_net_acquire(runtime->jvm->session,&sock->contex.fd,&lease)) {
+            status=mode==0?getpeername(lease.fd,(struct sockaddr *)&addr,&size)
+                          :getsockname(lease.fd,(struct sockaddr *)&addr,&size);
+            jarbox_net_release(&lease);
+        }
         if (status == 0) {
             char ip[INET6_ADDRSTRLEN];
             int port = 0;

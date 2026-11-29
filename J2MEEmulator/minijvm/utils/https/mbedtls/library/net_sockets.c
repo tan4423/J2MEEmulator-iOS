@@ -109,12 +109,26 @@ static int wsa_init_done = 0;
 #include <stdlib.h>
 #include <time.h>
 typedef struct JarBoxNetFd {
-    struct JarBoxNetFd *next;
+    struct JarBoxNetFd *next, *hash_next;
     JarBoxSession *owner;
     int fd;
     unsigned leases, closing;
 } JarBoxNetFd;
 static JarBoxNetFd *jarbox_net_fds;
+#define JBN_FD_BUCKETS 256u
+static JarBoxNetFd *jarbox_net_index[JBN_FD_BUCKETS];
+/* Caller holds registry mutex. Owner drain still uses the full list. */
+static unsigned jarbox_net_bucket(int fd) {return (unsigned)fd & (JBN_FD_BUCKETS-1u);}
+static JarBoxNetFd *jarbox_net_find(int fd) {
+    JarBoxNetFd *p=jarbox_net_index[jarbox_net_bucket(fd)];
+    while(p && p->fd!=fd)p=p->hash_next;
+    return p;
+}
+static void jarbox_net_index_remove(JarBoxNetFd *entry) {
+    JarBoxNetFd **p=&jarbox_net_index[jarbox_net_bucket(entry->fd)];
+    while(*p && *p!=entry)p=&(*p)->hash_next;
+    if(*p)*p=entry->hash_next;
+}
 static pthread_mutex_t jarbox_net_lock = PTHREAD_MUTEX_INITIALIZER;
 static _Thread_local JarBoxNetScope jarbox_net_scope;
 typedef struct {
@@ -161,12 +175,8 @@ int jarbox_net_http_fail(int kind, int *fd) {
     // registry owner while holding the same lock as descriptor close.
     if (fd) {
         pthread_mutex_lock(&jarbox_net_lock);
-        for (JarBoxNetFd *p = jarbox_net_fds; p; p = p->next) {
-            if (p->fd == *fd && p->owner == s->owner) {
-                shutdown(p->fd, SHUT_RDWR);
-                break;
-            }
-        }
+        JarBoxNetFd *p=jarbox_net_find(*fd);
+        if(p && p->owner==s->owner)shutdown(p->fd,SHUT_RDWR);
         pthread_mutex_unlock(&jarbox_net_lock);
     }
     return 1;
@@ -200,6 +210,9 @@ static int jarbox_net_register(int fd) {
     entry->leases=entry->closing=0;
     entry->next = jarbox_net_fds;
     jarbox_net_fds = entry;
+    unsigned bucket=jarbox_net_bucket(fd);
+    entry->hash_next=jarbox_net_index[bucket];
+    jarbox_net_index[bucket]=entry;
     pthread_mutex_unlock(&jarbox_net_lock);
     return fd;
 }
@@ -216,8 +229,7 @@ int jarbox_net_acquire(JarBoxSession *owner,int *fd,JarBoxNetLease *lease) {
     pthread_mutex_lock(&jarbox_net_lock);
     int value=*fd;
     if(value>=0 && !jarbox_net_owner_stopped(owner)) {
-        JarBoxNetFd *p=jarbox_net_fds;
-        while(p && p->fd!=value)p=p->next;
+        JarBoxNetFd *p=jarbox_net_find(value);
         if(p && p->owner==owner && !p->closing && p->leases<UINT_MAX) {
             ++p->leases;lease->fd=value;lease->entry=p;
         } else if(!p && !owner) {
@@ -238,7 +250,7 @@ void jarbox_net_release(JarBoxNetLease *lease) {
         JarBoxNetFd **p=&jarbox_net_fds;
         while(*p && *p!=entry)p=&(*p)->next;
         if(*p) {
-            *p=entry->next;fd=entry->fd;free(entry);
+            *p=entry->next;fd=entry->fd;jarbox_net_index_remove(entry);free(entry);
         }
     }
     pthread_mutex_unlock(&jarbox_net_lock);
@@ -260,6 +272,7 @@ static void jarbox_net_close_context(mbedtls_net_context *ctx, int shutdown_firs
                 fd=-1;
             } else {
                 *p = entry->next;
+                jarbox_net_index_remove(entry);
                 free(entry);
             }
         }
@@ -305,6 +318,7 @@ unsigned jarbox_net_release_owner(JarBoxSession *owner) {
             entry->closing=1;p=&entry->next;continue;
         }
         *p = entry->next;
+        jarbox_net_index_remove(entry);
         entry->next = detached;
         detached = entry;
         ++count;
@@ -323,8 +337,7 @@ int jarbox_net_duplicate_for_tls(int fd) {
     // descriptor; a second close could otherwise close a different tab.
     if (fd < 0 || jarbox_net_owner_stopped(jarbox_net_scope.owner)) return -1;
     pthread_mutex_lock(&jarbox_net_lock);
-    JarBoxNetFd *p = jarbox_net_fds;
-    while (p && p->fd != fd) p = p->next;
+    JarBoxNetFd *p = jarbox_net_find(fd);
     int copy = jarbox_net_scope.owner && (!p || p->owner != jarbox_net_scope.owner || p->closing)
                ? -1 : dup(fd);
     pthread_mutex_unlock(&jarbox_net_lock);

@@ -131,6 +131,7 @@ int main(void){
     mbedtls_net_context cx={x[0]};
     JarBoxNetLease readlease,writelease,wrong;
     CHECK(!jarbox_net_acquire(b,&cx.fd,&wrong));
+    CHECK(jarbox_net_find(x[0])!=NULL);
     CHECK(jarbox_net_acquire(a,&cx.fd,&readlease));
     CHECK(jarbox_net_acquire(a,&cx.fd,&writelease));
     jarbox_net_close_context(&cx,1);
@@ -143,9 +144,25 @@ int main(void){
     CHECK(fcntl(x[0],F_GETFD)>=0);
     jarbox_net_release(&writelease);
     CHECK(fcntl(x[0],F_GETFD)<0);
+    CHECK(jarbox_net_find(x[0])==NULL);
     CHECK(jarbox_net_release_owner(a)==0);
     CHECK(send(spare[0],"z",1,0)==1 && recv(spare[1],&c,1,0)==1 && c=='z');
     close(spare[0]);close(spare[1]);close(x[1]);
+    // Deliberate hash collision with two distinct owners.
+    int z[2];CHECK(socketpair(AF_UNIX,SOCK_STREAM,0,z)==0);
+    int hi=fcntl(z[0],F_DUPFD,z[0]+256);
+    CHECK(hi>=0);
+    // If a host already occupies the exact number, use the next matching one.
+    if(jarbox_net_bucket(hi)!=jarbox_net_bucket(z[0])) {close(hi);hi=-1;}
+    if(hi>=0) {
+        prior=jarbox_net_scope_enter(a,0);CHECK(jarbox_net_register(z[0])==z[0]);jarbox_net_scope_leave(prior);
+        prior=jarbox_net_scope_enter(b,0);CHECK(jarbox_net_register(hi)==hi);jarbox_net_scope_leave(prior);
+        CHECK(jarbox_net_find(z[0])->owner==a && jarbox_net_find(hi)->owner==b);
+        mbedtls_net_context zc={z[0]},hc={hi};
+        jarbox_net_close_context(&zc,0);CHECK(!jarbox_net_find(z[0]) && jarbox_net_find(hi));
+        jarbox_net_close_context(&hc,0);CHECK(!jarbox_net_find(hi));
+    } else close(z[0]);
+    close(z[1]);
     jarbox_session_release(a);jarbox_session_release(b);
     return 0;
 }
