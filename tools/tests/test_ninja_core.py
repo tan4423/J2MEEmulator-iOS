@@ -46,7 +46,7 @@ class NinjaCoreTest(unittest.TestCase):
         self.assertIn("jarbox_ninja_core_arm(&state->ninja_core,0);",r)
         self.assertNotIn("change->entering && !change->compatible_only",r)
         self.assertIn("jarbox_ninja_core_active(&s->ninja_core,mode)",h)
-        self.assertIn("health_profile=treo_ninja_core_archive_profile(midlet_jar)",b)
+        self.assertIn("health_profile=treo_ninja_core_archive_profile(midlet_jar,&health_exact_nick)",b)
         self.assertIn("ninja_core_profile=health_profile",b)
         self.assertIn("CC_SHA256_Final(digest,&ctx)",b)
         self.assertIn("(!core_sink || __atomic_load_n(&method->treo_afk_kind,__ATOMIC_RELAXED)==3)",i)

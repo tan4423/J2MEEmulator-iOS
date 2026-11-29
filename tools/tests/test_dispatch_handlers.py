@@ -21,6 +21,9 @@ PRE = r"""
 #include "jarbox_dispatch_cache.h"
 #define _JVM_DEBUG_PROFILE 0
 #define TREO_VM_HANDLER(op)
+/* Game Health is observed in its own production-counter fixture; this
+ * extracted dispatcher models only dispatch/stack/exception behavior. */
+#define JBH_AFTER_CALL(runtime,method,ret) ((void)0)
 typedef uint16_t u16;
 enum { MEM_TYPE_INS=1, MEM_TYPE_ARR=2 };
 enum { op_invokevirtual_fast=1,op_invokeinterface_fast,op_invokevirtual,op_invokeinterface };

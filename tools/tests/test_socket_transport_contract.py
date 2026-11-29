@@ -131,6 +131,7 @@ POLL_STUB = r"""
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <sys/select.h>
+#include "jarbox_apple_send.h"
 #include <fcntl.h>
 #include <unistd.h>
 typedef struct { int fd; } mbedtls_net_context;
@@ -247,6 +248,13 @@ int main(void){
     int pair[2];unsigned char data[4096]={0};
     if(socketpair(AF_UNIX,SOCK_STREAM,0,pair))return 1;
     mbedtls_net_context ctx={pair[0]};
+#if defined(__APPLE__)
+    if(jarbox_apple_prepare_send(pair[0]))return 10;
+    struct timeval actual={0};
+    socklen_t actual_len=sizeof(actual);
+    if(getsockopt(pair[0],SOL_SOCKET,SO_SNDTIMEO,&actual,&actual_len)||
+       (actual.tv_sec==0&&actual.tv_usec<=0))return 11;
+#endif
     int size=4096;
     if(setsockopt(pair[0],SOL_SOCKET,SO_SNDBUF,&size,sizeof(size)))return 2;
     int total=0,n;
