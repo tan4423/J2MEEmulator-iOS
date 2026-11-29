@@ -927,6 +927,7 @@ typedef struct JarBoxCpuThread {
     // Only this worker writes; the status visitor reads atomically.
     unsigned energy_diag;
     unsigned network_worker;
+    unsigned gc_critical;
     uint64_t energy_init_after_ns;
 #endif
 } JarBoxCpuThread;
@@ -984,7 +985,8 @@ void jvm_bridge_energy_checkpoint(JarBoxSession *s) {
     int requested=jbe_should_request(
         __atomic_load_n(&st->angel_sleep_requested,__ATOMIC_ACQUIRE),
         jarbox_session_phase(s)>=JARBOX_SESSION_STOPPING);
-    requested=jbe_network_request(requested,__atomic_load_n(&t->network_worker,__ATOMIC_RELAXED));
+    requested=jbe_network_request(requested,__atomic_load_n(&t->network_worker,__ATOMIC_RELAXED) ||
+        __atomic_load_n(&t->gc_critical,__ATOMIC_RELAXED));
     if (t->energy.disabled &&
         !jbe_retry_ready(&t->energy,requested,bridge_memory_clock())) return;
     int before=t->energy.verified;
@@ -996,6 +998,15 @@ void jvm_bridge_energy_checkpoint(JarBoxSession *s) {
             ENERGY_DIAG_ERROR : ENERGY_DIAG_READY);
         energy_record(t,flags,before);
     }
+}
+void jvm_bridge_gc_critical(JarBoxSession *s,int active) {
+    JarBoxCpuThread *t=&bridge_cpu_thread;
+    if(!s || t->owner!=s || t->kind!=JARBOX_CPU_GC || pthread_main_np())return;
+    __atomic_store_n(&t->gc_critical,active!=0,__ATOMIC_RELAXED);
+    if(active && t->energy.changed) {
+        t->energy.retry=0;t->energy.retry_after_ns=0;
+    }
+    jvm_bridge_energy_checkpoint(s);
 }
 void jvm_bridge_network_worker(JarBoxSession *s) {
     JarBoxCpuThread *t=&bridge_cpu_thread;
@@ -1068,6 +1079,7 @@ static void energy_end(JarBoxCpuThread *t) {
 #else
 void jvm_bridge_energy_checkpoint(JarBoxSession *s) {(void)s;}
 void jvm_bridge_network_worker(JarBoxSession *s) {(void)s;}
+void jvm_bridge_gc_critical(JarBoxSession *s,int active) {(void)s;(void)active;}
 #endif
 int jvm_bridge_cpu_is_java_worker(JarBoxSession *s) {
     return s && bridge_cpu_thread.owner==s && bridge_cpu_thread.kind==JARBOX_CPU_JAVA;
@@ -1172,6 +1184,7 @@ void jvm_bridge_cpu_worker_begin(JarBoxSession *s,int kind) {(void)s;(void)kind;
 void jvm_bridge_cpu_worker_end(JarBoxSession *s) {(void)s;}
 void jvm_bridge_energy_checkpoint(JarBoxSession *s) {(void)s;}
 void jvm_bridge_network_worker(JarBoxSession *s) {(void)s;}
+void jvm_bridge_gc_critical(JarBoxSession *s,int active) {(void)s;(void)active;}
 int jvm_bridge_cpu_is_java_worker(JarBoxSession *s) {(void)s;return 0;}
 void jvm_bridge_cpu_mode_changed(JarBoxSession *s) {(void)s;}
 #endif
@@ -1615,7 +1628,7 @@ static void bridge_energy_status_snapshot(MiniJVM *vm, void *arg) {
         else if (cls==QOS_CLASS_UTILITY) ++out->energy_utility_other;
         else if (diag==ENERGY_DIAG_ERROR) ++out->energy_error_live;
         else if (diag==ENERGY_DIAG_EXCLUDED) ++out->energy_excluded;
-        else if (network || !out->sleep_requested) ++out->energy_normal;
+        else if (network || __atomic_load_n(&t->gc_critical,__ATOMIC_RELAXED) || !out->sleep_requested) ++out->energy_normal;
         else if (waiting) ++out->energy_idle;
         else if (!sampled) ++out->energy_unknown;
         else ++out->energy_pending;

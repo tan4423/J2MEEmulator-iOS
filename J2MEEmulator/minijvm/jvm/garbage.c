@@ -972,12 +972,23 @@ s64 _garbage_collect(GcCollector *collector) {
 
     //prepar gc resource ,
     JARBOX_GC_BOUNDARY(0);
+#if defined(TREO_ENERGY_QOS) && TREO_ENERGY_QOS && __JVM_OS_IOS__
+    // The collector is about to hold the Java world. Normal priority
+    // prevents a background GC worker from unnecessarily delaying it.
+    jvm_bridge_gc_critical(jvm->session,1);
+#endif
+#if __JVM_OS_IOS__
+    const uint64_t gc_gate_start=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+#endif
     vm_share_lock(jvm);
     {
         if (_gc_pause_the_world(jvm) != 0) {
             _gc_resume_the_world(jvm);
             collector->isgc = 0;
             vm_share_unlock(jvm);
+#if defined(TREO_ENERGY_QOS) && TREO_ENERGY_QOS && __JVM_OS_IOS__
+            jvm_bridge_gc_critical(jvm->session,0);
+#endif
             jvm_printf("[WARN] GC canceled - failed to pause the world\n");
             return -1;
         }
@@ -1019,6 +1030,9 @@ s64 _garbage_collect(GcCollector *collector) {
             _gc_resume_the_world(jvm);
             collector->isgc = 0;
             vm_share_unlock(jvm);
+#if defined(TREO_ENERGY_QOS) && TREO_ENERGY_QOS && __JVM_OS_IOS__
+            jvm_bridge_gc_critical(jvm->session,0);
+#endif
             jvm_printf("[WARN] GC canceled - incomplete root snapshot\n");
             return -1;
         }
@@ -1050,6 +1064,16 @@ s64 _garbage_collect(GcCollector *collector) {
         _gc_resume_the_world(jvm);
     }
     vm_share_unlock(jvm);
+#if __JVM_OS_IOS__
+    if(jvm->session) {
+        uint64_t end=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+        if(end>=gc_gate_start)
+            jbh_delay(&jvm->session->treo_state.game_health.gc_gate_ms,end,gc_gate_start);
+    }
+#endif
+#if defined(TREO_ENERGY_QOS) && TREO_ENERGY_QOS && __JVM_OS_IOS__
+    jvm_bridge_gc_critical(jvm->session,0);
+#endif
     JARBOX_GC_BOUNDARY(4);
 
 #if _JVM_DEBUG_GARBAGE

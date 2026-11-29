@@ -6,6 +6,9 @@ on:
       - 'J2MEEmulator/minijvm/jvm/jarbox_game_health.h'
       - 'tools/tests/test_game_health.py'
       - 'J2MEEmulator/minijvm/jvm/jni_io.c'
+      - 'J2MEEmulator/minijvm/jvm/garbage.c'
+      - 'J2MEEmulator/minijvm/utils/https/ssl_client.c'
+      - 'tools/tests/test_tls_stream_contract.py'
       - 'J2MEEmulator/minijvm/jvm/jarbox_energy_policy.h'
       - 'J2MEEmulator/minijvm/utils/https/mbedtls/library/net_sockets.c'
       - 'J2MEEmulator/NativeBridge/jvm_bridge.c'
@@ -38,3 +41,4 @@ jobs:
           set -o pipefail
           python3 tools/tests/benchmark_network_latency.py | tee -a "$GITHUB_STEP_SUMMARY"
       - run: python3 -m unittest discover -s tools/tests -p test_small_packet_stream.py -v
+      - run: python3 -m unittest discover -s tools/tests -p test_tls_stream_contract.py -v

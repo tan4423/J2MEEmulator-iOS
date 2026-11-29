@@ -665,6 +665,19 @@ static s32 sock_recv_impl(VmSock *vmsock, u8 *buf, s32 count, Runtime *runtime, 
 #endif
     return result;
 }
+/* Time from completed receive to VM unblocking/safepoint return.
+ * Does not measure Wi-Fi RTT or subsequent Java message dispatch. */
+static inline void jarbox_rx_block_exit(Runtime *runtime,int result) {
+#if __JVM_OS_IOS__
+    uint64_t start=result>0 && runtime->jvm->session?clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW):0;
+#endif
+    jthread_block_exit(runtime);
+#if __JVM_OS_IOS__
+    if(start && !runtime->thrd_info->is_stop)
+        jbh_delay(&runtime->jvm->session->treo_state.game_health.rx_resume_ms,
+            clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW),start);
+#endif
+}
 static s32 sock_recv(VmSock *vmsock, u8 *buf, s32 count, Runtime *runtime) {
     return sock_recv_impl(vmsock, buf, count, runtime, 0);
 }
@@ -735,7 +748,7 @@ s32 org_mini_net_SocketNative_readBuf(Runtime *runtime, JClass *clazz) {
 #if defined(__APPLE__)
         jarbox_socket_note_read_return(first_read, ret);
 #endif
-        jthread_block_exit(runtime);
+        jarbox_rx_block_exit(runtime,ret);
 #if defined(__APPLE__)
         jarbox_socket_note_io(vmsock, 1, count, ret, 0);
 #endif
@@ -763,7 +776,7 @@ s32 org_mini_net_SocketNative_readByte(Runtime *runtime, JClass *clazz) {
 #if defined(__APPLE__)
         jarbox_socket_note_read_return(first_read, ret);
 #endif
-        jthread_block_exit(runtime);
+        jarbox_rx_block_exit(runtime,ret);
 #if defined(__APPLE__)
         jarbox_socket_note_io(vmsock, 1, 1, ret, 1);
 #endif
@@ -846,7 +859,7 @@ static s32 jarbox_java_socket_read_stream(Runtime *runtime, JClass *clazz) {
 #if defined(__APPLE__)
         jarbox_socket_note_read_return(first_read, result);
 #endif
-        jthread_block_exit(runtime);
+        jarbox_rx_block_exit(runtime,result);
 #if defined(__APPLE__)
         jarbox_socket_note_io(sock, 1, count, result, 0);
 #endif
@@ -872,7 +885,7 @@ static s32 jarbox_java_socket_read_byte(Runtime *runtime, JClass *clazz) {
 #if defined(__APPLE__)
         jarbox_socket_note_read_return(first_read,result);
 #endif
-        jthread_block_exit(runtime);
+        jarbox_rx_block_exit(runtime,result);
 #if defined(__APPLE__)
         jarbox_socket_note_io(sock,1,1,result,1);
 #endif
@@ -1165,7 +1178,7 @@ s32 org_mini_net_SocketNative_sslc_read(Runtime *runtime, JClass *clazz) {
         JBN_WORKER(runtime);
         jthread_block_enter(runtime);
         ret = sslc_read((SSLC_Entry *) jbyte_arr->arr_body, data_arr->arr_body + offset, len);
-        jthread_block_exit(runtime);
+        jarbox_rx_block_exit(runtime,ret);
         if (runtime->jvm->session) jbh_io(&runtime->jvm->session->treo_state.game_health,1,ret>0?ret:-1);
     }
     push_int(runtime->stack, ret < 0 ? -1 : ret);

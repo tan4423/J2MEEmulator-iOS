@@ -9,7 +9,7 @@ enum { JBH_WORLD=1, JBH_AUTO_CALLER=2, JBH_SCREEN_CALLER=3,
 /* Fixed per-owner ledger: last packs monotonic ms and signed 16-bit value.
  * Counts and latest timestamps are independent atomic observations. */
 typedef struct { uint64_t count,last; } JarBoxHealthEvent;
-#define JBH_EVENTS(X) X(stone_s0) X(stone_s1) X(stone_s2) X(stone_s3) X(stone_ready_flag) X(auto_mode) X(map_id) X(route_on) X(route_off) X(map_loading_on) X(map_loading_off) X(route_begin) X(route_ok) X(route_fail) X(route_exception) X(map_wait_begin) X(map_wait_end) X(stone_submit_begin) X(stone_submit_end) X(stone_reply_begin) X(stone_reply_ok) X(stone_reply_fail) X(stone_reply_exception) X(rx_timeout) X(rx_terminal) X(tx_terminal) X(connect_failure) X(rx_wait_long)
+#define JBH_EVENTS(X) X(stone_s0) X(stone_s1) X(stone_s2) X(stone_s3) X(stone_ready_flag) X(auto_mode) X(map_id) X(route_on) X(route_off) X(map_loading_on) X(map_loading_off) X(route_begin) X(route_ok) X(route_fail) X(route_exception) X(map_wait_begin) X(map_wait_end) X(stone_submit_begin) X(stone_submit_end) X(stone_reply_begin) X(stone_reply_ok) X(stone_reply_fail) X(stone_reply_exception) X(rx_timeout) X(rx_terminal) X(tx_terminal) X(connect_failure) X(rx_wait_long) X(rx_resume_ms) X(gc_gate_ms)
 typedef struct {
     unsigned profile, exact_nick;
     uint64_t world_ticks, screen_updates, auto_calls, character_updates, queue_calls;
@@ -32,6 +32,13 @@ static inline void jbh_mark(JarBoxHealthEvent *e,uint64_t ms,int value) {
     while ((prev>>16)<=ms &&
            !__atomic_compare_exchange_n(&e->last,&prev,stamp,0,__ATOMIC_RELAXED,__ATOMIC_RELAXED)) {}
     __atomic_fetch_add(&e->count,1,__ATOMIC_RELAXED);
+}
+/* Only completed delays >=1ms enter the bounded ledger. Values are
+ * elapsed milliseconds; no per-event file I/O or new worker. */
+static inline void jbh_delay(JarBoxHealthEvent *e,uint64_t end_ns,uint64_t start_ns) {
+    if(!start_ns || end_ns<start_ns)return;
+    uint64_t ms=(end_ns-start_ns)/1000000;
+    if(ms)jbh_mark(e,end_ns/1000000,(int)(ms>32767?32767:ms));
 }
 enum { JBH_F_STONE=1, JBH_F_STONE_FLAG, JBH_F_AUTO, JBH_F_MAP, JBH_F_ROUTE, JBH_F_LOADING };
 static inline unsigned jbh_field_role(const char *cl,const char *n,const char *d) {

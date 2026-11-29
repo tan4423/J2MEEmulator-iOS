@@ -196,7 +196,9 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
             ("rx_terminal",h.rx_terminal),
             ("tx_terminal",h.tx_terminal),
             ("connect_failure",h.connect_failure),
-            ("rx_wait_long",h.rx_wait_long)]
+            ("rx_wait_long",h.rx_wait_long),
+            ("rx_resume_ms",h.rx_resume_ms),
+            ("gc_gate_ms",h.gc_gate_ms)]
         let game: [(String, JarBoxHealthEvent)] = [
             ("stone_s0",h.stone_s0),
             ("stone_s1",h.stone_s1),

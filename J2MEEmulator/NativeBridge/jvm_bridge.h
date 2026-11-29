@@ -92,6 +92,7 @@ void jvm_bridge_cpu_worker_begin(struct JarBoxSession *session,int kind);
 void jvm_bridge_cpu_worker_end(struct JarBoxSession *session);
 void jvm_bridge_energy_checkpoint(struct JarBoxSession *session);
 void jvm_bridge_network_worker(struct JarBoxSession *session);
+void jvm_bridge_gc_critical(struct JarBoxSession *session,int active);
 void jvm_bridge_mark_dedicated_runner(void);
 int jvm_bridge_scene_is_active(void);
 void jvm_bridge_set_scene_active(int active);

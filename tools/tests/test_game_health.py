@@ -56,6 +56,12 @@ int main(void) {
     assert((d.route_fail.last>>16)==140 && (int16_t)d.route_fail.last==37);
     assert((int16_t)d.rx_timeout.last==-2);
     assert(!jbh_delta(after,after).stone_s3.last);
+    jbh_delay(&a.rx_resume_ms,1000999999,1000000000);
+    assert(a.rx_resume_ms.count==0);
+    jbh_delay(&a.rx_resume_ms,1003000000,1000000000);
+    assert(a.rx_resume_ms.count==1 && (int16_t)a.rx_resume_ms.last==3);
+    jbh_delay(&a.gc_gate_ms,1000000000,1003000000);
+    assert(!a.gc_gate_ms.count);
     jbh_note(&a,JBH_WORLD);
     JarBoxCpuPoint r={.wall_ns=11000000100ULL,.health=jbh_snapshot(&a)};
     assert(jarbox_cpu_history_snapshot(&hist,r).current.health.world_ticks==1);

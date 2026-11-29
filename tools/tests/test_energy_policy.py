@@ -198,5 +198,9 @@ int main(void){
             self.assertLess(body.index("JBN_WORKER(runtime)"),body.index("jthread_block_enter(runtime)"))
         g=(VM/"garbage.c").read_text()
         self.assertIn("jvm_bridge_energy_checkpoint(jvm->session);",g)
+        collect=g.split("s64 _garbage_collect(GcCollector *collector) {",1)[1].split("\\n}",1)[0]
+        self.assertEqual(collect.count("jvm_bridge_gc_critical(jvm->session,1)"),1)
+        self.assertEqual(collect.count("jvm_bridge_gc_critical(jvm->session,0)"),3)
+        self.assertLess(collect.index("jvm_bridge_gc_critical(jvm->session,1)"),collect.index("vm_share_lock(jvm)"))
         self.assertIn("core_residency=unknown",(ROOT/"J2MEEmulator/UI/GameViewController.swift").read_text())
 if __name__=="__main__":unittest.main()
