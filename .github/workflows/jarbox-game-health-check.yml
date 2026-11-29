@@ -5,6 +5,8 @@ on:
     paths:
       - 'J2MEEmulator/minijvm/jvm/jarbox_game_health.h'
       - 'tools/tests/test_game_health.py'
+      - 'tools/tests/test_gc_phase.py'
+      - 'tools/desktop_lab/lab.c'
       - 'J2MEEmulator/minijvm/jvm/jni_io.c'
       - 'J2MEEmulator/minijvm/jvm/garbage.c'
       - 'J2MEEmulator/minijvm/utils/https/ssl_client.c'
@@ -36,6 +38,7 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -m unittest discover -s tools/tests -p test_game_health.py -v
+      - run: python3 -m unittest discover -s tools/tests -p test_gc_phase.py -v
       - run: python3 -m unittest discover -s tools/tests -p test_energy_policy.py -v
       - run: python3 -m unittest discover -s tools/tests -p test_socket_transport_contract.py -v
       - run: python3 -m unittest discover -s tools/tests -p test_socket_session_lifecycle.py -v

@@ -34,6 +34,11 @@ class GCPhaseTest(unittest.TestCase):
                "JARBOX_GC_BOUNDARY(5)","JARBOX_GC_BOUNDARY(6)","return del"]
         self.assertEqual(sorted(collect.index(x) for x in order),[collect.index(x) for x in order])
         self.assertNotIn("jarbox_gc_phase_publish",collect)
+        lab=(ROOT/"tools/desktop_lab/lab.c").read_text()
+        self.assertIn("jarbox_gc_phase_snapshot(phase,&snapshot)",lab)
+        self.assertIn("gc_phase_%s_wall_ns,gc_phase_%s_cpu_ns",lab)
+        self.assertIn("gc_phase_freed_bytes",lab)
+        self.assertIn("CLOCK_THREAD_CPUTIME_ID",g)
         bridge=(NATIVE/"jvm_bridge.c").read_text()
         scene=(ROOT/"J2MEEmulator/SceneDelegate.swift").read_text()
         for suffix in ("ok","cycles","busy","invalid","aborted","scanned","reclaimed","freed_bytes",

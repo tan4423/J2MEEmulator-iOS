@@ -575,7 +575,7 @@ static s64 gc_sum_heap_sample(GcCollector *collector, s64 *out_native) {
 s64 gc_sum_heap(GcCollector *collector) {
     return gc_sum_heap_sample(collector, NULL);
 }
-#if defined(TREO_GC_PHASE_DIAG) && TREO_GC_PHASE_DIAG && defined(TREO_IOS_GAME_JIT) && __JVM_OS_IOS__
+#if defined(TREO_GC_PHASE_DIAG) && TREO_GC_PHASE_DIAG && defined(TREO_IOS_GAME_JIT) && __JVM_OS_IOS__ || (defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB)
 // The GC worker lends its own stack record for one synchronous collection.
 // Terminal cleanup and other callers leave this NULL. Never retain it in
 // session state, and never publish while holding a stopped-world lock.
@@ -583,8 +583,15 @@ static _Thread_local JarBoxGCPhaseCycle *jarbox_gc_phase_current;
 static inline void jarbox_gc_phase_boundary(unsigned i) {
     JarBoxGCPhaseCycle *c=jarbox_gc_phase_current;
     if (c) {
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+        struct timespec ts={0};
+        if(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&ts)==0)
+            c->cpu[i]=(uint64_t)ts.tv_sec*UINT64_C(1000000000)+(uint64_t)ts.tv_nsec;
+        c->wall[i]=jbh_now_ns();
+#else
         c->cpu[i]=treo_gc_smart_thread_cpu();
         c->wall[i]=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+#endif
     }
 }
 #define JARBOX_GC_BOUNDARY(i) jarbox_gc_phase_boundary(i)
@@ -739,7 +746,7 @@ s32 _gc_thread_run(void *para) {
             const int smartRecord = __atomic_load_n(&jvm->session->treo_state.smart_enabled, __ATOMIC_ACQUIRE);
             const uint64_t gcCpuStart = treo_gc_smart_thread_cpu();
 #endif
-#if defined(TREO_GC_PHASE_DIAG) && TREO_GC_PHASE_DIAG && defined(TREO_IOS_GAME_JIT) && __JVM_OS_IOS__
+#if defined(TREO_GC_PHASE_DIAG) && TREO_GC_PHASE_DIAG && defined(TREO_IOS_GAME_JIT) && __JVM_OS_IOS__ || (defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB)
             JarBoxGCPhaseCycle phaseCycle={0};
             jarbox_gc_phase_current=&phaseCycle;
 #endif
@@ -758,8 +765,12 @@ s32 _gc_thread_run(void *para) {
             __atomic_fetch_add(&lab_metrics->gc_worker_cycles,1,__ATOMIC_RELAXED);
             if(gcResult<0)__atomic_fetch_add(&lab_metrics->gc_worker_aborts,1,__ATOMIC_RELAXED);
 #endif
-#if defined(TREO_GC_PHASE_DIAG) && TREO_GC_PHASE_DIAG && defined(TREO_IOS_GAME_JIT) && __JVM_OS_IOS__
+#if defined(TREO_GC_PHASE_DIAG) && TREO_GC_PHASE_DIAG && defined(TREO_IOS_GAME_JIT) && __JVM_OS_IOS__ || (defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB)
             jarbox_gc_phase_current=NULL;
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+            // Publish only after the collector has released the VM.
+            jarbox_gc_phase_publish(&jvm->session->treo_state.gc_phase,&phaseCycle,gcResult<0);
+#endif
 #endif
 #if defined(TREO_IOS_GAME_JIT) && __JVM_OS_IOS__
             const uint64_t gcCpuEnd = treo_gc_smart_thread_cpu();
@@ -1150,7 +1161,7 @@ s64 _garbage_collect(GcCollector *collector) {
 #ifdef MEM_ALLOC_LTALLOC
     jvm_squeeze(0);
 #endif
-#if defined(TREO_GC_PHASE_DIAG) && TREO_GC_PHASE_DIAG && defined(TREO_IOS_GAME_JIT) && __JVM_OS_IOS__
+#if defined(TREO_GC_PHASE_DIAG) && TREO_GC_PHASE_DIAG && defined(TREO_IOS_GAME_JIT) && __JVM_OS_IOS__ || (defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB)
     if (jarbox_gc_phase_current && iter>=0 && del>=0 && mem_free>=0) {
         jarbox_gc_phase_current->scanned=(uint64_t)iter;
         jarbox_gc_phase_current->reclaimed=(uint64_t)del;

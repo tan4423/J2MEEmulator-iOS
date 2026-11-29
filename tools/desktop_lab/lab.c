@@ -615,9 +615,17 @@ static int file_digest_matches(const char *path,const unsigned char expected[32]
     return ok&&!memcmp(expected,digest,32);
 }
 static JarBoxGameHealth lab_health;
+static JarBoxGCPhaseTotals lab_gc_phase;
+static uint64_t lab_gc_phase_busy,lab_gc_phase_invalid,lab_gc_phase_aborted;
 static void sample_vm_gc(MiniJVM *vm){
     if(!vm)return;
     lab_health=jbh_snapshot(&vm->session->treo_state.game_health);
+    JarBoxGCPhaseStats *phase=&vm->session->treo_state.gc_phase;
+    JarBoxGCPhaseTotals snapshot;
+    if(jarbox_gc_phase_snapshot(phase,&snapshot))lab_gc_phase=snapshot;
+    lab_gc_phase_busy=__atomic_load_n(&phase->busy,__ATOMIC_RELAXED);
+    lab_gc_phase_invalid=__atomic_load_n(&phase->invalid,__ATOMIC_RELAXED);
+    lab_gc_phase_aborted=__atomic_load_n(&phase->aborted,__ATOMIC_RELAXED);
     atomic_store(&logic_plans,__atomic_load_n(&vm->block_ir_plans,__ATOMIC_RELAXED));
     atomic_store(&logic_spans,__atomic_load_n(&vm->desktop_block_ir_spans,__ATOMIC_RELAXED));
     atomic_store(&logic_ops,__atomic_load_n(&vm->desktop_block_ir_ops,__ATOMIC_RELAXED));
@@ -718,6 +726,8 @@ static void sample(void){
     pthread_mutex_lock(&vm_lock);
     if(active_vm)sample_vm_gc(active_vm);
     JarBoxGameHealth health=lab_health;
+    JarBoxGCPhaseTotals phase=lab_gc_phase;
+    uint64_t phase_busy=lab_gc_phase_busy,phase_invalid=lab_gc_phase_invalid,phase_aborted=lab_gc_phase_aborted;
     pthread_mutex_unlock(&vm_lock);
     LOCK;unsigned long long bytes=native_bytes;UNLOCK;
     fprintf(trace,"%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%s,%d,%llu,%llu,%llu,%d",
@@ -735,6 +745,12 @@ static void sample(void){
     const JarBoxLatencyHistogram *hist[]={&health.rx_resume_latency,&health.tx_native_latency,&health.gc_gate_latency};
     for(unsigned lane=0;lane<3;lane++)for(unsigned i=0;i<JBH_LATENCY_BUCKETS;i++)
         fprintf(trace,",%llu",(unsigned long long)hist[lane]->bins[i]);
+    fprintf(trace,",%llu,%llu,%llu,%llu,%llu,%llu,%llu",
+        (unsigned long long)phase.cycles,(unsigned long long)phase_busy,(unsigned long long)phase_invalid,
+        (unsigned long long)phase_aborted,(unsigned long long)phase.scanned,
+        (unsigned long long)phase.reclaimed,(unsigned long long)phase.freed_bytes);
+    for(unsigned i=0;i<JARBOX_GC_PHASES;i++)
+        fprintf(trace,",%llu,%llu",(unsigned long long)phase.wall[i],(unsigned long long)phase.cpu[i]);
     fputc('\n',trace);fflush(trace);
 }
 static int write_graph(void){
@@ -780,6 +796,10 @@ int main(int argc,char**argv){
     const char *bounds[]={"1","2","5","10","20","50","100","250","500","1000","2000","5000","10000","20000","50000","over"};
     for(unsigned lane=0;lane<3;lane++)for(unsigned i=0;i<JBH_LATENCY_BUCKETS;i++)
         fprintf(trace,",%s_%s",hist_names[lane],bounds[i]);
+    fprintf(trace,",gc_phase_cycles,gc_phase_busy,gc_phase_invalid,gc_phase_aborted,gc_phase_scanned,gc_phase_reclaimed,gc_phase_freed_bytes");
+    const char *gc_phase_names[]={"pause","roots","mark","resume","deferred","sweep"};
+    for(unsigned i=0;i<JARBOX_GC_PHASES;i++)
+        fprintf(trace,",gc_phase_%s_wall_ns,gc_phase_%s_cpu_ns",gc_phase_names[i],gc_phase_names[i]);
     fputc('\n',trace);
     frame=calloc((size_t)width*height,4);if(!frame)return 2;
     if(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_EVENTS)){fprintf(stderr,"%s\n",SDL_GetError());return 2;}
