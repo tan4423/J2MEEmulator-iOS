@@ -190,6 +190,47 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
 // Main-actor, process-wide diagnostic. No timer, background task or audio
 // is started here. Retained values contain tokens and counters, not VM pointers.
 @MainActor enum JarBoxBackgroundDiagnostics {
+    static func healthEvents(_ h: JarBoxGameHealth, scope: String) -> String {
+        let net: [(String, JarBoxHealthEvent)] = [
+            ("rx_timeout",h.rx_timeout),
+            ("rx_terminal",h.rx_terminal),
+            ("tx_terminal",h.tx_terminal),
+            ("connect_failure",h.connect_failure),
+            ("rx_wait_long",h.rx_wait_long)]
+        let game: [(String, JarBoxHealthEvent)] = [
+            ("stone_s0",h.stone_s0),
+            ("stone_s1",h.stone_s1),
+            ("stone_s2",h.stone_s2),
+            ("stone_s3",h.stone_s3),
+            ("stone_ready_flag",h.stone_ready_flag),
+            ("auto_mode",h.auto_mode),
+            ("map_id",h.map_id),
+            ("route_on",h.route_on),
+            ("route_off",h.route_off),
+            ("map_loading_on",h.map_loading_on),
+            ("map_loading_off",h.map_loading_off),
+            ("route_begin",h.route_begin),
+            ("route_ok",h.route_ok),
+            ("route_fail",h.route_fail),
+            ("route_exception",h.route_exception),
+            ("map_wait_begin",h.map_wait_begin),
+            ("map_wait_end",h.map_wait_end),
+            ("stone_submit_begin",h.stone_submit_begin),
+            ("stone_submit_end",h.stone_submit_end),
+            ("stone_reply_begin",h.stone_reply_begin),
+            ("stone_reply_ok",h.stone_reply_ok),
+            ("stone_reply_fail",h.stone_reply_fail),
+            ("stone_reply_exception",h.stone_reply_exception)]
+        func render(_ pairs: [(String, JarBoxHealthEvent)]) -> String {
+            pairs.map { name, e in
+                let last = e.last == 0 ? "unobserved" : "\(e.last >> 16):\(Int16(bitPattern: UInt16(truncatingIfNeeded: e.last)))"
+                return "\(name)=\(e.count):\(last)"
+            }.joined(separator: ",")
+        }
+        return "health_events_\(scope):schema=2,count:last_monotonic_ms:value,exact_nick=\(h.exact_nick)," + render(net) +
+            (h.exact_nick != 0 ? "\nhealth_nick_\(scope):" + render(game) : "\nhealth_nick_\(scope)=unavailable")
+    }
+
     private static let key = "jarbox.background.report.v1"
     private static let incidentKey = "jarbox.background.incidents.v1"
     private static var entered: Date?
@@ -352,6 +393,11 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
             let semantic = h.profile == 2 && cpu.valid != 0
             let supported = h.profile >= 1 && h.profile <= 4 && cpu.valid != 0
             lines.append("health:profile=\(h.profile),world_ticks=\(semantic ? String(h.world_ticks) : "unavailable"),world_ticks_s=\(semantic ? rate(h.world_ticks) : "unavailable"),screen_updates_s=\(semantic ? rate(h.screen_updates) : "unavailable"),auto_strategy_calls=\(semantic ? String(h.auto_calls) : "unavailable"),auto_strategy_calls_s=\(semantic ? rate(h.auto_calls) : "unavailable"),character_updates=\(supported ? String(h.character_updates) : "unavailable"),queue_calls=\(supported ? String(h.queue_calls) : "unavailable"),rx_ops=\(h.rx_ops),tx_ops=\(h.tx_ops),rx_bytes=\(h.rx_bytes),tx_bytes=\(h.tx_bytes),rx_end_or_error=\(h.rx_end_or_error),tx_error=\(h.tx_error),connects_ok=\(h.connects_ok),connects_failed=\(h.connects_failed)")
+            if cpu.valid != 0 {
+                lines.append(healthEvents(h, scope: "background_delta"))
+                lines.append(healthEvents(after.cpu.health, scope: "background_end_cumulative"))
+                lines.append("health_monotonic_window_ms=\(p.start_ns/1_000_000):\(p.end_ns/1_000_000),trace_valid=\(valid ? 1 : 0)")
+            }
             let worldValid = semantic && before.world_trace_ok != 0 && after.world_trace_ok != 0
             let autoValid = semantic && before.auto_trace_ok != 0 && after.auto_trace_ok != 0
             let w = after.world_progress, a = after.auto_progress

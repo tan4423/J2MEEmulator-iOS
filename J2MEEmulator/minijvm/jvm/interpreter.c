@@ -2878,11 +2878,42 @@ static inline void jbh_after_call(Runtime *r,MethodInfo *caller,int ret) {
     jbh_completed(r,jbh_call_role(&r->jvm->session->treo_state.game_health,tag,
         (unsigned)(pc-base)));
 }
+static inline uint64_t jbh_now_ms(void) {
+    return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)/UINT64_C(1000000);
+}
+static inline void jbh_static_write(Runtime *r,MethodInfo *m,FieldInfo *f,int value) {
+    if(!r->jvm->session || !r->jvm->session->treo_state.game_health.exact_nick)return;
+    int pc=-1;CodeAttribute *ca=m->converted_code;
+    if(ca && ca->code && (uintptr_t)r->pc>=(uintptr_t)ca->code &&
+       (uintptr_t)r->pc-(uintptr_t)ca->code<ca->code_length)
+        pc=(int)((uintptr_t)r->pc-(uintptr_t)ca->code);
+    jbh_field_note(&r->jvm->session->treo_state.game_health,f->game_health_field,value,jbh_now_ms(),pc);
+}
+#define JBH_STATIC_WRITE(r,m,f,value) do { if((f)->game_health_field)jbh_static_write((r),(m),(f),(value)); } while(0)
 #define JBH_AFTER_CALL(r,m,ret) do { if ((m)->game_health_role) jbh_after_call((r),(m),(ret)); } while(0)
 #else
 #define JBH_AFTER_CALL(r,m,ret) ((void)0)
+#define JBH_STATIC_WRITE(r,m,f,value) ((void)0)
 #endif
 s32 execute_method_impl(MethodInfo *method, Runtime *pruntime) {
+#if __JVM_OS_IOS__
+    unsigned jbh_diag_role=0;int jbh_diag_arg=-1;
+    if((method->game_health_role&15u)>=JBH_ROUTE && pruntime && pruntime->jvm->session &&
+       !pruntime->thrd_info->is_stop) {
+        JarBoxGameHealth *h=&pruntime->jvm->session->treo_state.game_health;
+        if(h->exact_nick) {
+            jbh_diag_role=jbh_owned_role(h,method->game_health_role);
+            if((jbh_diag_role==JBH_ROUTE || jbh_diag_role==JBH_MAP_WAIT) &&
+               method->is_static && method->para_slots==1 && stack_size(pruntime->stack)>0)
+                jbh_diag_arg=pruntime->stack->sp[-1].ivalue;
+            JarBoxHealthEvent *e=jbh_diag_role==JBH_ROUTE?&h->route_begin:
+                jbh_diag_role==JBH_MAP_WAIT?&h->map_wait_begin:
+                jbh_diag_role==JBH_STONE_SUBMIT?&h->stone_submit_begin:
+                jbh_diag_role==JBH_STONE_REPLY?&h->stone_reply_begin:NULL;
+            if(e)jbh_mark(e,jbh_now_ms(),jbh_diag_arg);
+        }
+    }
+#endif
 #if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
     extern _Atomic int jarbox_lab_trace_enabled;
     extern int jarbox_lab_effect_enabled;
@@ -7293,6 +7324,7 @@ s32 execute_method_impl(MethodInfo *method, Runtime *pruntime) {
                             fi = class_get_constant_fieldref(clazz, idx)->fieldInfo;
                             ptr = getStaticFieldPtr(fi);
                             *((s32 *) ptr) = (--sp)->ivalue;
+                            JBH_STATIC_WRITE(runtime,method,fi,sp->ivalue);
                             runtime->pc += 3;
 #if _JVM_DEBUG_LOG_LEVEL > 5
                             invoke_deepth(runtime);
@@ -7306,6 +7338,7 @@ s32 execute_method_impl(MethodInfo *method, Runtime *pruntime) {
                             fi = class_get_constant_fieldref(clazz, idx)->fieldInfo;
                             ptr = getStaticFieldPtr(fi);
                             *((s16 *) ptr) = (s16) (--sp)->ivalue;
+                            JBH_STATIC_WRITE(runtime,method,fi,sp->ivalue);
 #if defined(JARBOX_DESKTOP_LAB)
                             extern void jarbox_lab_world_write(FieldInfo *,int,unsigned);
                             jarbox_lab_world_write(fi,0,(unsigned)sp->ivalue);
@@ -7323,6 +7356,7 @@ s32 execute_method_impl(MethodInfo *method, Runtime *pruntime) {
                             fi = class_get_constant_fieldref(clazz, idx)->fieldInfo;
                             ptr = getStaticFieldPtr(fi);
                             *((s8 *) ptr) = (s8) (--sp)->ivalue;
+                            JBH_STATIC_WRITE(runtime,method,fi,sp->ivalue);
 #if defined(JARBOX_DESKTOP_LAB)
                             extern void jarbox_lab_world_write(FieldInfo *,int,unsigned);
                             jarbox_lab_world_write(fi,1,(unsigned)sp->ivalue);
@@ -8035,6 +8069,19 @@ s32 execute_method_impl(MethodInfo *method, Runtime *pruntime) {
                                   nso_init_receiver, nso_init_argument);
 #endif
 #if __JVM_OS_IOS__
+    if(jbh_diag_role && !runtime->thrd_info->is_stop && jvm->session) {
+        JarBoxGameHealth *h=&jvm->session->treo_state.game_health;
+        const int normal=ret==RUNTIME_STATUS_NORMAL;
+        const int result=normal && method->return_slots==1 && stack_size(stack)>0 ? stack->sp[-1].ivalue : -1;
+        JarBoxHealthEvent *e=NULL;int data=result;
+        switch(jbh_diag_role) {
+            case JBH_ROUTE:e=normal?(result==1?&h->route_ok:&h->route_fail):&h->route_exception;data=jbh_diag_arg;break;
+            case JBH_MAP_WAIT:e=&h->map_wait_end;data=normal?jbh_diag_arg:-1;break;
+            case JBH_STONE_SUBMIT:e=&h->stone_submit_end;break;
+            case JBH_STONE_REPLY:e=normal?(result==1?&h->stone_reply_ok:&h->stone_reply_fail):&h->stone_reply_exception;break;
+        }
+        if(e)jbh_mark(e,jbh_now_ms(),data);
+    }
     if (ret==RUNTIME_STATUS_NORMAL && method->game_health_role && !runtime->thrd_info->is_stop && jvm->session) {
         unsigned role=jbh_owned_role(&jvm->session->treo_state.game_health,method->game_health_role);
         if(role==JBH_WORLD || role==JBH_CHARACTER || role==JBH_QUEUE) jbh_completed(runtime,role);

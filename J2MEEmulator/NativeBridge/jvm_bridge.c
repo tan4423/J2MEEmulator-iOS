@@ -209,9 +209,10 @@ static int treo_core_digest(const char *path,unsigned char digest[32]) {
     fclose(f);
     return ok;
 }
-static unsigned treo_ninja_core_archive_profile(const char *path) {
+static unsigned treo_ninja_core_archive_profile(const char *path,unsigned *exact_nick) {
     unsigned char digest[32];
     if(!treo_core_digest(path,digest))return 0;
+    if(exact_nick)*exact_nick=jbh_exact_nick(digest);
     return jarbox_ninja_core_profile(digest);
 }
 #if (defined(TREO_RESIDUAL_EXPERIMENT) && TREO_RESIDUAL_EXPERIMENT && __JVM_OS_IOS__)
@@ -1165,6 +1166,20 @@ int jvm_bridge_cpu_snapshot_for_token(uint64_t token,JarBoxCpuSnapshot *out) {
 #endif
 }
 
+#if __JVM_OS_IOS__
+static void bridge_health_snapshot(MiniJVM *vm,void *arg) {
+    *(JarBoxGameHealth *)arg=jbh_snapshot(&vm->session->treo_state.game_health);
+}
+#endif
+int jvm_bridge_health_snapshot_for_token(uint64_t token,JarBoxGameHealth *out) {
+    if(!out)return 0;
+    memset(out,0,sizeof(*out));
+#if __JVM_OS_IOS__
+    return jvm_bridge_visit_running_vm_for_token(token,bridge_health_snapshot,out);
+#else
+    (void)token;return 0;
+#endif
+}
 const char *jvm_bridge_flight_hot_text(const JarBoxFlightSlot *slot) {
     return slot ? slot->hot_rows : "";
 }
@@ -1736,12 +1751,12 @@ static int bridge_init_slot(JarBoxVMContext *slot, const char *res_root, const c
     if (atomic_load_explicit(&slot->stop_requested, memory_order_acquire)) return -9;
     // These results belong to this archive, not the most recent launch.
     int ninja_match = 0, init_target = 0;
-    unsigned ninja_core_profile = 0, health_profile = 0;
+    unsigned ninja_core_profile = 0, health_profile = 0, health_exact_nick = 0;
     if (jvm_bridge_supported_concurrent_sessions() == 1)
         treo_nso_probe_reset();
 #if defined(TREO_IOS_GAME_JIT) && __JVM_OS_IOS__ && !defined(TREO_NINJA_DEEP_DISABLED)
     ninja_match = treo_is_nso_family(midlet_jar, &init_target);
-    if (ninja_match) health_profile=treo_ninja_core_archive_profile(midlet_jar);
+    if (ninja_match) health_profile=treo_ninja_core_archive_profile(midlet_jar,&health_exact_nick);
 #if defined(TREO_NINJA_CORE_EXPERIMENT) && TREO_NINJA_CORE_EXPERIMENT
     ninja_core_profile=health_profile;
 #if (defined(TREO_RESIDUAL_EXPERIMENT) && TREO_RESIDUAL_EXPERIMENT && __JVM_OS_IOS__)
@@ -1818,6 +1833,7 @@ static int bridge_init_slot(JarBoxVMContext *slot, const char *res_root, const c
     jarbox_treo_nso_profile_set(&slot->jvm->session->treo_state,
         ninja_match, init_target);
     slot->jvm->session->treo_state.game_health.profile=health_profile;
+    slot->jvm->session->treo_state.game_health.exact_nick=health_exact_nick;
     __atomic_store_n(&slot->jvm->session->treo_state.ninja_core.profile,ninja_core_profile,__ATOMIC_RELEASE);
 #if (defined(TREO_RESIDUAL_EXPERIMENT) && TREO_RESIDUAL_EXPERIMENT && __JVM_OS_IOS__)
     __atomic_store_n(&slot->jvm->session->treo_state.residual_archive_verified,ninja_core_profile==2,__ATOMIC_RELEASE);

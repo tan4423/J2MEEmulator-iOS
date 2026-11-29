@@ -5,13 +5,67 @@
 /* Observations only. Roles are class metadata, not authorization to alter
  * game code. Exact archive profile is checked per owner before counting. */
 enum { JBH_WORLD=1, JBH_AUTO_CALLER=2, JBH_SCREEN_CALLER=3,
-       JBH_CHARACTER=4, JBH_QUEUE=5 };
+       JBH_CHARACTER=4, JBH_QUEUE=5, JBH_ROUTE=6, JBH_MAP_WAIT=7, JBH_STONE_SUBMIT=8, JBH_STONE_REPLY=9 };
+/* Fixed per-owner ledger: last packs monotonic ms and signed 16-bit value.
+ * Counts and latest timestamps are independent atomic observations. */
+typedef struct { uint64_t count,last; } JarBoxHealthEvent;
+#define JBH_EVENTS(X) X(stone_s0) X(stone_s1) X(stone_s2) X(stone_s3) X(stone_ready_flag) X(auto_mode) X(map_id) X(route_on) X(route_off) X(map_loading_on) X(map_loading_off) X(route_begin) X(route_ok) X(route_fail) X(route_exception) X(map_wait_begin) X(map_wait_end) X(stone_submit_begin) X(stone_submit_end) X(stone_reply_begin) X(stone_reply_ok) X(stone_reply_fail) X(stone_reply_exception) X(rx_timeout) X(rx_terminal) X(tx_terminal) X(connect_failure) X(rx_wait_long)
 typedef struct {
-    unsigned profile;
+    unsigned profile, exact_nick;
     uint64_t world_ticks, screen_updates, auto_calls, character_updates, queue_calls;
     uint64_t rx_ops, tx_ops, rx_bytes, tx_bytes;
     uint64_t rx_end_or_error, tx_error, connects_ok, connects_failed;
+#define JBH_DECLARE(name) JarBoxHealthEvent name;
+    JBH_EVENTS(JBH_DECLARE)
+#undef JBH_DECLARE
 } JarBoxGameHealth;
+static inline unsigned jbh_exact_nick(const unsigned char digest[32]) {
+    static const unsigned char expected[32]={0x11,0xb1,0xd4,0xc1,0x1f,0x90,0x82,0xb9,0xd0,0x7b,0xc7,0xbd,0x92,0xa9,0xad,0x3a,0xba,0xd4,0x07,0x64,0x85,0x3e,0x23,0x68,0x6c,0xc8,0x66,0x86,0x86,0x9c,0x96,0x6c};
+    return digest && !memcmp(digest,expected,32);
+}
+static inline void jbh_mark(JarBoxHealthEvent *e,uint64_t ms,int value) {
+    if(!ms || ms>(UINT64_MAX>>16))return;
+    if(value>32767)value=32767;
+    if(value< -32768)value=-32768;
+    uint64_t stamp=(ms<<16)|(uint16_t)value;
+    uint64_t prev=__atomic_load_n(&e->last,__ATOMIC_RELAXED);
+    while ((prev>>16)<=ms &&
+           !__atomic_compare_exchange_n(&e->last,&prev,stamp,0,__ATOMIC_RELAXED,__ATOMIC_RELAXED)) {}
+    __atomic_fetch_add(&e->count,1,__ATOMIC_RELAXED);
+}
+enum { JBH_F_STONE=1, JBH_F_STONE_FLAG, JBH_F_AUTO, JBH_F_MAP, JBH_F_ROUTE, JBH_F_LOADING };
+static inline unsigned jbh_field_role(const char *cl,const char *n,const char *d) {
+    if(!cl||!n||!d)return 0;
+    if(!strcmp(cl,"Class_hbd")) {
+        if(!strcmp(n,"s")&&!strcmp(d,"I"))return JBH_F_STONE;
+        if(!strcmp(n,"r")&&!strcmp(d,"Z"))return JBH_F_STONE_FLAG;
+    }
+    if(!strcmp(cl,"Class_hpi")&&!strcmp(n,"z2")&&!strcmp(d,"I"))return JBH_F_AUTO;
+    if(!strcmp(cl,"Class_hii")) {
+        if(!strcmp(n,"o4")&&!strcmp(d,"S"))return JBH_F_MAP;
+        if(!strcmp(n,"r1")&&!strcmp(d,"Z"))return JBH_F_ROUTE;
+    }
+    if(!strcmp(cl,"Class_hxb")&&!strcmp(n,"t4")&&!strcmp(d,"Z"))return JBH_F_LOADING;
+    return 0;
+}
+static inline void jbh_field_note(JarBoxGameHealth *h,unsigned role,int value,uint64_t ms,int pc) {
+    if(!h->exact_nick)return;
+    JarBoxHealthEvent *e=NULL;int data=value;
+    switch(role) {
+        case JBH_F_STONE:
+            switch(value) {
+                case 0:e=&h->stone_s0;break;case 1:e=&h->stone_s1;break;
+                case 2:e=&h->stone_s2;break;case 3:e=&h->stone_s3;break;
+            }
+            data=pc;break;
+        case JBH_F_STONE_FLAG:e=&h->stone_ready_flag;break;
+        case JBH_F_AUTO:e=&h->auto_mode;break;
+        case JBH_F_MAP:e=&h->map_id;break;
+        case JBH_F_ROUTE:e=value?&h->route_on:&h->route_off;data=pc;break;
+        case JBH_F_LOADING:e=value?&h->map_loading_on:&h->map_loading_off;data=pc;break;
+    }
+    if(e)jbh_mark(e,ms,data);
+}
 static inline unsigned jbh_role(const char *cl,const char *name,const char *desc) {
     if (!cl||!name||!desc) return 0;
     unsigned profile=0, role=0;
@@ -29,6 +83,13 @@ static inline unsigned jbh_role(const char *cl,const char *name,const char *desc
         else if (!strcmp(cl,"Class_fq")&&!strcmp(name,"a")&&!strcmp(desc,"(LClass_bo;)V")) profile=3;
         else if (!strcmp(cl,"dv")&&!strcmp(name,"X")&&!strcmp(desc,"(Lcj;)V")) profile=4;
         if (profile) role=JBH_QUEUE;
+    }
+    if(!role) {
+        if(!strcmp(cl,"Class_hii")&&!strcmp(name,"k4")&&!strcmp(desc,"(I)Z"))role=JBH_ROUTE;
+        else if(!strcmp(cl,"Class_hnf")&&!strcmp(name,"c")&&!strcmp(desc,"(I)V"))role=JBH_MAP_WAIT;
+        else if(!strcmp(cl,"Class_hbd")&&!strcmp(name,"o")&&!strcmp(desc,"([LClass_hzb;)Z"))role=JBH_STONE_SUBMIT;
+        else if(!strcmp(cl,"Class_hbd")&&!strcmp(name,"h")&&!strcmp(desc,"(LClass_bk;)Z"))role=JBH_STONE_REPLY;
+        if(role)profile=2;
     }
     return (profile<<4)|role;
 }
@@ -65,19 +126,26 @@ static inline void jbh_connect(JarBoxGameHealth *h,int result) {
 }
 #define JBH_FIELDS(X) X(world_ticks) X(screen_updates) X(auto_calls) X(character_updates) X(queue_calls) X(rx_ops) X(tx_ops) X(rx_bytes) X(tx_bytes) X(rx_end_or_error) X(tx_error) X(connects_ok) X(connects_failed)
 static inline JarBoxGameHealth jbh_snapshot(const JarBoxGameHealth *h) {
-    JarBoxGameHealth p={0};p.profile=h->profile;
+    JarBoxGameHealth p={0};p.profile=h->profile;p.exact_nick=h->exact_nick;
 #define JBH_LOAD(field) p.field=__atomic_load_n(&h->field,__ATOMIC_RELAXED);
     JBH_FIELDS(JBH_LOAD)
 #undef JBH_LOAD
+#define JBH_EVENT_LOAD(name) p.name.count=__atomic_load_n(&h->name.count,__ATOMIC_RELAXED);p.name.last=__atomic_load_n(&h->name.last,__ATOMIC_RELAXED);
+    JBH_EVENTS(JBH_EVENT_LOAD)
+#undef JBH_EVENT_LOAD
     return p;
 }
 static inline JarBoxGameHealth jbh_delta(JarBoxGameHealth a,JarBoxGameHealth b) {
     JarBoxGameHealth p={0};if(a.profile!=b.profile)return p;
-    p.profile=b.profile;
+    p.profile=b.profile;p.exact_nick=b.exact_nick;
 #define JBH_DELTA(field) p.field=b.field>=a.field?b.field-a.field:0;
     JBH_FIELDS(JBH_DELTA)
 #undef JBH_DELTA
+#define JBH_EVENT_DELTA(name) p.name.count=b.name.count>=a.name.count?b.name.count-a.name.count:0; p.name.last=p.name.count?b.name.last:0;
+    JBH_EVENTS(JBH_EVENT_DELTA)
+#undef JBH_EVENT_DELTA
     return p;
 }
 #undef JBH_FIELDS
+#undef JBH_EVENTS
 #endif

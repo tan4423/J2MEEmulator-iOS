@@ -1904,6 +1904,10 @@ void _class_optimize(JClass *clazz) {
         fi->isrefer = isDataReferByIndex(fi->datatype_idx);
         fi->datatype_bytes = DATA_TYPE_BYTES[fi->datatype_idx];
         fi->isvolatile = fi->access_flags & ACC_VOLATILE;
+#if __JVM_OS_IOS__
+        if ((fi->access_flags & ACC_STATIC) && clazz->name && fi->name && fi->descriptor)
+            fi->game_health_field=jbh_field_role(utf8_cstr(clazz->name),utf8_cstr(fi->name),utf8_cstr(fi->descriptor));
+#endif
 
         //for gc iterator fast
         if (isDataReferByIndex(fi->datatype_idx)) {

@@ -1059,6 +1059,7 @@ struct _FieldInfo {
     u8 datatype_bytes;
     u8 isvolatile;
     u8 is_ref_target;
+    u8 game_health_field; // immutable observer tag
 };
 
 typedef struct _FieldPool {

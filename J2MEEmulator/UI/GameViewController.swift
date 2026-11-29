@@ -1536,6 +1536,10 @@ class GameViewController: UIViewController {
             }
             lines += [window("visible",cpu.last_visible),window("last_sleep",cpu.last_treo),window("current",cpu.current)]
         }
+        var health = JarBoxGameHealth()
+        if jvm_bridge_health_snapshot_for_token(gameSessionToken, &health) != 0 {
+            lines.append(JarBoxBackgroundDiagnostics.healthEvents(health, scope: "live_cumulative"))
+        } else { lines.append("health_events_live=unavailable") }
         lines.append("CPU 100%=one logical core; process includes all tabs; counters cumulative.")
         return lines.joined(separator: "\n")
     }

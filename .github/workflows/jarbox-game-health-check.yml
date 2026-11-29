@@ -1,0 +1,20 @@
+name: JarBox focused Game Health host checks
+on:
+  push:
+    branches: [jarbox-next-review]
+    paths:
+      - 'J2MEEmulator/minijvm/jvm/jarbox_game_health.h'
+      - 'tools/tests/test_game_health.py'
+      - '.github/workflows/jarbox-game-health-check.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  game-health:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tools/tests -p test_game_health.py -v

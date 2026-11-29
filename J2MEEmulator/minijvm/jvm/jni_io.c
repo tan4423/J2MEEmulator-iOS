@@ -7,6 +7,9 @@
 #include <locale.h>
 #include <errno.h>
 #include "jvm.h"
+#if __JVM_OS_IOS__
+#include <time.h>
+#endif
 #include "garbage.h"
 #include "jvm_util.h"
 #include "socket_compat.h"
@@ -489,7 +492,14 @@ static s32 jarbox_socket_connect(Runtime *runtime, s32 timeout_ms, int strict) {
         JarBoxNetScope prior = jarbox_net_scope_enter(runtime->jvm->session, timeout_ms);
         ret = mbedtls_net_connect(ctx, host->arr_body, port->arr_body, proto);
         jarbox_net_scope_leave(prior);
-        if (runtime->jvm->session) jbh_connect(&runtime->jvm->session->treo_state.game_health,ret);
+        if (runtime->jvm->session) {
+            jbh_connect(&runtime->jvm->session->treo_state.game_health,ret);
+#if __JVM_OS_IOS__
+            if(ret && !runtime->thrd_info->is_stop && !runtime->thrd_info->is_interrupt)
+                jbh_mark(&runtime->jvm->session->treo_state.game_health.connect_failure,
+                    clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)/1000000,ret);
+#endif
+        }
 #if defined(__APPLE__)
         const int connect_errno = ret == 0 ? 0 : errno;
 #endif
@@ -558,7 +568,7 @@ static s32 jarbox_java_socket_shutdown(Runtime *runtime, JClass *clazz) {
  * @param runtime
  * @return
  */
-static s32 sock_recv_impl(VmSock *vmsock, u8 *buf, s32 count, Runtime *runtime, int strict) {
+static s32 sock_recv_raw(VmSock *vmsock, u8 *buf, s32 count, Runtime *runtime, int strict) {
     if (count == 0) return 0;
     if (count < 0) return -1;
     const s32 scoped_timeout = jarbox_net_http_read_ms();
@@ -607,6 +617,24 @@ static s32 sock_recv_impl(VmSock *vmsock, u8 *buf, s32 count, Runtime *runtime, 
     return strict ? -3 : -1;
 }
 
+static s32 sock_recv_impl(VmSock *vmsock, u8 *buf, s32 count, Runtime *runtime, int strict) {
+#if __JVM_OS_IOS__
+    const int measure=count>0 && !vmsock->non_block && runtime->jvm->session;
+    const uint64_t start=measure?clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)/1000000:0;
+#endif
+    s32 result=sock_recv_raw(vmsock,buf,count,runtime,strict);
+#if __JVM_OS_IOS__
+    if(measure && !runtime->thrd_info->is_stop && !runtime->thrd_info->is_interrupt) {
+        JarBoxGameHealth *h=&runtime->jvm->session->treo_state.game_health;
+        const uint64_t end=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)/1000000;
+        if(result==-2)jbh_mark(&h->rx_timeout,end,result);
+        else if(result<0)jbh_mark(&h->rx_terminal,end,result);
+        if(end>=start && end-start>=1000)
+            jbh_mark(&h->rx_wait_long,end,(int)(end-start>32767?32767:end-start));
+    }
+#endif
+    return result;
+}
 static s32 sock_recv(VmSock *vmsock, u8 *buf, s32 count, Runtime *runtime) {
     s32 result = sock_recv_impl(vmsock, buf, count, runtime, 0);
     // Legacy GCF bulk-read loops subtract -2 from their progress counter.
@@ -627,7 +655,14 @@ static s32 sock_send(VmSock *vmsock, const u8 *buf, s32 count, Runtime *runtime)
             continue;
         }
         // Preserve actual partial counts for native callers that loop.
-        if (runtime->jvm->session) jbh_io(&runtime->jvm->session->treo_state.game_health,0,ret);
+        if (runtime->jvm->session) {
+            jbh_io(&runtime->jvm->session->treo_state.game_health,0,ret);
+#if __JVM_OS_IOS__
+            if(ret<=0 && !runtime->thrd_info->is_stop && !runtime->thrd_info->is_interrupt)
+                jbh_mark(&runtime->jvm->session->treo_state.game_health.tx_terminal,
+                    clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)/1000000,ret);
+#endif
+        }
         return ret > 0 ? ret : -1;
     }
     return -1;
