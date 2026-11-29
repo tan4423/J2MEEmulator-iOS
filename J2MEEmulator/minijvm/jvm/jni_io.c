@@ -668,6 +668,7 @@ static s32 sock_recv_impl(VmSock *vmsock, u8 *buf, s32 count, Runtime *runtime, 
 /* Time from completed receive to VM unblocking/safepoint return.
  * Does not measure Wi-Fi RTT or subsequent Java message dispatch. */
 static inline void jarbox_rx_block_exit(Runtime *runtime,int result) {
+    (void)result;
 #if __JVM_OS_IOS__
     uint64_t start=result>0 && runtime->jvm->session?clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW):0;
 #endif

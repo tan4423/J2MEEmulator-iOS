@@ -28,6 +28,7 @@ typedef struct { Treo treo_state; unsigned network_stopping; } Session;
 typedef struct { Session *session; } VM;
 typedef struct { Thread *thrd_info; VM *jvm; } Runtime;
 static VM vm;
+static void jthread_block_exit(Runtime *r){(void)r;}
 typedef struct {int fd;void *entry;} JarBoxNetLease;
 static int jarbox_net_acquire(Session *s,int *fd,JarBoxNetLease *l){(void)s;l->fd=*fd;l->entry=0;return *fd>=0;}
 static void jarbox_net_release(JarBoxNetLease *l){l->fd=-1;}
@@ -228,7 +229,7 @@ int main(void) {
             self.assertLess(body.index("jthread_block_enter"),
                             body.index("jarbox_socket_note_read_return"))
             self.assertLess(body.index("jarbox_socket_note_read_return"),
-                            body.index("jthread_block_exit"))
+                            body.index("jarbox_rx_block_exit"))
 
     def test_poll_timeout_eof_and_high_descriptor_when_available(self):
         source = NET.read_text()
