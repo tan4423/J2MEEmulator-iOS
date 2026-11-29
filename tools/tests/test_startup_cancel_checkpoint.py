@@ -18,12 +18,26 @@ typedef char c8;
 enum { BRIDGE_STARTING = 1, BRIDGE_RUNNING = 2, BRIDGE_CLEANUP = 3 };
 struct JarBoxSession { int marker; };
 typedef struct { struct JarBoxSession *session; } MiniJVM;
-typedef struct { MiniJVM *jvm; atomic_int phase, stop_requested; } JarBoxVMContext;
+typedef struct { MiniJVM *jvm; atomic_int phase, stop_requested; _Atomic uint64_t token; } JarBoxVMContext;
 typedef int ArrayList;
 static pthread_mutex_t g_bridge_lifecycle_lock = PTHREAD_MUTEX_INITIALIZER;
-static int foreground, runs, list;
+static pthread_mutex_t g_bridge_focus_transition_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t g_bridge_focus;
+static int foreground, runs, list, parked, reconciled;
+static uint64_t jarbox_focus_visible(uint64_t *focus) { return *focus; }
+static int jarbox_session_park(void *s) { assert(s); ++parked; return 1; }
 static int cpu_stage, cpu_begins, cpu_modes, cpu_ends, main_result;
 static JarBoxVMContext *current;
+static void bridge_reconcile_sleep_locked(uint64_t token) {
+    assert(token == atomic_load(&current->token));
+    assert(atomic_load(&current->phase) == BRIDGE_RUNNING);
+    // Production reconciliation holds the focus lock, but not the
+    // lifecycle lock (the visitor must acquire it itself).
+    assert(pthread_mutex_trylock(&g_bridge_focus_transition_lock) != 0);
+    assert(pthread_mutex_trylock(&g_bridge_lifecycle_lock) == 0);
+    pthread_mutex_unlock(&g_bridge_lifecycle_lock);
+    ++reconciled;
+}
 static void check_cpu_owner(struct JarBoxSession *s) {
     assert(s && s == current->jvm->session);
     assert(atomic_load(&current->phase) == BRIDGE_RUNNING);
@@ -32,7 +46,7 @@ static void check_cpu_owner(struct JarBoxSession *s) {
 void jvm_bridge_cpu_worker_begin(struct JarBoxSession *s, int kind) {
     check_cpu_owner(s);
     assert(kind == JARBOX_CPU_RUNNER && cpu_stage == 0);
-    assert(foreground == runs + 1);
+    assert(foreground == runs + 1 && reconciled == runs + 1);
     cpu_stage = 1;
     ++cpu_begins;
 }
@@ -69,21 +83,23 @@ static void check_cpu_counts(int n) {
 int main(void) {
     static struct JarBoxSession sessions[2];
     static MiniJVM vm = {&sessions[0]};
-    static JarBoxVMContext slot = {&vm, BRIDGE_STARTING, 0};
+    static JarBoxVMContext slot = {.jvm=&vm, .phase=BRIDGE_STARTING, .stop_requested=0, .token=11};
     current = &slot;
     for (int i = 0; i < 100; ++i) {
         vm.session = &sessions[i % 2];
+        g_bridge_focus = i % 2 ? 0 : 11;
         atomic_store(&slot.phase, BRIDGE_STARTING);
         atomic_store(&slot.stop_requested, 1);
         assert(bridge_run_slot(&slot, "game.jar") == -9);
         assert(atomic_load(&slot.phase) == BRIDGE_STARTING);
-        assert(foreground == i && runs == i);
+        assert(foreground == i && runs == i && reconciled == i && parked == i / 2);
         check_cpu_counts(i);
         atomic_store(&slot.stop_requested, 0);
         main_result = i % 2 ? -7 : 0;
         assert(bridge_run_slot(&slot, "game.jar") == main_result);
         assert(atomic_load(&slot.phase) == BRIDGE_CLEANUP);
-        assert(foreground == i + 1 && runs == i + 1);
+        assert(foreground == i + 1 && runs == i + 1 && reconciled == i + 1);
+        assert(parked == (i + 1) / 2);
         check_cpu_counts(i + 1);
         assert(bridge_run_slot(&slot, "game.jar") == -1);
         check_cpu_counts(i + 1);
