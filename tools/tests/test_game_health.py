@@ -62,6 +62,16 @@ int main(void) {
     assert(a.rx_resume_ms.count==1 && (int16_t)a.rx_resume_ms.last==3);
     jbh_delay(&a.gc_gate_ms,1000000000,1003000000);
     assert(!a.gc_gate_ms.count);
+    JarBoxGameHealth hb=jbh_snapshot(&a);
+    jbh_latency(&a.rx_resume_latency,1000,1000);
+    jbh_latency(&a.rx_resume_latency,2000,1000);
+    jbh_latency(&a.rx_resume_latency,2001,1000);
+    jbh_latency(&a.tx_native_latency,50001001,1000);
+    jbh_latency(&a.gc_gate_latency,999,1000);
+    JarBoxGameHealth hd=jbh_delta(hb,jbh_snapshot(&a));
+    assert(hd.rx_resume_latency.bins[0]==2 && hd.rx_resume_latency.bins[1]==1);
+    assert(hd.tx_native_latency.bins[15]==1 && !hd.gc_gate_latency.bins[0]);
+    assert(jbh_snapshot(&a).rx_resume_latency.bins[0]==2);
     jbh_note(&a,JBH_WORLD);
     JarBoxCpuPoint r={.wall_ns=11000000100ULL,.health=jbh_snapshot(&a)};
     assert(jarbox_cpu_history_snapshot(&hist,r).current.health.world_ticks==1);

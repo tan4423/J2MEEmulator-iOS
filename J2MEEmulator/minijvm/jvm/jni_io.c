@@ -669,16 +669,14 @@ static s32 sock_recv_impl(VmSock *vmsock, u8 *buf, s32 count, Runtime *runtime, 
 /* Time from completed receive to VM unblocking/safepoint return.
  * Does not measure Wi-Fi RTT or subsequent Java message dispatch. */
 static inline void jarbox_rx_block_exit(Runtime *runtime,int result) {
-    (void)result;
-#if __JVM_OS_IOS__
-    uint64_t start=result>0 && runtime->jvm->session?clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW):0;
-#endif
+    uint64_t start=result>0 && runtime->jvm->session?jbh_now_ns():0;
     jthread_block_exit(runtime);
-#if __JVM_OS_IOS__
-    if(start && !runtime->thrd_info->is_stop)
-        jbh_delay(&runtime->jvm->session->treo_state.game_health.rx_resume_ms,
-            clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW),start);
-#endif
+    if(start && !runtime->thrd_info->is_stop) {
+        uint64_t end=jbh_now_ns();
+        JarBoxGameHealth *h=&runtime->jvm->session->treo_state.game_health;
+        jbh_latency(&h->rx_resume_latency,end,start);
+        jbh_delay(&h->rx_resume_ms,end,start);
+    }
 }
 static s32 sock_recv(VmSock *vmsock, u8 *buf, s32 count, Runtime *runtime) {
     return sock_recv_impl(vmsock, buf, count, runtime, 0);
@@ -713,11 +711,14 @@ static s32 sock_send_raw(VmSock *vmsock, mbedtls_net_context *transport, const u
 
 static s32 sock_send(VmSock *vmsock, const u8 *buf, s32 count, Runtime *runtime) {
     if(count<=0)return count==0?0:-1;
+    uint64_t started=runtime->jvm->session?jbh_now_ns():0;
     JarBoxNetLease lease;
     if(!jarbox_net_acquire(runtime->jvm->session,&vmsock->contex.fd,&lease))return -1;
     mbedtls_net_context transport={0};transport.fd=lease.fd;
     s32 result=sock_send_raw(vmsock,&transport,buf,count,runtime);
     jarbox_net_release(&lease);
+    if(started && result>0)
+        jbh_latency(&runtime->jvm->session->treo_state.game_health.tx_native_latency,jbh_now_ns(),started);
     return result;
 }
 static int jarbox_socket_range_valid(s32 capacity, s32 offset, s32 count) {
