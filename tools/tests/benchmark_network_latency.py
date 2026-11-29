@@ -43,6 +43,9 @@ static int pair_tcp(int *a,int *b){
     if(connect(*a,(struct sockaddr*)&addr,len))abort();
     *b=accept(l,0,0);close(l);if(*b<0)abort();
     int on=1;
+#if defined(__APPLE__)
+    if(jarbox_apple_prepare_send(*a)||jarbox_apple_prepare_send(*b))abort();
+#endif
     if(setsockopt(*a,IPPROTO_TCP,TCP_NODELAY,&on,sizeof(on))||
        setsockopt(*b,IPPROTO_TCP,TCP_NODELAY,&on,sizeof(on)))abort();
     return 0;
@@ -109,6 +112,6 @@ def main():
     with tempfile.TemporaryDirectory() as td:
         p=pathlib.Path(td)/"latency.c"; exe=p.with_suffix("")
         p.write_text("#define _POSIX_C_SOURCE 200809L\n"+POLL_STUB+s[a:b]+s[c:d]+C)
-        subprocess.run(["cc","-std=c11","-O2","-pthread",str(p),"-o",str(exe)],check=True,timeout=30)
+        subprocess.run(["cc","-std=c11","-O2","-pthread","-I",str(pathlib.Path(__file__).resolve().parents[2]/"J2MEEmulator/minijvm/jvm"),str(p),"-o",str(exe)],check=True,timeout=30)
         subprocess.run([str(exe)],check=True,timeout=30)
 if __name__=="__main__": main()
