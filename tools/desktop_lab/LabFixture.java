@@ -54,15 +54,21 @@ public final class LabFixture extends MIDlet {
         private volatile boolean stop;
         private volatile int hiddenUpdates, hiddenNetwork, hiddenRms, gamePaints;
         private volatile int shows;
+        private volatile boolean persistentPath;
+        private volatile boolean secondSleep;
         protected void showNotify() {
             if (++shows == 1) new Thread(this).start();
             else {
                 if (hiddenUpdates < 10 || hiddenNetwork < 1 || hiddenRms < 1)
                     throw new RuntimeException("sleep liveness failed");
+                if (!persistentPath) throw new RuntimeException("persistent screen path not tested");
                 System.out.println("LAB_SLEEP_LIVENESS_PASS");
             }
         }
         protected void pointerReleased(int x,int y) { if(shows > 1) stop=true; }
+        protected void keyPressed(int key) {
+            if (shows > 1 && key == -5) secondSleep = true;
+        }
         protected void paint(Graphics g) {
             gamePaints++;
             g.setColor(0x123456);g.fillRect(0,0,getWidth(),getHeight());
@@ -86,6 +92,40 @@ public final class LabFixture extends MIDlet {
                         if(hiddenUpdates==2) {
                             Display display=Display.getDisplay(LabFixture.this);
                             display.setCurrent(display.getCurrent());
+                        }
+                        if (hiddenUpdates==4) {
+                            Display display=Display.getDisplay(LabFixture.this);
+                            display.setCurrent(new Form("Deferred form"));
+                        }
+                        if (hiddenUpdates==10) {
+                            Display display=Display.getDisplay(LabFixture.this);
+                            display.setCurrent(new Canvas() {
+                                protected void paint(Graphics g) { throw new RuntimeException("hidden alternate paint"); }
+                                protected void showNotify() { throw new RuntimeException("hidden alternate show"); }
+                            });
+                        }
+                        if (hiddenUpdates==15) {
+                            Display display=Display.getDisplay(LabFixture.this);
+                            Alert alert=new Alert("Timed hidden alert");
+                            alert.setTimeout(200);
+                            display.setCurrent(alert, SleepProbe.this);
+                            persistentPath=true;
+                            System.out.println("LAB_SLEEP_DEFERRED_SCREENS_PASS");
+                        }
+                        if (secondSleep && shows==2) {
+                            final Display display=Display.getDisplay(LabFixture.this);
+                            Form form=new Form("Pending manual form");
+                            final Command done=new Command("Done",Command.OK,1);
+                            form.addCommand(done);
+                            form.setCommandListener(new CommandListener() {
+                                public void commandAction(Command c,Displayable d) {
+                                    if(c!=done)throw new RuntimeException("wrong form command");
+                                    System.out.println("LAB_SLEEP_PENDING_FORM_PASS");
+                                    display.setCurrent(SleepProbe.this);
+                                }
+                            });
+                            secondSleep=false;
+                            display.setCurrent(form);
                         }
                         if(hiddenUpdates%8==0) {
                             out.writeInt(0x12345678);out.flush();

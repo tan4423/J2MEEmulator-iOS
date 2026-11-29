@@ -20,13 +20,15 @@ public class Display {
     }
     private volatile Displayable current;
     // Explicit emulator-owned hidden screen. Never selected automatically.
-    private volatile Canvas sleepSaved;
+    private Displayable sleepSaved; // accessed only under screenChange
+    private long sleepAlertDeadline;
+    private boolean sleepAlertExpired;
     private volatile Canvas sleepScreen;
     private static final int SLEEP_TOGGLE_EVENT = 20;
 
     static boolean isSleepHidden(Canvas canvas) {
         Display display = instance;
-        return display != null && display.sleepSaved == canvas && display.current == display.sleepScreen;
+        return display != null && display.current == display.sleepScreen && canvas != display.sleepScreen;
     }
 
     private static final class SleepScreen extends Canvas {
@@ -42,14 +44,46 @@ public class Display {
     private void toggleSleep() {
         Displayable before = current;
         if (before == sleepScreen && before != null) {
-            Canvas saved = sleepSaved;
-            if (saved != null) setCurrentInternal(saved, before, false, true);
+            setCurrentInternal(null, before, false, true);
         } else if (before instanceof Canvas && ((Canvas)before).sleepEligible()) {
             // Allocate only on explicit request; keep ordinary MIDlet startup unchanged.
             if (sleepScreen == null) sleepScreen = new SleepScreen();
             setCurrentInternal(sleepScreen, before, true, true);
         }
     }
+    // Preserve the native screen while hidden, but retain the newest game
+    // Displayable and its automatic Alert timeout. Never synthesize user input.
+    private void deferSleepScreen(Displayable d) {
+        sleepSaved = d;
+        sleepAlertDeadline = 0;
+        sleepAlertExpired = false;
+        if (d instanceof Alert) {
+            int timeout = ((Alert)d).getTimeout();
+            if (timeout > 0) sleepAlertDeadline = System.nanoTime() + (long)timeout * 1000000L;
+        }
+        d.width = screenWidth;
+        d.height = screenHeight;
+    }
+
+    // Called only with screenChange held, using the same automatic next-screen
+    // behavior as native Alert timeout event 12.
+    private void expireSleepAlert() {
+        if (sleepAlertDeadline != 0 && System.nanoTime() - sleepAlertDeadline >= 0) {
+            sleepAlertDeadline = 0;
+            sleepAlertExpired = true;
+            if (sleepSaved instanceof Alert) {
+                Displayable next = ((Alert)sleepSaved).nextDisplayable;
+                if (next != null && next != sleepScreen && next != sleepSaved) deferSleepScreen(next);
+            }
+        }
+    }
+
+    private void tickSleepAlert() {
+        synchronized (screenChange) {
+            if (current == sleepScreen && current != null) expireSleepAlert();
+        }
+    }
+
     private final Object screenChange = new Object();
     private volatile boolean running;
     private static final EventQueue eventQueue = new EventQueue();
@@ -84,15 +118,34 @@ public class Display {
     }
 
     private void setCurrentInternal(Displayable d, Displayable expected, boolean enterSleep, boolean conditional) {
-        if (d == null) return;
         Displayable old;
+        int alertTimeout = Integer.MIN_VALUE;
         synchronized (screenChange) {
             if (conditional && current != expected) return;
-            // A game can obtain the temporary Displayable via getCurrent().
-            // Do not let setCurrent(getCurrent()) erase the restore target.
-            if (!conditional && d == sleepScreen) return;
-            if (enterSleep) sleepSaved = (Canvas) expected;
-            else sleepSaved = null; // Game-driven UI transition cancels sleep; no stale restore.
+            if (!conditional && (d == null || d == sleepScreen)) return;
+            if (!conditional && current != null && current == sleepScreen) {
+                deferSleepScreen(d);
+                return;
+            }
+            if (conditional && !enterSleep) {
+                expireSleepAlert();
+                d = sleepSaved;
+                if (d == null) return;
+                if (d instanceof Alert) {
+                    if (sleepAlertExpired) alertTimeout = Alert.FOREVER;
+                    else if (sleepAlertDeadline != 0) {
+                        long remaining = sleepAlertDeadline - System.nanoTime();
+                        alertTimeout = (int)Math.max(1L, (remaining + 999999L) / 1000000L);
+                    }
+                }
+            }
+            if (d == null) return;
+            if (enterSleep) deferSleepScreen(expected);
+            else {
+                sleepSaved = null;
+                sleepAlertDeadline = 0;
+                sleepAlertExpired = false;
+            }
             NativeBridge.lockScreen();
             try {
                 old = current;
@@ -117,7 +170,8 @@ public class Display {
                 } else if (d instanceof List) {
                     ((List) d).showNative();
                 } else if (d instanceof Alert) {
-                    ((Alert) d).showNative();
+                    if (alertTimeout == Integer.MIN_VALUE) ((Alert) d).showNative();
+                    else ((Alert) d).showNative(alertTimeout);
                 }
             } finally {
                 NativeBridge.unlockScreen();
@@ -278,6 +332,8 @@ public class Display {
                 }
             }
 
+            // Timed alerts advance their logical next screen even during Sleep.
+            if (current != null && current == sleepScreen) tickSleepAlert();
             int refreshAfterAfk = NativeBridge.takeAfkRefresh();
             // 3. Repaint if needed (Canvas only)
             if (current instanceof Canvas) {
@@ -304,8 +360,11 @@ public class Display {
                         && !(current instanceof Canvas && ((Canvas) current).repaintPending)) {
                     // 250ms watchdog for lifecycle paths without a wake signal.
                     NativeBridge.displayWaitIfUnchanged(wakeGeneration, 250);
-                } else if ((current != null && current == sleepScreen) || NativeBridge.afkSuspended()) {
-                    // Same nominal cadence, fewer loader thread wakeups.
+                } else if (current != null && current == sleepScreen) {
+                    // No game repaint wakeups while hidden. Keep a bounded
+                    // watchdog for toggle/stop/Alert timeout, without touching game ticks.
+                    if (!MIDlet.isDestroyRequested()) Thread.sleep(40);
+                } else if (NativeBridge.afkSuspended()) {
                     if (!MIDlet.isDestroyRequested()) Thread.sleep(16);
                 } else {
                     for (int i = 0; i < 4 && !MIDlet.isDestroyRequested(); i++) {

@@ -31,9 +31,11 @@ public class Alert extends Screen {
     public Indicator getIndicator() { return null; }
     public void setIndicator(Indicator indicator) { }
 
-    public void showNative() {
+    public void showNative() { showNative(timeout); }
+
+    void showNative(int displayTimeout) {
         NativeBridge.formBegin(getTitle(), 2); // type 2 = alert
-        NativeBridge.setAlertText(text != null ? text : "", timeout);
+        NativeBridge.setAlertText(text != null ? text : "", displayTimeout);
         java.util.ArrayList<Command> cmds = getCommands();
         if (cmds.isEmpty()) {
             NativeBridge.formAddCommand(DISMISS_COMMAND.getLabel(),

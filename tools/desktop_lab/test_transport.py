@@ -115,6 +115,26 @@ with socket.socket() as listener:
                             assert time.monotonic()<deadline,(c,d)
                             time.sleep(.05)
                         print("LAB_SLEEP_ABA_PASS")
+                        # The timed hidden Alert must restore the game Canvas.
+                        # Second Sleep defers a manual Form and wakes to that
+                        # Form, not to a stale Canvas or a fabricated dismissal.
+                        assert cmd("key enter")["state"]=="queued"
+                        time.sleep(.3)
+                        assert cmd("sleep toggle")["state"]=="queued"
+                        time.sleep(.6)
+                        q=cmd("status")
+                        time.sleep(.6)
+                        z=cmd("status")
+                        assert z["canvas"]==1 and z["paints"]==q["paints"] and z["frames"]==q["frames"],(q,z)
+                        assert cmd("sleep toggle")["state"]=="queued"
+                        deadline=time.monotonic()+8
+                        while cmd("status")["canvas"]:
+                            assert time.monotonic()<deadline
+                            time.sleep(.05)
+                        assert cmd("key f1")["state"]=="queued"
+                        while not cmd("status")["canvas"]:
+                            assert time.monotonic()<deadline
+                            time.sleep(.05)
                     if lookup_test:
                         # A/B/A the q3 fast path while keeping the level-1 sink constant.
                         # The synthetic Class_hii fixture has the same 17-byte q3/m3
