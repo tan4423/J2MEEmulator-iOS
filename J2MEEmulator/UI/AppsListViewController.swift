@@ -532,81 +532,6 @@ final class JarBoxLibraryNavigationController: UINavigationController {
     override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation { .portrait }
 }
 
-// Stored independently from game/Treo settings. Manual is the safe default.
-enum JarBoxProtectionPreferences {
-    static var automatic: Bool { UserDefaults.standard.bool(forKey: "jarbox.protection.automatic") }
-    static var seconds: Int {
-        let value = UserDefaults.standard.integer(forKey: "jarbox.protection.seconds")
-        return (5...3600).contains(value) ? value : 60
-    }
-}
-
-final class JarBoxProtectionSettingsController: UIViewController {
-    var onSaved: (() -> Void)?
-    private let mode = UISegmentedControl(items: ["Tự động", "Ấn tay"])
-    private let timeLabel = UILabel()
-    private let seconds = UITextField()
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        title = "Bảo vệ màn hình"
-        view.backgroundColor = .systemGroupedBackground
-        navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .cancel,
-            target: self, action: #selector(cancel))
-        navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .save,
-            target: self, action: #selector(save))
-        mode.selectedSegmentIndex = JarBoxProtectionPreferences.automatic ? 0 : 1
-        mode.addTarget(self, action: #selector(updateMode), for: .valueChanged)
-        timeLabel.text = "Thời gian vào trạng thái (giây)"
-        timeLabel.font = .preferredFont(forTextStyle: .body)
-        timeLabel.numberOfLines = 0
-        seconds.borderStyle = .roundedRect
-        seconds.keyboardType = .numberPad
-        seconds.text = String(JarBoxProtectionPreferences.seconds)
-        seconds.accessibilityLabel = "Thời gian chờ, từ 5 đến 3600 giây"
-        let stack = UIStackView(arrangedSubviews: [mode, timeLabel, seconds])
-        stack.axis = .vertical
-        stack.spacing = 16
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 24),
-            stack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 20),
-            stack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -20),
-            seconds.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
-        ])
-        updateMode()
-    }
-
-    @objc private func updateMode() {
-        let enabled = mode.selectedSegmentIndex == 0
-        seconds.isEnabled = enabled
-        seconds.alpha = enabled ? 1 : 0.4
-        timeLabel.alpha = enabled ? 1 : 0.4
-        if !enabled { seconds.resignFirstResponder() }
-    }
-
-    @objc private func cancel() { dismiss(animated: true) }
-
-    @objc private func save() {
-        let automatic = mode.selectedSegmentIndex == 0
-        if automatic {
-            guard let value = Int(seconds.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""),
-                  (5...3600).contains(value) else {
-                let alert = UIAlertController(title: "Thời gian không hợp lệ",
-                    message: "Nhập số nguyên từ 5 đến 3600 giây.", preferredStyle: .alert)
-                alert.addAction(UIAlertAction(title: "OK", style: .default))
-                present(alert, animated: true)
-                return
-            }
-            UserDefaults.standard.set(value, forKey: "jarbox.protection.seconds")
-        }
-        UserDefaults.standard.set(automatic, forKey: "jarbox.protection.automatic")
-        let callback = onSaved
-        dismiss(animated: true) { callback?() }
-    }
-}
-
 // Shared native policy for every installed game, not a per-tab RAM quota.
 enum JarBoxMemoryProtection {
     static func launchDenialMessage() -> String? {
@@ -766,6 +691,8 @@ final class JarBoxStatusController: UIViewController {
     private var visible = false
     private var previousBatteryMonitoring: Bool?
     private var baseline: (time: TimeInterval, cpu: Double)?
+    private var sampleDeadline: TimeInterval?
+    private let samplingDuration: TimeInterval = 15
     private var cpuText = "CPU App: đang đo"
 
     override func viewDidLoad() {
@@ -879,6 +806,7 @@ final class JarBoxStatusController: UIViewController {
         previousBatteryMonitoring = device.isBatteryMonitoringEnabled
         device.isBatteryMonitoringEnabled = true
         baseline = nil
+        sampleDeadline = ProcessInfo.processInfo.systemUptime + samplingDuration
         cpuText = "CPU App: đang đo"
         refreshStatus()
         generation &+= 1
@@ -892,6 +820,9 @@ final class JarBoxStatusController: UIViewController {
                     return
                 }
                 self.refreshStatus()
+                if let deadline = self.sampleDeadline, ProcessInfo.processInfo.systemUptime >= deadline {
+                    self.stopSampling()
+                }
             }
         }
         next.tolerance = 0.05
@@ -904,6 +835,12 @@ final class JarBoxStatusController: UIViewController {
         timer?.invalidate()
         timer = nil
         baseline = nil
+        sampleDeadline = nil
+        cpuDetail.isHidden = true
+        ramDetail.isHidden = true
+        cpuButton.setTitle("Chi tiết ▸", for: .normal)
+        ramButton.setTitle("Chi tiết ▸", for: .normal)
+        cpuLabel.text = "CPU App: bấm Chi tiết để đo"
         if let previous = previousBatteryMonitoring {
             UIDevice.current.isBatteryMonitoringEnabled = previous
             previousBatteryMonitoring = nil
@@ -911,12 +848,14 @@ final class JarBoxStatusController: UIViewController {
     }
 
     @objc private func toggleCPU() {
+        if timer == nil { startSampling() }
         cpuDetail.isHidden.toggle()
         cpuButton.setTitle(cpuDetail.isHidden ? "Chi tiết ▸" : "Chi tiết ▾", for: .normal)
         if !cpuDetail.isHidden { refreshDetails() }
     }
 
     @objc private func toggleRAM() {
+        if timer == nil { startSampling() }
         ramDetail.isHidden.toggle()
         ramButton.setTitle(ramDetail.isHidden ? "Chi tiết ▸" : "Chi tiết ▾", for: .normal)
         if !ramDetail.isHidden { refreshDetails() }
@@ -1006,27 +945,9 @@ class AppsListViewController: UIViewController,
     private var pendingTabMutation: UUID?
     private var foregroundTabDeletion: (ticket: UUID, path: String, id: UUID, token: UInt64)?
     private var pendingMutationNotice: String?
-    private var autoProtectionTimer: Timer?
-    private var autoProtectionGeneration: UInt64 = 0
     private var contextMenuVisible = false
-    private var libraryTouchActive = false
     private var importBarButton: UIBarButtonItem?
     private var jarBoxMenuButton: UIBarButtonItem?
-    // CPU sampling is event-based, process-wide; never attribute it to one game.
-    // Black cover is idle by default. A requested HUD runs at 1 Hz for
-    // 15 seconds; no periodic HUD work while it is hidden.
-    private var jarBoxSleepCover: UIView?
-    private weak var jarBoxSleepHUD: UILabel?
-    private var jarBoxSleepTimer: Timer?
-    private var jarBoxSleepCPUSample: (time: TimeInterval, cpu: Double)?
-    private var jarBoxSleepCPUText = "CPU tổng: đang đo"
-    private var jarBoxSleepBatteryWasEnabled: Bool?
-    private var jarBoxSleepStartedAt: TimeInterval?
-    private var jarBoxSleepHUDDeadline: TimeInterval?
-    private var jarBoxSleepSamplingGeneration: UInt64 = 0
-    private var jarBoxSleepBrightness: (screen: UIScreen, previous: CGFloat)?
-    private var jarBoxSleepIdleTimerWasDisabled: Bool?
-
     // Set only for a library presented over its *own* live GameViewController.
     // A weak reference plus the native session token prevents stale UI controls
     // from treating a subsequent game as this session.
@@ -1068,6 +989,7 @@ class AppsListViewController: UIViewController,
 
     func managedGameDidRequestStop(_ game: GameViewController) {
         guard retainedGames.contains(where: { $0 === game }) else { return }
+        JarBoxStatusNotification.refreshIfBackground(library: self)
         // The last live tab removes the dot immediately, even while native
         // cleanup still owns the token. Other tabs keep the indicator on.
         springboardCollectionView.reloadData()
@@ -1082,13 +1004,14 @@ class AppsListViewController: UIViewController,
             return
         }
         managedGames.removeAll { $0 === game }
+        JarBoxStatusNotification.refreshIfBackground(library: self)
         updateStuckSessionButton()
         springboardCollectionView.reloadData()
         (presentedViewController as? GameViewController)?.gameTabStateDidChange()
     }
 
     private var canPresentGame: Bool {
-        jarBoxSleepCover == nil && !gamePresentationInFlight && presentedViewController == nil &&
+        !gamePresentationInFlight && presentedViewController == nil &&
         viewIfLoaded?.window != nil && !isBeingDismissed && pendingTabMutation == nil
     }
 
@@ -1098,7 +1021,6 @@ class AppsListViewController: UIViewController,
     // never persist it, and release it when presentation completes.
     func beginGameTabTransition(from source: UIView?) {
         guard gameTabTransitionCover == nil else { return }
-        cancelAutoProtection()
         setSpringboardMotion(false, reason: "tab handoff")
         let container = navigationController?.view ?? view!
         let cover = UIView()
@@ -1133,7 +1055,6 @@ class AppsListViewController: UIViewController,
         let visible = springboardVisible && presentedViewController == nil &&
             viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive
         setSpringboardMotion(visible, reason: "tab handoff complete")
-        if visible { armAutoProtection() }
     }
 
     private func presentGame(_ game: GameViewController, reason: String) {
@@ -1282,7 +1203,6 @@ class AppsListViewController: UIViewController,
         let ticket = UUID()
         pendingTabMutation = ticket
         foregroundTabDeletion = (ticket, app.path, id, expectedToken)
-        cancelAutoProtection()
         springboardCollectionView.isUserInteractionEnabled = false
         importBarButton?.isEnabled = false
         jarBoxMenuButton?.isEnabled = false
@@ -1391,14 +1311,10 @@ class AppsListViewController: UIViewController,
     func sceneActivityChanged(_ active: Bool) {
         guard springboardVisible else { return }
         setSpringboardMotion(active, reason: active ? "scene active" : "scene inactive")
-        setJarBoxSleepSampling(active)
-        libraryTouchActive = false
-        if active { armAutoProtection() } else { cancelAutoProtection() }
     }
 
     private func setSpringboardMotion(_ enabled: Bool, reason: String) {
-        animatedBackground?.setAnimationsActive(enabled && jarBoxSleepCover == nil &&
-            gameTabTransitionCover == nil, reason: reason)
+        animatedBackground?.setAnimationsActive(enabled && gameTabTransitionCover == nil, reason: reason)
     }
 
     /// Directory where imported JARs are stored
@@ -1430,18 +1346,16 @@ class AppsListViewController: UIViewController,
         var bytes: UInt64 = 0
         let state = jvm_bridge_memory_state(&bytes)
         NSLog("[JarBoxMemory] warning headroom=%llu state=%d", bytes, state)
-        guard springboardVisible, pendingTabMutation == nil, jarBoxSleepCover == nil,
-              gameTabTransitionCover == nil, !gamePresentationInFlight, !contextMenuVisible,
+        guard springboardVisible, pendingTabMutation == nil, gameTabTransitionCover == nil, !gamePresentationInFlight, !contextMenuVisible,
               !isBeingDismissed, presentedViewController == nil,
               viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive else { return }
         let now = ProcessInfo.processInfo.systemUptime
         if let last = lastMemoryNotice, now - last < 30 { return }
         lastMemoryNotice = now
-        cancelAutoProtection()
         let alert = UIAlertController(title: state == 2 ? "RAM rất thấp" : "Cảnh báo bộ nhớ",
             message: "iOS đang thiếu bộ nhớ. JarBox tạm chặn mở game mới. Hãy dừng bớt tab nếu cần để tránh iOS đóng toàn bộ ứng dụng.",
             preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "OK", style: .cancel) { [weak self] _ in self?.armAutoProtection() })
+        alert.addAction(UIAlertAction(title: "OK", style: .cancel))
         present(alert, animated: true)
     }
 
@@ -1525,67 +1439,44 @@ class AppsListViewController: UIViewController,
         super.viewDidAppear(animated)
         springboardVisible = true
         let sceneActive = view.window?.windowScene?.activationState == .foregroundActive
-        // A temporary UIKit presentation must not forget protection mode.
-        if let cover = jarBoxSleepCover {
-            cover.isHidden = false
-            cover.superview?.bringSubviewToFront(cover)
-        }
-        setJarBoxSleepSampling(sceneActive)
         setSpringboardMotion(sceneActive, reason: sceneActive
                              ? "springboard visible and scene active"
                              : "springboard visible, waiting for active scene")
         NotificationCenter.default.addObserver(self, selector: #selector(appDidBecomeActive),
                                                name: UIApplication.didBecomeActiveNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(jarBoxWillResignActive),
-                                               name: UIApplication.willResignActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(springboardThermalChanged),
                                                name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
         logSpringboardEnergyState("library appeared")
+        showPendingStatusNotification()
         updateStuckSessionButton()
         if let notice = pendingMutationNotice {
             pendingMutationNotice = nil
             presentSaveOperationError(mutationError(notice))
         }
-        armAutoProtection()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         springboardVisible = false
-        libraryTouchActive = false
         contextMenuVisible = false
-        cancelAutoProtection()
-        // Release display ownership before another controller becomes visible.
-        // Keep protection armed across temporary disappearance, but not when
-        // the owning library/navigation controller is actually removed.
-        if isBeingDismissed || isMovingFromParent ||
-            navigationController?.isBeingDismissed == true {
-            hideJarBoxSleepScreen()
-        } else {
-            setJarBoxSleepSampling(false)
-            jarBoxSleepCover?.isHidden = true
-        }
         setSpringboardMotion(false, reason: "springboard disappearing")
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         NotificationCenter.default.removeObserver(self, name: UIApplication.didBecomeActiveNotification, object: nil)
-        NotificationCenter.default.removeObserver(self, name: UIApplication.willResignActiveNotification, object: nil)
         NotificationCenter.default.removeObserver(self, name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
     }
 
     @objc private func appDidBecomeActive() {
-        setJarBoxSleepSampling(true)
         scanApps()
         updateStuckSessionButton()
         logSpringboardEnergyState("app became active")
+        showPendingStatusNotification()
         if let notice = pendingMutationNotice, presentedViewController == nil, springboardVisible {
             pendingMutationNotice = nil
             presentSaveOperationError(mutationError(notice))
         }
-        libraryTouchActive = false
-        armAutoProtection()
     }
 
     // Event-driven refresh only. Ordinary stop/resume actions do not occupy
@@ -1599,9 +1490,9 @@ class AppsListViewController: UIViewController,
 
     private func makeLibraryMenu() -> UIMenu {
         var actions: [UIMenuElement] = [
-            UIAction(title: "Bảo vệ màn hình",
-                     image: UIImage(systemName: "moon.zzz")) { [weak self] _ in
-                self?.showJarBoxSleepScreen()
+            UIAction(title: "Ẩn ứng dụng",
+                     image: UIImage(systemName: "arrow.down.right.square")) { [weak self] _ in
+                self?.hideApplication()
             },
             UIAction(title: "Trạng thái",
                      image: UIImage(systemName: "chart.bar.xaxis")) { [weak self] _ in
@@ -1623,6 +1514,36 @@ class AppsListViewController: UIViewController,
         return UIMenu(title: "JarBox", children: actions)
     }
 
+    private func hideApplication() {
+        guard springboardVisible, canPresentGame, gameTabTransitionCover == nil else { return }
+        // Sideload-only convenience; UIKit has no public Home action.
+        // Never exit or stop a JVM to hide the app.
+        let app = UIApplication.shared
+        let selector = NSSelectorFromString("suspend")
+        if app.responds(to: selector) {
+            _ = app.perform(selector)
+        } else {
+            let alert = UIAlertController(title: "Ẩn ứng dụng",
+                message: "Hãy vuốt về màn hình chính. Các game vẫn được giữ nguyên.",
+                preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "OK", style: .default))
+            present(alert, animated: true)
+        }
+    }
+
+    func backgroundRunningSummary() -> (games: Int, tabs: Int) {
+        let running = liveGames
+        return (Set(running.map { $0.jarPath }).count, running.count)
+    }
+
+    func showPendingStatusNotification() {
+        guard JarBoxStatusNotification.pendingDetails, springboardVisible,
+              viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive,
+              canPresentGame, gameTabTransitionCover == nil else { return }
+        JarBoxStatusNotification.pendingDetails = false
+        showJarBoxOverview()
+    }
+
     private func showJarBoxLog() {
         let reports = liveGames.map { $0.deepHeadlessReport() }
         let message = reports.isEmpty ? "Không có phiên game đang chạy." : reports.joined(separator: "\n\n")
@@ -1630,25 +1551,16 @@ class AppsListViewController: UIViewController,
     }
 
     private func showJarBoxSettings() {
-        guard pendingTabMutation == nil, jarBoxSleepCover == nil else { return }
+        guard pendingTabMutation == nil else { return }
         let picker = UIAlertController(title: "Cài đặt", message: nil, preferredStyle: .actionSheet)
         let proxy = UIAlertAction(title: "Proxy", style: .default) { [weak self] _ in
             guard let self else { return }
-            self.cancelAutoProtection()
             let settings = JarBoxProxySettingsController(style: .insetGrouped)
             let nav = JarBoxLibraryNavigationController(rootViewController: settings)
             nav.modalPresentationStyle = .fullScreen
             self.present(nav, animated: true)
         }
         picker.addAction(proxy)
-        picker.addAction(UIAlertAction(title: "Tự động bảo vệ màn hình", style: .default) { [weak self] _ in
-            guard let self else { return }
-            let settings = JarBoxProtectionSettingsController()
-            settings.onSaved = { [weak self] in self?.armAutoProtection() }
-            let nav = JarBoxLibraryNavigationController(rootViewController: settings)
-            nav.modalPresentationStyle = .fullScreen
-            self.present(nav, animated: true)
-        })
         picker.addAction(UIAlertAction(title: "Đóng", style: .cancel))
         if let popover = picker.popoverPresentationController {
             popover.barButtonItem = jarBoxMenuButton
@@ -1715,66 +1627,12 @@ class AppsListViewController: UIViewController,
 
     @objc private func springboardThermalChanged() {
         logSpringboardEnergyState("thermal state changed")
-        // The on-demand HUD reads thermal state on its next tick.
-    }
-
-    // Global screen cover, independent from a parked game's native Treo.
-    // The native JVM is already in mode 8 from Back -> library. Opening
-    // this display must not reset it, change game clocks or create a JVM.
-    // A one-shot idle deadline, not an always-on polling loop. Any library
-    // input, presentation or inactive scene invalidates the old generation.
-    private func cancelAutoProtection() {
-        autoProtectionGeneration &+= 1
-        autoProtectionTimer?.invalidate()
-        autoProtectionTimer = nil
-        if jarBoxSleepCover == nil { setJarBoxSleepIdleTimer(false) }
-    }
-
-    func libraryInputChanged(activeTouch: Bool) {
-        guard springboardVisible, jarBoxSleepCover == nil else { return }
-        libraryTouchActive = activeTouch
-        if activeTouch { cancelAutoProtection() } else { armAutoProtection() }
-    }
-
-    private func armAutoProtection() {
-        cancelAutoProtection()
-        guard JarBoxProtectionPreferences.automatic, springboardVisible,
-              jarBoxSleepCover == nil, pendingTabMutation == nil, gameTabTransitionCover == nil,
-              !gamePresentationInFlight, !contextMenuVisible, !libraryTouchActive,
-              viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive else { return }
-        // Keep iOS auto-lock from winning the configured countdown, but
-        // never hold this lease while another controller is presented.
-        if presentedViewController == nil { setJarBoxSleepIdleTimer(true) }
-        let generation = autoProtectionGeneration
-        let timer = Timer(timeInterval: TimeInterval(JarBoxProtectionPreferences.seconds),
-                          repeats: false) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.autoProtectionGeneration == generation else { return }
-                self.cancelAutoProtection()
-                guard JarBoxProtectionPreferences.automatic, self.springboardVisible,
-                      !self.contextMenuVisible, !self.libraryTouchActive,
-                      !self.gamePresentationInFlight, self.pendingTabMutation == nil,
-                      self.gameTabTransitionCover == nil, self.presentedViewController == nil,
-                      self.viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive,
-                      !self.springboardCollectionView.isDragging,
-                      !self.springboardCollectionView.isDecelerating else { return }
-                self.showJarBoxSleepScreen()
-            }
-        }
-        autoProtectionTimer = timer
-        RunLoop.main.add(timer, forMode: .default)
-    }
-
-    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { armAutoProtection() }
-    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate: Bool) {
-        if !willDecelerate { armAutoProtection() }
     }
 
     func collectionView(_ collectionView: UICollectionView,
                         willDisplayContextMenu configuration: UIContextMenuConfiguration,
                         animator: UIContextMenuInteractionAnimating?) {
         contextMenuVisible = true
-        cancelAutoProtection()
     }
 
     func collectionView(_ collectionView: UICollectionView,
@@ -1782,241 +1640,12 @@ class AppsListViewController: UIViewController,
                         animator: UIContextMenuInteractionAnimating?) {
         let finished = { [weak self] in
             self?.contextMenuVisible = false
-            self?.armAutoProtection()
         }
         if let animator { animator.addCompletion(finished) } else { finished() }
     }
 
-    private func showJarBoxSleepScreen() {
-        guard springboardVisible, jarBoxSleepCover == nil, pendingTabMutation == nil,
-              gameTabTransitionCover == nil, presentedViewController == nil,
-              viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive else { return }
-        cancelAutoProtection()
-        let container = navigationController?.view ?? view!
-        let cover = UIView()
-        cover.backgroundColor = .black
-        cover.isOpaque = true
-        cover.translatesAutoresizingMaskIntoConstraints = false
-        cover.accessibilityIdentifier = "jarbox-global-sleep-screen"
-        cover.accessibilityViewIsModal = true
-        container.addSubview(cover)
-        NSLayoutConstraint.activate([
-            cover.topAnchor.constraint(equalTo: container.topAnchor),
-            cover.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            cover.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            cover.trailingAnchor.constraint(equalTo: container.trailingAnchor)
-        ])
-
-        let wake = UIButton(type: .system)
-        wake.setImage(UIImage(systemName: "arrow.uturn.backward"), for: .normal)
-        wake.tintColor = UIColor(white: 0.58, alpha: 1)
-        wake.backgroundColor = .clear
-        wake.accessibilityLabel = "Thoát bảo vệ màn hình JarBox"
-        wake.accessibilityIdentifier = "jarbox-global-sleep-wake"
-        wake.translatesAutoresizingMaskIntoConstraints = false
-        wake.addTarget(self, action: #selector(hideJarBoxSleepScreen), for: .touchUpInside)
-        let information = UIButton(type: .system)
-        information.setImage(UIImage(systemName: "info.circle"), for: .normal)
-        information.tintColor = wake.tintColor
-        information.backgroundColor = .clear
-        information.accessibilityLabel = "Thông tin JarBox"
-        information.accessibilityIdentifier = "jarbox-global-sleep-info"
-        information.addTarget(self, action: #selector(showJarBoxSleepInformation), for: .touchUpInside)
-
-        let controls = UIStackView(arrangedSubviews: [wake, information])
-        controls.axis = .horizontal
-        controls.alignment = .center
-        controls.distribution = .fillEqually
-        controls.spacing = 16
-        controls.translatesAutoresizingMaskIntoConstraints = false
-        cover.addSubview(controls)
-        information.translatesAutoresizingMaskIntoConstraints = false
-
-        let info = UILabel()
-        info.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        info.textColor = UIColor(white: 0.48, alpha: 1)
-        info.numberOfLines = 0
-        info.isHidden = true
-        info.textAlignment = .left
-        info.adjustsFontSizeToFitWidth = true
-        info.minimumScaleFactor = 0.85
-        info.translatesAutoresizingMaskIntoConstraints = false
-        cover.addSubview(info)
-        let infoWidth = info.widthAnchor.constraint(equalToConstant: 220)
-        infoWidth.priority = .defaultHigh
-        NSLayoutConstraint.activate([
-            infoWidth,
-            controls.centerXAnchor.constraint(equalTo: cover.centerXAnchor),
-            controls.centerYAnchor.constraint(equalTo: cover.centerYAnchor),
-            wake.widthAnchor.constraint(equalToConstant: 56),
-            wake.heightAnchor.constraint(equalToConstant: 56),
-            information.heightAnchor.constraint(equalToConstant: 56),
-            info.topAnchor.constraint(equalTo: controls.bottomAnchor, constant: 20),
-            info.centerXAnchor.constraint(equalTo: cover.centerXAnchor),
-            info.leadingAnchor.constraint(greaterThanOrEqualTo: cover.leadingAnchor, constant: 16),
-            info.trailingAnchor.constraint(lessThanOrEqualTo: cover.trailingAnchor, constant: -16),
-            info.bottomAnchor.constraint(lessThanOrEqualTo: cover.safeAreaLayoutGuide.bottomAnchor, constant: -16)
-        ])
-        // Overlay intercepts all stray taps; only the wake control closes it.
-        container.bringSubviewToFront(cover)
-        jarBoxSleepCover = cover
-        jarBoxSleepHUD = info
-        jarBoxSleepStartedAt = ProcessInfo.processInfo.systemUptime
-        jarBoxSleepCPUText = "CPU tổng: đang đo"
-        NSLog("[JarBoxSleep] opened")
-        setSpringboardMotion(false, reason: "JarBox sleep screen")
-        setJarBoxSleepSampling(view.window?.windowScene?.activationState == .foregroundActive)
-    }
-
-    @objc private func hideJarBoxSleepScreen() {
-        guard let cover = jarBoxSleepCover else { return }
-        setJarBoxSleepSampling(false)
-        jarBoxSleepStartedAt = nil
-        jarBoxSleepHUD = nil
-        jarBoxSleepCover = nil
-        cover.removeFromSuperview()
-        NSLog("[JarBoxSleep] closed")
-        let active = view.window?.windowScene?.activationState == .foregroundActive
-        setSpringboardMotion(springboardVisible && active, reason: "JarBox sleep screen closed")
-        armAutoProtection()
-    }
-
-    @objc private func jarBoxWillResignActive() {
-        libraryTouchActive = false
-        cancelAutoProtection()
-        setJarBoxSleepSampling(false)
-    }
-
-    // Only change brightness while the foreground cover owns it. Restore on
-    // exit and before Control Center, app switching, or device lock.
-    private func setJarBoxSleepBrightness(_ active: Bool) {
-        if active {
-            guard jarBoxSleepBrightness == nil,
-                  let screen = view.window?.windowScene?.screen else { return }
-            jarBoxSleepBrightness = (screen, screen.brightness)
-            screen.brightness = 0
-        } else if let saved = jarBoxSleepBrightness {
-            jarBoxSleepBrightness = nil
-            // Do not overwrite a brightness adjustment made by the user.
-            if saved.screen.brightness == 0 {
-                saved.screen.brightness = saved.previous
-            }
-        }
-    }
-
-    // Auto-lock would suspend the process and defeat foreground Treo.
-    // Lease the idle timer only while this cover owns the active display.
-    private func setJarBoxSleepIdleTimer(_ active: Bool) {
-        let app = UIApplication.shared
-        if active {
-            guard jarBoxSleepIdleTimerWasDisabled == nil else { return }
-            jarBoxSleepIdleTimerWasDisabled = app.isIdleTimerDisabled
-            app.isIdleTimerDisabled = true
-        } else if let previous = jarBoxSleepIdleTimerWasDisabled {
-            jarBoxSleepIdleTimerWasDisabled = nil
-            if app.isIdleTimerDisabled { app.isIdleTimerDisabled = previous }
-        }
-    }
-
-    private func setJarBoxSleepSampling(_ active: Bool) {
-        guard let cover = jarBoxSleepCover else { return }
-        // UIApplication and UIScene can deliver overlapping notifications.
-        // A positive event alone is not proof this cover is foreground.
-        let ownsDisplay = active && springboardVisible && !cover.isHidden &&
-            view.window?.windowScene?.activationState == .foregroundActive
-        let wasOwning = jarBoxSleepIdleTimerWasDisabled != nil
-        setJarBoxSleepBrightness(ownsDisplay)
-        setJarBoxSleepIdleTimer(ownsDisplay)
-        if !ownsDisplay { hideJarBoxSleepInformation() }
-        if wasOwning != ownsDisplay {
-            NSLog("[JarBoxSleep] display ownership %@", ownsDisplay ? "acquired" : "released")
-        }
-    }
-
-    @objc private func showJarBoxSleepInformation() {
-        guard jarBoxSleepCover != nil, springboardVisible,
-              view.window?.windowScene?.activationState == .foregroundActive,
-              let label = jarBoxSleepHUD else { return }
-        // A second tap closes the HUD without closing the protection cover.
-        if !label.isHidden {
-            hideJarBoxSleepInformation()
-            return
-        }
-        // A new opening starts with a fresh CPU baseline and deadline.
-        hideJarBoxSleepInformation()
-        let now = ProcessInfo.processInfo.systemUptime
-        jarBoxSleepHUDDeadline = now + 15
-        jarBoxSleepCPUSample = (now, treo_process_cpu_seconds())
-        let device = UIDevice.current
-        jarBoxSleepBatteryWasEnabled = device.isBatteryMonitoringEnabled
-        if !device.isBatteryMonitoringEnabled { device.isBatteryMonitoringEnabled = true }
-        label.isHidden = false
-        refreshJarBoxSleepHUD()
-        let generation = jarBoxSleepSamplingGeneration
-        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.jarBoxSleepSamplingGeneration == generation,
-                      self.jarBoxSleepTimer != nil,
-                      let deadline = self.jarBoxSleepHUDDeadline else { return }
-                guard ProcessInfo.processInfo.systemUptime < deadline else {
-                    self.hideJarBoxSleepInformation()
-                    return
-                }
-                self.sampleJarBoxSleepCPU()
-                self.refreshJarBoxSleepHUD()
-            }
-        }
-        timer.tolerance = 0.05
-        jarBoxSleepTimer = timer
-        RunLoop.main.add(timer, forMode: .common)
-    }
-
-    private func hideJarBoxSleepInformation() {
-        jarBoxSleepSamplingGeneration &+= 1
-        jarBoxSleepTimer?.invalidate()
-        jarBoxSleepTimer = nil
-        jarBoxSleepHUDDeadline = nil
-        jarBoxSleepCPUSample = nil
-        jarBoxSleepCPUText = "CPU tổng: đang đo"
-        jarBoxSleepHUD?.isHidden = true
-        jarBoxSleepHUD?.text = nil
-        if let old = jarBoxSleepBatteryWasEnabled {
-            UIDevice.current.isBatteryMonitoringEnabled = old
-            jarBoxSleepBatteryWasEnabled = nil
-        }
-    }
-
-    private func sampleJarBoxSleepCPU() {
-        let now = ProcessInfo.processInfo.systemUptime
-        let cpuNow = treo_process_cpu_seconds()
-        guard cpuNow.isFinite, cpuNow >= 0 else {
-            jarBoxSleepCPUSample = nil
-            jarBoxSleepCPUText = "CPU tổng: đang đo"
-            return
-        }
-        guard let prev = jarBoxSleepCPUSample, prev.cpu.isFinite,
-              prev.cpu >= 0, cpuNow >= prev.cpu, now >= prev.time else {
-            jarBoxSleepCPUSample = (now, cpuNow)
-            jarBoxSleepCPUText = "CPU tổng: đang đo"
-            return
-        }
-        // Never divide by an entry-time or notification-time micro-interval.
-        // Keep the baseline until a meaningful measurement has elapsed.
-        let elapsed = now - prev.time
-        guard elapsed >= 0.9 else { return }
-        jarBoxSleepCPUText = String(format: "CPU tổng: %.1f%%",
-                                    100 * (cpuNow - prev.cpu) / elapsed)
-        jarBoxSleepCPUSample = (now, cpuNow)
-    }
-
-    private func jarBoxSleepDurationText(_ elapsed: TimeInterval) -> String {
-        let minutes = Int(max(0, elapsed) / 60)
-        if minutes < 60 { return "\(minutes) phút" }
-        return "\(minutes / 60) giờ \(minutes % 60) phút"
-    }
-
     // mach task footprint includes the native and Java heaps of this process.
-    // Read only while the existing HUD is visible (or the overview is opened).
+    // Read only during a requested status sample.
     private func jarBoxRAMText() -> String {
         var vm = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size /
@@ -2033,37 +1662,6 @@ class AppsListViewController: UIViewController,
         let bytes = Double(vm.phys_footprint)
         return String(format: "RAM: %.1f%% (%.0f MB)", 100 * bytes / Double(total),
                       bytes / 1_048_576)
-    }
-
-    private func refreshJarBoxSleepHUD() {
-        guard jarBoxSleepCover != nil, let label = jarBoxSleepHUD,
-              !label.isHidden, jarBoxSleepHUDDeadline != nil else { return }
-        let now = ProcessInfo.processInfo.systemUptime
-
-        let thermal: String
-        switch ProcessInfo.processInfo.thermalState {
-        case .nominal: thermal = "Bình thường"
-        case .fair: thermal = "Tăng nhẹ"
-        case .serious: thermal = "Cao"
-        case .critical: thermal = "Rất cao"
-        @unknown default: thermal = "Không xác định"
-        }
-        let batteryLevel = UIDevice.current.batteryLevel
-        let battery = batteryLevel >= 0
-            ? String(format: "%.0f%%", Double(batteryLevel) * 100)
-            : "Chưa có dữ liệu"
-        let elapsed = max(0, now - (jarBoxSleepStartedAt ?? now))
-        let lines = [
-            jarBoxSleepCPUText,
-            jarBoxRAMText(),
-            "Pin: " + battery,
-            "Nhiệt độ: " + thermal,
-            "Tab đang chạy: " + String(jvm_bridge_active_session_count()) +
-                "/" + String(jvm_bridge_supported_concurrent_sessions()),
-            "Thời gian: " + jarBoxSleepDurationText(elapsed)
-        ]
-        let updated = lines.joined(separator: "\n")
-        if label.text != updated { label.text = updated }
     }
 
     private func statusTabRows() -> [(game: String, path: String, tab: String, token: UInt64)] {
@@ -2085,8 +1683,7 @@ class AppsListViewController: UIViewController,
 
     private func showJarBoxOverview() {
         guard presentedViewController == nil, pendingTabMutation == nil,
-              jarBoxSleepCover == nil, gameTabTransitionCover == nil else { return }
-        cancelAutoProtection()
+              gameTabTransitionCover == nil else { return }
         let status = JarBoxStatusController()
         status.readRAM = { [weak self] in self?.jarBoxRAMText().replacingOccurrences(of: "RAM:", with: "RAM App:") ?? "RAM App: —" }
         // No game can be admitted while this full-screen modal is open.
@@ -2662,7 +2259,6 @@ class AppsListViewController: UIViewController,
                 let restartIDs = restartAfter ? now.filter { $0.game.parkedSessionToken == $0.token }.map { $0.game.cloneID } : []
                 let ticket = UUID()
                 self.pendingTabMutation = ticket
-                self.cancelAutoProtection()
                 self.navigationItem.prompt = now.isEmpty ? "Đang xử lý…" : "Đang dừng tab…"
                 self.springboardCollectionView.isUserInteractionEnabled = false
                 self.importBarButton?.isEnabled = false
@@ -2689,7 +2285,6 @@ class AppsListViewController: UIViewController,
         springboardCollectionView.isUserInteractionEnabled = true
         importBarButton?.isEnabled = true
         jarBoxMenuButton?.isEnabled = true
-        armAutoProtection()
     }
 
     private func waitForTabMutation(_ ticket: UUID, app: AppInfo, ids: [UUID?],
@@ -2709,8 +2304,7 @@ class AppsListViewController: UIViewController,
                     try await Task.sleep(nanoseconds: 150_000_000)
                 }
                 guard self.viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive,
-                      self.pendingTabMutation == ticket, !self.gamePresentationInFlight,
-                      self.jarBoxSleepCover == nil else {
+                      self.pendingTabMutation == ticket, !self.gamePresentationInFlight else {
                     throw self.mutationError("Thư viện không còn ở trạng thái an toàn. Chưa áp dụng thay đổi.")
                 }
                 let current = try self.registeredTabs(for: app)

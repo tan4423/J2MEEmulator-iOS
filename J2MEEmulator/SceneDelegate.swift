@@ -15,20 +15,6 @@ private class OrientationNavigationController: UINavigationController {
     }
 }
 
-// Observe actual touch activity without adding a competing recognizer or
-// swallowing any UIKit/game input. The library ignores events offscreen.
-private final class JarBoxActivityWindow: UIWindow {
-    weak var library: AppsListViewController?
-    override func sendEvent(_ event: UIEvent) {
-        super.sendEvent(event)
-        guard event.type == .touches, let touches = event.allTouches, !touches.isEmpty else { return }
-        let active = touches.contains {
-            $0.phase != .ended && $0.phase != .cancelled
-        }
-        library?.libraryInputChanged(activeTouch: active)
-    }
-}
-
 // Bounded, event-driven evidence; a notification not delivered while the
 // process is suspended is not an observation. No timers or wake requests.
 struct JarBoxPowerEvidence {
@@ -412,9 +398,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         nav.navigationBar.scrollEdgeAppearance = appearance
         nav.navigationBar.tintColor = .white
 
-        let activityWindow = JarBoxActivityWindow(windowScene: windowScene)
-        activityWindow.library = vc
-        window = activityWindow
+        window = UIWindow(windowScene: windowScene)
         window?.rootViewController = nav
         window?.makeKeyAndVisible()
     }
@@ -423,8 +407,6 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         JarBoxFlightRecorder.shared.event("scene_disconnect")
         // Called as the scene is being released by the system.
         // This occurs shortly after the scene enters the background, or when its session is discarded.
-        // Release the foreground protection display lease even if the
-        // inactive callback was skipped before this scene was disconnected.
         j2me_render_set_2d_scene_active(0)
         activeGameViewController?.sceneSuspendGameInput()
         updateSpringboardSceneActivity(false)
@@ -441,15 +423,23 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneDidBecomeActive(_ scene: UIScene) {
         JarBoxFlightRecorder.shared.event("scene_active")
         JarBoxBackgroundDiagnostics.end()
-        j2me_audio_background_revalidate()
+        j2me_audio_background_stop()
+        JarBoxStatusNotification.clear()
         j2me_render_set_2d_scene_active(1)
         activeGameViewController?.endSceneBackgroundTreo()
         updateSpringboardSceneActivity(true)
+        if let nav = window?.rootViewController as? UINavigationController,
+           let library = nav.viewControllers.first as? AppsListViewController {
+            library.showPendingStatusNotification()
+        }
     }
 
     func sceneWillResignActive(_ scene: UIScene) {
         JarBoxFlightRecorder.shared.event("scene_inactive")
-        j2me_audio_background_revalidate()
+        // Start before suspension; retain the existing audio eligibility checks.
+        if jvm_bridge_background_audio_policy() == 2 {
+            _ = j2me_audio_background_start()
+        }
         j2me_render_set_2d_scene_active(0)
         activeGameViewController?.sceneSuspendGameInput()
         updateSpringboardSceneActivity(false)
@@ -471,6 +461,10 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         activeGameViewController?.beginSceneBackgroundTreo()
         j2me_audio_background_revalidate()
         JarBoxBackgroundDiagnostics.begin()
+        if let nav = window?.rootViewController as? UINavigationController,
+           let library = nav.viewControllers.first as? AppsListViewController {
+            JarBoxStatusNotification.publish(library: library)
+        }
         updateSpringboardSceneActivity(false)
     }
 
