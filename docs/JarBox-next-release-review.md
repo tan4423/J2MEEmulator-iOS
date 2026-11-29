@@ -1,0 +1,9 @@
+# Next release review (not yet approved for IPA build)
+
+Starting point: Energy V1 f6c188eec77ebdfef80edc5589559f94428d4d6e, UltraSleep control 145284fe22aff13be2c66c9aac67869019e8a6be. Both remain on their original branches. Work is staged here without automatic iOS builds. Do not run the full release build until the cleanup is reviewed and approved.
+
+- Remove the arbitrary post-retirement 31 second relaunch throttle, including settings restart. Native ownership, same-save exclusion, teardown, memory and exclusive-3D guards remain.
+- One visible token across all installed games, not one token per JAR. Existing JarBoxFocusPolicy is authoritative. Back parks the visible owner; the other owners must already be parked. Focus never starts a replacement heap. Energy is per-worker/per-session, requested only after actual Sleep acknowledgement. UIKit and shared GCD runner remain unchanged. No global QoS change yet.
+- Production recipe: one workflow, one optional matched Energy control, fixed existing image-cache-off, sampler-off, crop-v2 settings. Old experimental profile selections are removed. CI IPA workflow is manual only.
+- Outstanding source cleanup: remove retired Mode8/Ninja Core and associated Java/native call sites, residual/block IR/render islands, binary raster A/B, old QoS/GC/paint phase/region/hotspot diagnostics from release sources after reviewing shared PC Lab dependencies. Do not remove ordinary rendering, GameCanvas/3D compatibility, boot patches, RMS, owner leases, input, sockets or pressure guards.
+- Outstanding test reconciliation: the old research-specific source/recipe assertions still expect experiment flags and verbose profile names. The new matched IPA runner tests replace its old configuration matrix, but other historical tests need retirement or adaptation before a build. Keep functional multi-VM, GC, RMS, networking and lifecycle checks. No full CI run or IPA produced from this review branch.
