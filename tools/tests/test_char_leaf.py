@@ -38,8 +38,8 @@ class CharLeafTest(unittest.TestCase):
         self.assertIn("out->char_leaf_calls=__atomic_load_n(&session->treo_state.char_leaf_calls", (NATIVE / "jvm_bridge.c").read_text())
         self.assertNotIn(r"char_leaf_calls=\(slot.char_leaf_calls)", (ROOT / "J2MEEmulator/SceneDelegate.swift").read_text())
         y = (ROOT / "codemagic.yaml").read_text()
-        self.assertIn('JARBOX_VM_CHAR_LEAF_EXPERIMENT: "0"', y)
-        self.assertIn("char-leaf-", y)
+        self.assertNotIn("JARBOX_VM_CHAR_LEAF_EXPERIMENT", y)
+        self.assertNotIn("-DTREO_VM_CHAR_LEAF_EXPERIMENT", y)
 
 if __name__ == "__main__":
     unittest.main()

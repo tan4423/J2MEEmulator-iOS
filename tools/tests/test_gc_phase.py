@@ -41,6 +41,6 @@ class GCPhaseTest(unittest.TestCase):
             f="gc_phase_"+suffix
             self.assertIn("out->"+f+"=",bridge)
             self.assertNotIn(f+r"=\(slot."+f+")",scene)
-        self.assertIn("gc-phase-", (ROOT/"codemagic.yaml").read_text())
+        self.assertNotIn("-DTREO_GC_PHASE_DIAG", (ROOT/"codemagic.yaml").read_text())
 
 if __name__=="__main__": unittest.main()

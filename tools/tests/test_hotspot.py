@@ -33,7 +33,7 @@ class HotspotTest(unittest.TestCase):
         s = (ROOT / "J2MEEmulator/SceneDelegate.swift").read_text()
         self.assertNotIn("withUnsafePointer(to: slot)", s)
         self.assertNotIn(r"hot_rows=\(hot)", s)
-        self.assertIn("hotspot-", (ROOT / "codemagic.yaml").read_text())
+        self.assertNotIn("-DTREO_HOTSPOT_DIAG", (ROOT / "codemagic.yaml").read_text())
 
 if __name__ == "__main__":
     unittest.main()

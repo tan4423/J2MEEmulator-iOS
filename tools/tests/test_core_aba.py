@@ -44,9 +44,9 @@ class CoreABATest(unittest.TestCase):
         config=(ROOT/"codemagic.yaml").read_text()
         # Measured E3 regression: diagnostic remains selectable, but both
         # automatic scoped-sink admission switches default OFF.
-        self.assertIn('JARBOX_CORE_ABA: "0"',config)
-        self.assertIn('JARBOX_NINJA_CORE_EXPERIMENT: "0"',config)
-        self.assertIn("-DTREO_CORE_ABA=1",config)
+        self.assertNotIn("JARBOX_CORE_ABA",config)
+        self.assertNotIn("JARBOX_NINJA_CORE_EXPERIMENT",config)
+        self.assertNotIn("-DTREO_CORE_ABA",config)
 
 
 if __name__=="__main__":

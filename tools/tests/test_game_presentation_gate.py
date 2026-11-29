@@ -17,7 +17,6 @@ class Library {
     var viewIfLoaded: View? = View()
     var isBeingDismissed = false
     private var gamePresentationInFlight = false
-    var jarBoxSleepCover: Int?
     var pendingTabMutation: UUID?
     var completions: [() -> Void] = []
     var presented: [GameViewController] = []
@@ -46,10 +45,6 @@ for _ in 0..<1000 {
     precondition(lib.presented.count == before + 1)
     lib.presentedViewController = nil
 }
-lib.jarBoxSleepCover = 1
-lib.launch(game)
-precondition(lib.presented.count == 1000)
-lib.jarBoxSleepCover = nil
 lib.pendingTabMutation = UUID()
 lib.launch(game)
 precondition(lib.presented.count == 1000)

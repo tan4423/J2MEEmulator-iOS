@@ -40,7 +40,7 @@ class BinarySpriteTest(unittest.TestCase):
         self.assertIn("jarbox_binary_blit(expected,",candidate)
         self.assertIn("treo_draw_region_cg(rc->ctx,crop",candidate)
         self.assertIn("jarbox_binary_blit(dst,",candidate)
-        self.assertIn('JARBOX_BINARY_SPRITE_EXPERIMENT: "0"',(ROOT/"codemagic.yaml").read_text())
+        self.assertNotIn("JARBOX_BINARY_SPRITE_EXPERIMENT",(ROOT/"codemagic.yaml").read_text())
         for k in ("fast","checks","mismatch"):
             self.assertIn("out->binary_sprite_"+k,(NATIVE/"jvm_bridge.c").read_text())
             self.assertNotIn(r"binary_sprite_"+k+r"=\(slot.binary_sprite_"+k+")",(ROOT/"J2MEEmulator/SceneDelegate.swift").read_text())

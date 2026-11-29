@@ -40,6 +40,6 @@ class CanvasPhaseTest(unittest.TestCase):
             f="canvas_phase_"+suffix
             self.assertIn("out->"+f+"=",b)
             self.assertNotIn(f+r"=\(slot."+f+")",s)
-        self.assertIn("canvas-phase-", (ROOT/"codemagic.yaml").read_text())
+        self.assertNotIn("-DTREO_CANVAS_PHASE_DIAG", (ROOT/"codemagic.yaml").read_text())
 
 if __name__=="__main__":unittest.main()

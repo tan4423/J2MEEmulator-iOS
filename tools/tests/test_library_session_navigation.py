@@ -65,6 +65,9 @@ enum JarBoxBackgroundDiagnostics {
     static func showFullFlight(from controller: Library) { controller.fullFlightMenuCalls += 1 }
     static func clearFlight(from controller: Library) { controller.clearFlightMenuCalls += 1 }
 }
+enum JarBoxStatusNotification {
+    static func refreshIfBackground(library: Library) {}
+}
 class Library {
     var audioMenuCalls = 0
     var logMenuCalls = 0
@@ -81,7 +84,7 @@ class Library {
     var importBarButton: UIBarButtonItem? = UIBarButtonItem("+")
     var jarBoxMenuButton: UIBarButtonItem? = UIBarButtonItem("Menu")
     func jvm_bridge_session_is_active() -> Int32 { activeCount == 0 ? 0 : 1 }
-    func showJarBoxSleepScreen() {}
+    func hideApplication() {}
     func showJarBoxOverview() {}
     func showJarBoxSettings() {}
     func showJarBoxLog() { logMenuCalls += 1 }
@@ -106,7 +109,8 @@ MAIN = r'''
         precondition(menuAction("Trạng thái") != nil)
         precondition(menuAction("Thông tin chung") == nil)
         precondition((menuAction("Xử lý phiên kẹt") != nil) == recovery)
-        precondition(menuAction("Bảo vệ màn hình") != nil)
+        precondition(menuAction("Ẩn ứng dụng") != nil)
+        precondition(menuAction("Bảo vệ màn hình") == nil)
         for old in ["Âm nền Treo (thử nghiệm)", "Log Treo tắt màn hình", "Xuất log phiên hiện tại", "Xuất lịch sử log (.gz)", "Xóa lịch sử Flight Recorder"] {
             precondition(menuAction(old) == nil)
         }

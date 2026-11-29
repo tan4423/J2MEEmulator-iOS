@@ -65,7 +65,8 @@ class ArrayLookupMode1Test(unittest.TestCase):
         self.assertIn("-DJARBOX_DESKTOP_ARRAY_LOOKUP_TEST=1",build)
         self.assertIn("-DTREO_VM_ARRAY_LOOKUP_MODE1_EXPERIMENT=1",build)
         y=(ROOT/"codemagic.yaml").read_text()
-        self.assertIn('JARBOX_VM_ARRAY_LOOKUP_MODE1_EXPERIMENT: "0"',y)
+        self.assertNotIn("JARBOX_VM_ARRAY_LOOKUP_MODE1_EXPERIMENT",y)
+        self.assertNotIn("-DTREO_VM_ARRAY_LOOKUP_MODE1_EXPERIMENT",y)
 
 if __name__=="__main__":
     unittest.main()
