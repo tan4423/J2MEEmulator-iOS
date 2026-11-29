@@ -17,6 +17,9 @@
 #include "../utils/miniz_wrapper.h"
 #if defined(TREO_ENERGY_QOS) && TREO_ENERGY_QOS && __JVM_OS_IOS__
 #include "../../NativeBridge/jvm_bridge.h"
+#define JBN_WORKER(r) jvm_bridge_network_worker((r)->jvm->session)
+#else
+#define JBN_WORKER(r) ((void)0)
 #endif
 
 #if defined(__APPLE__)
@@ -432,7 +435,8 @@ s32 org_mini_net_SocketNative_accept0(Runtime *runtime, JClass *clazz) {
         gc_obj_hold(runtime->jvm->collector, cltarr);
         s32 ret = 0;
         while (1) {
-            jthread_block_enter(runtime);
+            JBN_WORKER(runtime);
+        jthread_block_enter(runtime);
             JarBoxNetScope prior = jarbox_net_scope_enter(runtime->jvm->session, 0);
             ret = mbedtls_net_accept(ctx, &cltsock->contex, NULL, 0, NULL);
             jarbox_net_scope_leave(prior);
@@ -488,6 +492,7 @@ static s32 jarbox_socket_connect(Runtime *runtime, s32 timeout_ms, int strict) {
         }
         memcpy(&vmsock->hostname, host->arr_body, hostlen);//copy with 0
         memcpy(&vmsock->hostport, port->arr_body, port->arr_length);
+        JBN_WORKER(runtime);
         jthread_block_enter(runtime);
         JarBoxNetScope prior = jarbox_net_scope_enter(runtime->jvm->session, timeout_ms);
         ret = mbedtls_net_connect(ctx, host->arr_body, port->arr_body, proto);
@@ -692,6 +697,7 @@ s32 org_mini_net_SocketNative_readBuf(Runtime *runtime, JClass *clazz) {
 #if defined(__APPLE__)
         int first_read = jarbox_socket_note_read_begin(vmsock, count, 0);
 #endif
+        if(count>0) JBN_WORKER(runtime);
         jthread_block_enter(runtime);
         ret = sock_recv(vmsock, (u8 *) jbyte_arr->arr_body + offset, count, runtime);
 #if defined(__APPLE__)
@@ -719,6 +725,7 @@ s32 org_mini_net_SocketNative_readByte(Runtime *runtime, JClass *clazz) {
 #if defined(__APPLE__)
         int first_read = jarbox_socket_note_read_begin(vmsock, 1, 1);
 #endif
+        JBN_WORKER(runtime);
         jthread_block_enter(runtime);
         ret = sock_recv(vmsock, &b, 1, runtime);
 #if defined(__APPLE__)
@@ -748,6 +755,7 @@ s32 org_mini_net_SocketNative_writeBuf(Runtime *runtime, JClass *clazz) {
     if (vmarr && vmarr->arr_length >= (s32)sizeof(VmSock) && jbyte_arr &&
         jarbox_socket_range_valid(jbyte_arr->arr_length, offset, count)) {
         VmSock *vmsock = (VmSock *) vmarr->arr_body;
+        if(count>0) JBN_WORKER(runtime);
         jthread_block_enter(runtime);
         ret = sock_send(vmsock, (const u8 *) jbyte_arr->arr_body + offset, count, runtime);
         jthread_block_exit(runtime);
@@ -770,6 +778,7 @@ s32 org_mini_net_SocketNative_writeByte(Runtime *runtime, JClass *clazz) {
     s32 ret = -1;
     if (vmarr && vmarr->arr_length >= (s32)sizeof(VmSock)) {
         VmSock *vmsock = (VmSock *) vmarr->arr_body;
+        JBN_WORKER(runtime);
         jthread_block_enter(runtime);
         ret = sock_send(vmsock, &b, 1, runtime);
         jthread_block_exit(runtime);
@@ -799,6 +808,7 @@ static s32 jarbox_java_socket_read_stream(Runtime *runtime, JClass *clazz) {
 #if defined(__APPLE__)
         int first_read = jarbox_socket_note_read_begin(sock, count, 0);
 #endif
+        if(count>0) JBN_WORKER(runtime);
         jthread_block_enter(runtime);
         result = sock_recv_impl(sock, (u8 *)data->arr_body + off, count, runtime, 1);
 #if defined(__APPLE__)
@@ -822,6 +832,7 @@ s32 org_mini_net_SocketNative_available0(Runtime *runtime, JClass *clazz) {
     s32 available = 0;
     if (vmarr && vmarr->arr_length >= (s32)sizeof(VmSock)) {
         VmSock *sock = (VmSock *)vmarr->arr_body;
+        if(sock->contex.fd>=0) JBN_WORKER(runtime);
         available = jarbox_socket_bytes_available(sock->contex.fd);
 #if defined(__APPLE__)
         if (available > 0 &&
@@ -999,6 +1010,7 @@ s32 org_mini_net_SocketNative_sslc_wrap(Runtime *runtime, JClass *clazz) {
         VmSock *vmsock = (VmSock *) conn_arr->arr_body;
         mbedtls_net_context *ctx = &vmsock->contex;
         JarBoxNetScope prior = jarbox_net_scope_enter(runtime->jvm->session, 0);
+        JBN_WORKER(runtime);
         jthread_block_enter(runtime);
         ret = sslc_wrap((SSLC_Entry *) jbyte_arr->arr_body, ctx->fd, host_arr->arr_body);
         if (ret < 0) sslc_close((SSLC_Entry *)jbyte_arr->arr_body);
@@ -1023,6 +1035,7 @@ s32 org_mini_net_SocketNative_sslc_connect(Runtime *runtime, JClass *clazz) {
         host_arr->arr_body[host_arr->arr_length - 1] == '\0' &&
         port_arr->arr_body[port_arr->arr_length - 1] == '\0') {
         JarBoxNetScope prior = jarbox_net_scope_enter(runtime->jvm->session, 0);
+        JBN_WORKER(runtime);
         jthread_block_enter(runtime);
         ret = sslc_connect((SSLC_Entry *) jbyte_arr->arr_body, host_arr->arr_body, port_arr->arr_body);
         if (ret < 0) sslc_close((SSLC_Entry *)jbyte_arr->arr_body);
@@ -1062,6 +1075,7 @@ s32 org_mini_net_SocketNative_sslc_read(Runtime *runtime, JClass *clazz) {
     if (jbyte_arr && jbyte_arr->arr_length >= (s32)sizeof(SSLC_Entry) && data_arr &&
         jarbox_socket_range_valid(data_arr->arr_length, offset, len)) {
         if (len == 0) { push_int(runtime->stack, 0); return 0; }
+        JBN_WORKER(runtime);
         jthread_block_enter(runtime);
         ret = sslc_read((SSLC_Entry *) jbyte_arr->arr_body, data_arr->arr_body + offset, len);
         jthread_block_exit(runtime);
@@ -1084,6 +1098,7 @@ s32 org_mini_net_SocketNative_sslc_write(Runtime *runtime, JClass *clazz) {
     if (jbyte_arr && jbyte_arr->arr_length >= (s32)sizeof(SSLC_Entry) && data_arr &&
         jarbox_socket_range_valid(data_arr->arr_length, offset, len)) {
         if (len == 0) { push_int(runtime->stack, 0); return 0; }
+        JBN_WORKER(runtime);
         jthread_block_enter(runtime);
         ret = sslc_write((SSLC_Entry *) jbyte_arr->arr_body, data_arr->arr_body + offset, len);
         jthread_block_exit(runtime);

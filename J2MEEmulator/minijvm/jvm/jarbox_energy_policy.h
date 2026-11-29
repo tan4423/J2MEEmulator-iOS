@@ -20,6 +20,11 @@ static inline int jbe_should_request(int park_intent, int stopping) {
     return park_intent && !stopping;
 }
 
+/* Transport workers retain normal scheduling through Java packet processing. */
+static inline int jbe_network_request(int requested,int network_worker) {
+    return requested && !network_worker;
+}
+
 /* Only failed workers consult a monotonic clock. Retry at an existing
  * worker checkpoint, not a timer. A missing clock falls back to a bounded
  * checkpoint countdown; no permanent disable on a transient OS error. */

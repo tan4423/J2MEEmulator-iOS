@@ -54,6 +54,11 @@ int main(void){
     assert(sets==old);
     assert(jbe_checkpoint(&a,0,UTILITY,get,set)==JBE_RESTORED);
     assert(!a.changed&&!a.verified&&cls==USER&&rel==-2);
+    a=(JarBoxEnergyWorker){.baseline=DEFAULT,.eligible=1};cls=DEFAULT;rel=0;
+    assert(jbe_checkpoint(&a,jbe_network_request(1,0),UTILITY,get,set)==JBE_APPLIED);
+    assert(jbe_checkpoint(&a,jbe_network_request(1,1),UTILITY,get,set)==JBE_RESTORED);
+    old=sets;for(int i=0;i<1000;i++)assert(!jbe_checkpoint(&a,jbe_network_request(i%2,1),UTILITY,get,set));
+    assert(sets==old&&cls==DEFAULT);
     // A refused QoS request must not permanently disable an overnight tab.
     b=(JarBoxEnergyWorker){.baseline=DEFAULT,.eligible=1};cls=DEFAULT;rel=0;fail=1;
     assert(jbe_checkpoint(&b,1,UTILITY,get,set)==JBE_ERROR);
@@ -183,10 +188,14 @@ int main(void){
         self.assertIn("threadSleep(remain < PERIOD ? remain : PERIOD);",sleep)
         self.assertIn("jvm_bridge_energy_checkpoint(runtime->jvm->session);",sleep)
         io=(VM/"jni_io.c").read_text()
-        receive=io.split("static s32 sock_recv_impl(",1)[1].split("\n}",1)[0]
+        receive=io.split("static s32 sock_recv_raw(",1)[1].split("\n}",1)[0]
         self.assertIn("s32 wait = 100;",receive)
         self.assertIn("jvm_bridge_energy_checkpoint(runtime->jvm->session);",receive)
         self.assertNotIn("threadSleep(",receive)
+        self.assertIn("requested=jbe_network_request",f)
+        for name in ("jarbox_socket_connect","org_mini_net_SocketNative_readBuf","org_mini_net_SocketNative_writeBuf","jarbox_java_socket_read_stream","org_mini_net_SocketNative_sslc_read","org_mini_net_SocketNative_sslc_write"):
+            body=io.split(name+"(Runtime *runtime,",1)[1].split("\n}",1)[0]
+            self.assertLess(body.index("JBN_WORKER(runtime)"),body.index("jthread_block_enter(runtime)"))
         g=(VM/"garbage.c").read_text()
         self.assertIn("jvm_bridge_energy_checkpoint(jvm->session);",g)
         self.assertIn("core_residency=unknown",(ROOT/"J2MEEmulator/UI/GameViewController.swift").read_text())

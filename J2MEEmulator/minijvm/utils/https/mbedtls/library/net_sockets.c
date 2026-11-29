@@ -761,6 +761,16 @@ int mbedtls_net_recv( void *ctx, unsigned char *buf, size_t len )
 /*
  * Read at most 'len' characters, blocking for at most 'timeout' ms
  */
+#if defined(__APPLE__) || defined(__linux__)
+static int jarbox_net_recv_ready(int fd,unsigned char *buf,size_t len) {
+    int n=(int)recv(fd,buf,len,MSG_DONTWAIT);
+    if(n>=0)return n;
+    if(errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR)return MBEDTLS_ERR_SSL_WANT_READ;
+    if(errno==EBADF || errno==ENOTSOCK)return MBEDTLS_ERR_NET_INVALID_CONTEXT;
+    if(errno==ECONNRESET || errno==EPIPE)return MBEDTLS_ERR_NET_CONN_RESET;
+    return MBEDTLS_ERR_NET_RECV_FAILED;
+}
+#endif
 int mbedtls_net_recv_timeout( void *ctx, unsigned char *buf, size_t len,
                       uint32_t timeout )
 {
@@ -774,6 +784,9 @@ int mbedtls_net_recv_timeout( void *ctx, unsigned char *buf, size_t len,
     /* select/FD_SET cannot safely represent high-numbered descriptors.
      * Multi-session MIDlets can own many sockets/files. poll also reports
      * HUP/ERR so the ordinary recv path can return EOF or the real error. */
+    if (!len) return 0;
+    ret=jarbox_net_recv_ready(fd,buf,len);
+    if(ret!=MBEDTLS_ERR_SSL_WANT_READ)return ret;
     struct pollfd waitfd = { fd, POLLIN, 0 };
     int delay = timeout == 0 ? -1 :
                 timeout > INT_MAX ? INT_MAX : (int)timeout;
@@ -810,8 +823,13 @@ int mbedtls_net_recv_timeout( void *ctx, unsigned char *buf, size_t len,
         return( MBEDTLS_ERR_NET_RECV_FAILED );
     }
 
-    /* This call will not block */
+    /* Readiness can be consumed by another reader. Never block past the
+     * caller's deadline in the post-poll syscall. */
+#if defined(__APPLE__) || defined(__linux__)
+    return jarbox_net_recv_ready(fd,buf,len);
+#else
     return( mbedtls_net_recv( ctx, buf, len ) );
+#endif
 }
 
 /*

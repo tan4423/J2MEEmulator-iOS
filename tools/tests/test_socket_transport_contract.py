@@ -22,7 +22,12 @@ typedef uint8_t u8;
 typedef struct { int fd; } NetCtx;
 typedef struct { NetCtx contex; s32 rcv_time_out; int non_block; } VmSock;
 typedef struct { int is_interrupt; } Thread;
-typedef struct { Thread *thrd_info; } Runtime;
+typedef struct { int game_health; } Treo;
+typedef struct { Treo treo_state; } Session;
+typedef struct { Session *session; } VM;
+typedef struct { Thread *thrd_info; VM *jvm; } Runtime;
+static VM vm;
+static void jbh_io(int *h,int rx,int n){(void)h;(void)rx;(void)n;}
 #define MBEDTLS_ERR_SSL_TIMEOUT -10
 #define MBEDTLS_ERR_SSL_WANT_READ -11
 #define MBEDTLS_ERR_SSL_WANT_WRITE -12
@@ -59,7 +64,7 @@ static void reset(int a,int b,int c,int d,int size) {
 MAIN = r"""
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"failure line %d\n",__LINE__); return 1; } } while(0)
 int main(void) {
-    VmSock s = {0}; Runtime rt = {&th}; u8 b[8] = {42};
+    VmSock s = {0}; Runtime rt = {&th,&vm}; u8 b[8] = {42};
     reset(MBEDTLS_ERR_SSL_WANT_READ,1,0,0,2);
     CHECK(sock_recv(&s,b,1,&rt)==1 && pos==2 && b[0]==0);
     CHECK(jarbox_socket_byte_result(1,b[0])==0);
@@ -118,14 +123,16 @@ typedef struct { int fd; } mbedtls_net_context;
 #define MBEDTLS_ERR_SSL_TIMEOUT -2
 #define MBEDTLS_ERR_SSL_WANT_READ -3
 #define MBEDTLS_ERR_NET_RECV_FAILED -4
-static int mbedtls_net_recv(void *ctx, unsigned char *b, size_t n) {
-    return (int)read(((mbedtls_net_context *)ctx)->fd,b,n);
-}
+#define MBEDTLS_ERR_NET_CONN_RESET -5
+
 """
 POLL_MAIN = r"""
 int main(void) {
     int pair[2]; unsigned char b=0;
     if(socketpair(AF_UNIX,SOCK_STREAM,0,pair))return 1;
+    if(jarbox_net_recv_ready(pair[0],&b,1)!=MBEDTLS_ERR_SSL_WANT_READ)return 6;
+    if(write(pair[1],"q",1)!=1 || jarbox_net_recv_ready(pair[0],&b,1)!=1 || b!='q')return 7;
+    if(fcntl(pair[0],F_GETFL)&O_NONBLOCK)return 8;
     int high=fcntl(pair[0],F_DUPFD,FD_SETSIZE+16);
     mbedtls_net_context ctx={high>=0?high:pair[0]};
     if(mbedtls_net_recv_timeout(&ctx,&b,1,2)!=MBEDTLS_ERR_SSL_TIMEOUT)return 2;
@@ -152,7 +159,7 @@ class SocketTransportContractTest(unittest.TestCase):
 
     def test_retry_timeout_cancel_and_byte_semantics(self):
         source = IO.read_text()
-        a = source.index("static s32 sock_recv_impl(")
+        a = source.index("static s32 sock_recv_raw(")
         b = source.index("\ns32 org_mini_net_SocketNative_readBuf(",a)
         self.compile_run(STUB+source[a:b]+MAIN)
         self.assertIn("push_int(runtime->stack, jarbox_socket_byte_result(ret, b));",source)
@@ -209,7 +216,7 @@ int main(void) {
 
     def test_poll_timeout_eof_and_high_descriptor_when_available(self):
         source = NET.read_text()
-        a = source.index("int mbedtls_net_recv_timeout(")
+        a = source.index("#if defined(__APPLE__) || defined(__linux__)\nstatic int jarbox_net_recv_ready(")
         b = source.index("\n/*",a)
         self.compile_run(POLL_STUB+source[a:b]+POLL_MAIN)
 

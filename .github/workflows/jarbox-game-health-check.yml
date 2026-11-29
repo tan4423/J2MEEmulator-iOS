@@ -5,6 +5,12 @@ on:
     paths:
       - 'J2MEEmulator/minijvm/jvm/jarbox_game_health.h'
       - 'tools/tests/test_game_health.py'
+      - 'J2MEEmulator/minijvm/jvm/jni_io.c'
+      - 'J2MEEmulator/minijvm/jvm/jarbox_energy_policy.h'
+      - 'J2MEEmulator/minijvm/utils/https/mbedtls/library/net_sockets.c'
+      - 'J2MEEmulator/NativeBridge/jvm_bridge.c'
+      - 'tools/tests/test_energy_policy.py'
+      - 'tools/tests/test_socket_transport_contract.py'
       - '.github/workflows/jarbox-game-health-check.yml'
   workflow_dispatch:
 permissions:
@@ -18,3 +24,7 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -m unittest discover -s tools/tests -p test_game_health.py -v
+      - run: python3 -m unittest discover -s tools/tests -p test_energy_policy.py -v
+      - run: python3 -m unittest discover -s tools/tests -p test_socket_transport_contract.py -v
+      - run: python3 -m unittest discover -s tools/tests -p test_socket_session_lifecycle.py -v
+      - run: python3 -m unittest discover -s tools/tests -p test_socket_options.py -v

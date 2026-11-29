@@ -1511,6 +1511,7 @@ class GameViewController: UIViewController {
             lines.append("paint_calls=\(treo.paint_calls) paint_cpu_ns=\(treo.paint_cpu_ns) requests=\(treo.repaint_requests)")
             lines.append("energy_enabled=\(treo.energy_enabled) java_background_live=\(treo.energy_java_utility)/\(treo.energy_java_live) gc_background_live=\(treo.energy_gc_utility)/\(treo.energy_gc_live) runner_background_live=\(treo.energy_runner_utility)/\(treo.energy_runner_live) eligible_started=\(treo.energy_eligible) normalized_default=\(treo.energy_normalized) already_low=\(treo.energy_already_low) skipped=\(treo.energy_skipped)")
             lines.append("qos_target=background idle_non_background=\(treo.energy_idle) pending=\(treo.energy_pending) error_live=\(treo.energy_error_live) utility_other=\(treo.energy_utility_other) normal=\(treo.energy_normal) excluded=\(treo.energy_excluded) unknown=\(treo.energy_unknown) waiting_total=\(treo.energy_waiting_total)")
+            lines.append("network_qos_normal=\(treo.energy_network_normal)/\(treo.energy_network_live) policy=normal_after_transport")
             lines.append("energy_applies=\(treo.energy_applies) restores=\(treo.energy_restores) errors=\(treo.energy_errors) restore_errors=\(treo.energy_restore_errors) core_residency=unknown")
         } else { lines.append("session_snapshot=unavailable") }
         var heap: UInt64 = 0

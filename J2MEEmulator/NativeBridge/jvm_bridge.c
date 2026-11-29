@@ -926,6 +926,7 @@ typedef struct JarBoxCpuThread {
     unsigned energy_init_pending, energy_init_retry_checks;
     // Only this worker writes; the status visitor reads atomically.
     unsigned energy_diag;
+    unsigned network_worker;
     uint64_t energy_init_after_ns;
 #endif
 } JarBoxCpuThread;
@@ -983,6 +984,7 @@ void jvm_bridge_energy_checkpoint(JarBoxSession *s) {
     int requested=jbe_should_request(
         __atomic_load_n(&st->angel_sleep_requested,__ATOMIC_ACQUIRE),
         jarbox_session_phase(s)>=JARBOX_SESSION_STOPPING);
+    requested=jbe_network_request(requested,__atomic_load_n(&t->network_worker,__ATOMIC_RELAXED));
     if (t->energy.disabled &&
         !jbe_retry_ready(&t->energy,requested,bridge_memory_clock())) return;
     int before=t->energy.verified;
@@ -993,6 +995,22 @@ void jvm_bridge_energy_checkpoint(JarBoxSession *s) {
         energy_diag_set(t,t->energy.disabled || (flags&(JBE_ERROR|JBE_RESTORE_ERROR)) ?
             ENERGY_DIAG_ERROR : ENERGY_DIAG_READY);
         energy_record(t,flags,before);
+    }
+}
+void jvm_bridge_network_worker(JarBoxSession *s) {
+    JarBoxCpuThread *t=&bridge_cpu_thread;
+    if (!s || t->owner!=s || pthread_main_np() ||
+        (t->kind!=JARBOX_CPU_JAVA && !(t->kind==JARBOX_CPU_RUNNER && g_bridge_dedicated_runner)) ||
+        jarbox_session_phase(s)>=JARBOX_SESSION_STOPPING) return;
+    if (!__atomic_load_n(&t->network_worker,__ATOMIC_RELAXED)) {
+        __atomic_store_n(&t->network_worker,1,__ATOMIC_RELAXED);
+        if (t->energy_init_pending) {
+            t->energy_init_after_ns=0;t->energy_init_retry_checks=0;
+        }
+        if (t->energy.changed) {
+            t->energy.retry=0;t->energy.retry_after_ns=0;
+        }
+        jvm_bridge_energy_checkpoint(s);
     }
 }
 static int energy_setup(JarBoxCpuThread *t) {
@@ -1049,6 +1067,7 @@ static void energy_end(JarBoxCpuThread *t) {
 #undef ENERGY_NOTE
 #else
 void jvm_bridge_energy_checkpoint(JarBoxSession *s) {(void)s;}
+void jvm_bridge_network_worker(JarBoxSession *s) {(void)s;}
 #endif
 int jvm_bridge_cpu_is_java_worker(JarBoxSession *s) {
     return s && bridge_cpu_thread.owner==s && bridge_cpu_thread.kind==JARBOX_CPU_JAVA;
@@ -1152,6 +1171,7 @@ static void bridge_cpu_snapshot(MiniJVM *vm,void *arg) {
 void jvm_bridge_cpu_worker_begin(JarBoxSession *s,int kind) {(void)s;(void)kind;}
 void jvm_bridge_cpu_worker_end(JarBoxSession *s) {(void)s;}
 void jvm_bridge_energy_checkpoint(JarBoxSession *s) {(void)s;}
+void jvm_bridge_network_worker(JarBoxSession *s) {(void)s;}
 int jvm_bridge_cpu_is_java_worker(JarBoxSession *s) {(void)s;return 0;}
 void jvm_bridge_cpu_mode_changed(JarBoxSession *s) {(void)s;}
 #endif
@@ -1584,12 +1604,18 @@ static void bridge_energy_status_snapshot(MiniJVM *vm, void *arg) {
         if (!sampled) ++out->energy_wait_unknown;
         // Mutually exclusive buckets, so all worker counts add up.
         // An idle snapshot is not proof of zero CPU over time.
+        const int network=__atomic_load_n(&t->network_worker,__ATOMIC_RELAXED)!=0;
+        if(network) {
+            ++out->energy_network_live;
+            if(!rc && (cls==QOS_CLASS_DEFAULT || cls==QOS_CLASS_USER_INITIATED ||
+                       cls==QOS_CLASS_USER_INTERACTIVE)) ++out->energy_network_normal;
+        }
         if (rc || cls==QOS_CLASS_UNSPECIFIED) ++out->energy_unknown;
         else if (cls==QOS_CLASS_BACKGROUND) ++*low;
         else if (cls==QOS_CLASS_UTILITY) ++out->energy_utility_other;
         else if (diag==ENERGY_DIAG_ERROR) ++out->energy_error_live;
         else if (diag==ENERGY_DIAG_EXCLUDED) ++out->energy_excluded;
-        else if (!out->sleep_requested) ++out->energy_normal;
+        else if (network || !out->sleep_requested) ++out->energy_normal;
         else if (waiting) ++out->energy_idle;
         else if (!sampled) ++out->energy_unknown;
         else ++out->energy_pending;
