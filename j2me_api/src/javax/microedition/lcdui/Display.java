@@ -96,13 +96,18 @@ public class Display {
     }
 
     private int displayWaitTimeout() {
+        // Only an acknowledged iOS Sleep uses the longer idle watchdog.
+        // Desktop H, normal display and the transition path stay at 250ms.
+        // Native owner/input transitions signal the condition immediately.
+        final int watchdog = current != null && current == sleepScreen
+                && NativeBridge.angelSleepRequested() > 0 ? 1000 : 250;
         synchronized (screenChange) {
             if (current != null && current == sleepScreen && sleepAlertDeadline != 0) {
                 long left = sleepAlertDeadline - System.nanoTime();
                 if (left <= 0) return 1;
-                return (int)Math.min(250L, (left + 999999L) / 1000000L);
+                return (int)Math.min((long)watchdog, (left + 999999L) / 1000000L);
             }
-            return 250;
+            return watchdog;
         }
     }
 
@@ -399,7 +404,7 @@ public class Display {
                 if (eventWait && NativeBridge.displayWaitEnabled()
                         && refreshAfterAfk == 0
                         && !(current instanceof Canvas && ((Canvas) current).repaintPending)) {
-                    // 250ms watchdog for lifecycle paths without a wake signal.
+                    // Bounded watchdog only for lifecycle paths without a wake signal.
                     NativeBridge.displayWaitIfUnchanged(wakeGeneration, displayWaitTimeout());
                 } else if (current != null && current == sleepScreen) {
                     // No game repaint wakeups while hidden. Keep a bounded

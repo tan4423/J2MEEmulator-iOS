@@ -32,6 +32,12 @@ class UltraSleepIOSTest(unittest.TestCase):
         self.assertIn("pthread_cond_timedwait_relative_np",p)
         self.assertIn("ctx->ring.read_pos",p)
         self.assertIn("ctx->display_wait_sequence == seq",p)
+        self.assertIn("if (milliseconds > 1000) milliseconds = 1000",p)
+        d=(ROOT/"j2me_api/src/javax/microedition/lcdui/Display.java").read_text()
+        timeout=d.split("private int displayWaitTimeout() {",1)[1].split("private void tickSleepAlert()",1)[0]
+        self.assertIn("NativeBridge.angelSleepRequested() > 0 ? 1000 : 250",timeout)
+        self.assertIn("Math.min((long)watchdog, (left + 999999L) / 1000000L)",timeout)
+        self.assertIn("if (left <= 0) return 1",timeout)
     def test_pressure_recovery(self):
         cc=shutil.which("cc")
         if not cc: self.skipTest("host compiler unavailable")

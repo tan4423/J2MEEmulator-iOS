@@ -451,7 +451,7 @@ static s32 n_displayWaitIfUnchanged(Runtime *runtime, JClass *clazz) {
     const uint32_t seq = (uint32_t)runtime->jnienv->localvar_getInt(runtime->localvar, 0);
     int milliseconds = runtime->jnienv->localvar_getInt(runtime->localvar, 1);
     if (milliseconds < 1) milliseconds = 1;
-    if (milliseconds > 250) milliseconds = 250;
+    if (milliseconds > 1000) milliseconds = 1000; // confirmed iOS Sleep only requests the longer wait
 
     J2MEInputContext *ctx = context_for_runtime(runtime);
     if (!ctx) {
