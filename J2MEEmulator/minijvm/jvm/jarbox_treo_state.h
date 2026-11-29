@@ -29,6 +29,7 @@ typedef struct JarBoxTreoState {
     int smart_enabled;
     int angel_sleep_gc; // desktop explicit Sleep; independent of Mode 8
     int angel_sleep_gc_period; // observed periodic GC interval
+    uint64_t angel_sleep_gc_budget_hits;
     int smart_fallback;
     // Per-JVM NSO signature; do not let launching B change A's fast path.
     int nso_family_verified;

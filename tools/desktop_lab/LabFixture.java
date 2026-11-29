@@ -56,6 +56,7 @@ public final class LabFixture extends MIDlet {
         private volatile int shows;
         private volatile boolean persistentPath;
         private volatile boolean secondSleep;
+        private volatile byte[] pressureProbe;
         protected void showNotify() {
             if (++shows == 1) new Thread(this).start();
             else {
@@ -111,6 +112,16 @@ public final class LabFixture extends MIDlet {
                             display.setCurrent(alert, SleepProbe.this);
                             persistentPath=true;
                             System.out.println("LAB_SLEEP_DEFERRED_SCREENS_PASS");
+                        }
+                        if (hiddenUpdates==100) {
+                            // Exercise actual heap growth in the sleeping VM.
+                            pressureProbe=new byte[4*1024*1024];
+                            pressureProbe[0]=42;
+                            System.out.println("LAB_SLEEP_GC_ALLOC_BURST");
+                        }
+                        if (hiddenUpdates==145 && pressureProbe!=null) {
+                            if(pressureProbe[0]!=42)throw new RuntimeException("live allocation corrupted");
+                            pressureProbe=null;
                         }
                         if (secondSleep && shows==2) {
                             final Display display=Display.getDisplay(LabFixture.this);

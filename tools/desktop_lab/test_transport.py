@@ -105,14 +105,22 @@ with socket.socket() as listener:
                         deadline=time.monotonic()+6
                         while True:
                             b=cmd("status")
-                            if b["sleep_gc_active"]==1 and b["sleep_gc_period_ms"]==2000:break
+                            if b["sleep_gc_active"]==1 and b["sleep_gc_period_ms"]==5000:break
                             assert time.monotonic()<deadline,b
                             time.sleep(.1)
-                        time.sleep(3.2)
+                        time.sleep(1.6)
                         c=cmd("status")
-                        assert c["sleep_gc_active"]==1 and c["sleep_gc_period_ms"]==2000,(b,c)
-                        assert 0<=c["gc_cycles"]-b["gc_cycles"]<=3,(b,c)
+                        assert c["sleep_gc_active"]==1 and c["sleep_gc_period_ms"]==5000,(b,c)
+                        assert 0<=c["gc_cycles"]-b["gc_cycles"]<=1,(b,c)
                         print("LAB_SLEEP_GC_PERIOD_PASS")
+                        # Held allocation exceeds the 3 MiB budget before the 5 s timer.
+                        deadline=time.monotonic()+8
+                        while True:
+                            c=cmd("status")
+                            if c["sleep_gc_budget_hits"]>b["sleep_gc_budget_hits"] and c["gc_cycles"]>b["gc_cycles"]:break
+                            assert time.monotonic()<deadline,(b,c)
+                            time.sleep(.1)
+                        print("LAB_SLEEP_GC_BUDGET_PASS")
                         assert c["paints"]==b["paints"] and c["frames"]==b["frames"],(a,b,c)
                         assert cmd("sleep toggle")["state"]=="queued"
                         deadline=time.monotonic()+8

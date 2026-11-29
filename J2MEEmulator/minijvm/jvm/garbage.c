@@ -619,6 +619,9 @@ s32 _gc_thread_run(void *para) {
 #endif
     GcCollector *collector = (GcCollector *) para;
     MiniJVM *jvm = collector->jvm;
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+    s64 sleep_after_gc = -1;
+#endif
 #if defined(TREO_IOS_GAME_JIT) && __JVM_OS_IOS__
     jvm_bridge_cpu_worker_begin(jvm->session,JARBOX_CPU_GC);
 #endif
@@ -652,9 +655,11 @@ s32 _gc_thread_run(void *para) {
         s64 desired = jvm->garbage_collect_period_ms;
 #if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
         JarBoxTreoState *sleep_state = &jvm->session->treo_state;
-        desired = jarbox_sleep_gc_period((int)desired,
-            __atomic_load_n(&sleep_state->angel_sleep_gc, __ATOMIC_ACQUIRE), heap, threshold);
+        const int sleep_active = __atomic_load_n(&sleep_state->angel_sleep_gc, __ATOMIC_ACQUIRE);
+        desired = jarbox_sleep_gc_period((int)desired, sleep_active, heap, threshold, sleep_after_gc);
         __atomic_store_n(&sleep_state->angel_sleep_gc_period, (int)desired, __ATOMIC_RELEASE);
+        if (sleep_active && jarbox_sleep_gc_budget_hit(heap, sleep_after_gc))
+            __atomic_fetch_add(&sleep_state->angel_sleep_gc_budget_hits, 1, __ATOMIC_RELAXED);
 #endif
 #if defined(TREO_IOS_GAME_JIT) && __JVM_OS_IOS__
         if (heap >= 0) {
@@ -750,6 +755,10 @@ s32 _gc_thread_run(void *para) {
 #endif
             s64 native_after = 0;
             s64 heap_after = gc_sum_heap_sample(collector, &native_after);
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+            // A failed collection is not evidence that garbage was reclaimed.
+            sleep_after_gc = gcResult >= 0 && heap_after >= 0 ? heap_after : -1;
+#endif
             if (heap_after >= 0) {
                 __atomic_store_n(&collector->jarbox_status_heap_sample,
                                  (uint64_t)heap_after + 1, __ATOMIC_RELEASE);

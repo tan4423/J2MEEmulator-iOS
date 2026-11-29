@@ -35,6 +35,7 @@ static uint64_t generation=1;
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER, graph_lock=PTHREAD_MUTEX_INITIALIZER;
 static _Atomic int stop_requested, finished, failed;
 static _Atomic int sleep_gc_active, sleep_gc_period;
+static _Atomic uint64_t sleep_gc_budget_hits;
 static _Atomic uint64_t paints, paint_cpu, frames, draw_calls, image_allocs, events_delivered, gc_cycles, gc_cpu, gc_aborts, gc_heap_sample;
 static pthread_mutex_t vm_lock=PTHREAD_MUTEX_INITIALIZER;
 static MiniJVM *active_vm;
@@ -563,7 +564,8 @@ static void sample_vm_gc(MiniJVM *vm){
     atomic_store(&logic_ops,__atomic_load_n(&vm->desktop_block_ir_ops,__ATOMIC_RELAXED));
     atomic_store(&gc_cycles,__atomic_load_n(&vm->session->treo_state.gc_worker_cycles,__ATOMIC_RELAXED));
     int period=__atomic_load_n(&vm->session->treo_state.angel_sleep_gc_period,__ATOMIC_ACQUIRE);
-    atomic_store(&sleep_gc_period,period?period:vm->garbage_collect_period_ms);
+    atomic_store(&sleep_gc_period,atomic_load(&sleep_gc_active)&&period?period:vm->garbage_collect_period_ms);
+    atomic_store(&sleep_gc_budget_hits,__atomic_load_n(&vm->session->treo_state.angel_sleep_gc_budget_hits,__ATOMIC_RELAXED));
     atomic_store(&gc_cpu,__atomic_load_n(&vm->session->treo_state.gc_worker_cpu_ns,__ATOMIC_RELAXED));
     atomic_store(&gc_aborts,__atomic_load_n(&vm->session->treo_state.gc_worker_aborts,__ATOMIC_RELAXED));
     uint64_t sample=__atomic_load_n(&vm->collector->jarbox_status_heap_sample,__ATOMIC_ACQUIRE);
