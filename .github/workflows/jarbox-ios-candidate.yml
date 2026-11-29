@@ -8,6 +8,11 @@ on:
       - 'tools/generate_residual_build_identity.py'
       - 'tools/tests/test_*.py'
       - 'j2me_api/src/javax/microedition/rms/**'
+      - 'j2me_api/src/javax/microedition/lcdui/**'
+      - 'J2MEEmulator/SceneDelegate.swift'
+      - 'J2MEEmulator/NativeBridge/j2me_input.c'
+      - 'J2MEEmulator/NativeBridge/jvm_bridge.h'
+      - 'J2MEEmulator/minijvm/jvm/jarbox_sleep_gc.h'
       - 'codemagic.yaml'
       - 'J2MEEmulator/UI/GameViewController.swift'
       - 'J2MEEmulator/UI/AppsListViewController.swift'
@@ -31,7 +36,7 @@ on:
         description: 'Isolated binary raster, intrinsic candidate or matched control'
         type: choice
         options: [binary-trial, binary, intrinsics, control, residual, headless, headless-render, headless-render-gc, headless-reconstructed, deep-treo-unified, deep-treo-profile]
-        default: binary-trial
+        default: control
 permissions:
   contents: read
 jobs:

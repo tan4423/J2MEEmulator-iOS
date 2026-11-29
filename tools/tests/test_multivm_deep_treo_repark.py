@@ -66,7 +66,7 @@ class DeepTreoReparkTest(unittest.TestCase):
         render = (ROOT / "J2MEEmulator/NativeBridge/j2me_render.m").read_text()
         self.assertIn("choice->mode = jarbox_treo_safe_automatic_park_mode", render)
         self.assertIn("treo_apply_mode_locked(vm,entering?1:0,treo_afk_now_ns());", render)
-        self.assertIn("__atomic_store_n(&state->angel_sleep_requested,entering,__ATOMIC_RELEASE);",render)
+        self.assertIn("__atomic_store_n(&state->angel_sleep_requested,requested,__ATOMIC_RELEASE);",render)
 
     def test_late_canvas_failure_is_not_rearmed_by_back(self):
         cc = shutil.which("cc") or shutil.which("clang")

@@ -66,11 +66,11 @@ class ParkedGameLibraryTest(unittest.TestCase):
         self.assertIn('treo_mode_for_token(gameSessionToken)', self.game)
         # Auto park only sets the token-specific intent and presentation gate.
         transition = renderer.split("static void treo_park_transition_visitor(", 1)[1].split("\n}", 1)[0]
-        self.assertIn("__atomic_store_n(&state->angel_sleep_requested,entering,__ATOMIC_RELEASE);",transition)
+        self.assertIn("__atomic_store_n(&state->angel_sleep_requested,requested,__ATOMIC_RELEASE);",transition)
         self.assertIn("jarbox_ninja_core_arm(&state->ninja_core,0);",transition)
         self.assertIn("jarbox_treo_smart_set(state,0);",transition)
         self.assertIn("treo_apply_mode_locked(vm,entering?1:0,treo_afk_now_ns());",transition)
-        self.assertIn("treo_display_wait_set_for_vm(vm,entering && __atomic_load_n(&state->angel_sleep_gc",transition)
+        self.assertIn("treo_display_wait_set_for_vm(vm,requested && __atomic_load_n(&state->angel_sleep_gc",transition)
         self.assertIn('stopParkedTreo()', self.game)
         self.assertIn('bindGameFrameView(self.emulatorView, token:', self.game)
         self.assertIn('libraryIsPresented', self.game)

@@ -1031,26 +1031,29 @@ int treo_render_set_afk_mode_for_token(uint64_t token, int mode) {
 /* One automatic Sleep policy. Mode 1 is only a native presentation gate
  * during transition and for unsupported Canvas types, never the old Core.
  * Java reconciles the latest intent on its own Display thread. */
-typedef struct { int compatible_only, mode, entering; } TreoParkTransition;
+typedef struct { int allow_sleep, mode, entering; } TreoParkTransition;
 static void treo_park_transition_visitor(MiniJVM *vm, void *arg) {
     TreoParkTransition *change = arg;
     JarBoxTreoState *state = &vm->session->treo_state;
     pthread_mutex_lock(&g_treo_transition_lock);
     const int entering=change->entering;
-    if (entering && !__atomic_load_n(&state->angel_sleep_requested,__ATOMIC_ACQUIRE))
+    const int requested=entering && change->allow_sleep;
+    if (requested && !__atomic_load_n(&state->angel_sleep_requested,__ATOMIC_ACQUIRE))
         __atomic_store_n(&state->angel_sleep_pressure,0,__ATOMIC_RELEASE);
-    __atomic_store_n(&state->angel_sleep_requested,entering,__ATOMIC_RELEASE);
+    __atomic_store_n(&state->angel_sleep_requested,requested,__ATOMIC_RELEASE);
     jarbox_ninja_core_arm(&state->ninja_core,0);
     jarbox_treo_guard_auto_set(state,0);
     jarbox_treo_smart_set(state,0);
     treo_apply_mode_locked(vm,entering?1:0,treo_afk_now_ns());
-    treo_display_wait_set_for_vm(vm,entering && __atomic_load_n(&state->angel_sleep_gc,__ATOMIC_ACQUIRE));
+    treo_display_wait_set_for_vm(vm,requested && __atomic_load_n(&state->angel_sleep_gc,__ATOMIC_ACQUIRE));
     if (!entering) __atomic_store_n(&state->angel_sleep_gc_period,vm->garbage_collect_period_ms,__ATOMIC_RELEASE);
     change->mode=entering?1:0;
     pthread_mutex_unlock(&g_treo_transition_lock);
 }
 int treo_park_begin_for_token(uint64_t token, int compatible_only) {
-    TreoParkTransition change = {compatible_only, 0, 1};
+    // Preserve the established exclusive-3D lifecycle; no Canvas substitution for 3D.
+    (void)compatible_only; // retained native ABI; no public mode selector
+    TreoParkTransition change = {jvm_bridge_is_2d_running_for_token(token), 0, 1};
     if (!jvm_bridge_visit_running_vm_for_token(token, treo_park_transition_visitor, &change))
         return 0;
     return change.mode;

@@ -67,7 +67,7 @@ def audit(root=ROOT):
                      and "jvm_bridge_visit_running_vm" in src["gc"]
                      and "treo_apply_mode_locked(vm, change->mode, change->now_ns);" in src["render"]
                       and "jarbox_treo_smart_set(state,0);" in src["render"]
-                      and "__atomic_store_n(&state->angel_sleep_requested,entering,__ATOMIC_RELEASE);" in src["render"])
+                      and "__atomic_store_n(&state->angel_sleep_requested,requested,__ATOMIC_RELEASE);" in src["render"])
     ui_owned = all(x in src["lcd_ui"] for x in (
         "JarBoxUIScreenContext", "ui_slot_for_vm(vm)",
         "j2me_ui_release_vm(MiniJVM *vm)",

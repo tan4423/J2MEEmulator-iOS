@@ -55,6 +55,17 @@ public class Display {
         int requested = NativeBridge.angelSleepRequested();
         if (requested < 0) return; // desktop H remains independent
         boolean asleep = current != null && current == sleepScreen;
+        if (asleep && requested != 0) {
+            // A parked game can later choose a GameCanvas or an explicit buffer
+            // Canvas. Do not suppress its required drawing lifecycle. Release
+            // screenChange before inspecting paintLock (same order as entry).
+            Displayable target;
+            synchronized (screenChange) { target = sleepSaved; }
+            if (target instanceof Canvas && !((Canvas)target).sleepEligible()) {
+                toggleSleep();
+            }
+            return;
+        }
         if ((requested != 0) != asleep) toggleSleep();
     }
     // Preserve the native screen while hidden, but retain the newest game
