@@ -13,6 +13,8 @@ IO = ROOT / "J2MEEmulator/minijvm/jvm/jni_io.c"
 NET = ROOT / "J2MEEmulator/minijvm/utils/https/mbedtls/library/net_sockets.c"
 VM = ROOT / "J2MEEmulator/minijvm/jvm/interpreter.c"
 STUB = r"""
+#define _POSIX_C_SOURCE 200809L
+#include "jarbox_game_health.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <limits.h>
@@ -22,8 +24,8 @@ typedef uint8_t u8;
 typedef struct { int fd; } NetCtx;
 typedef NetCtx mbedtls_net_context;
 typedef struct { NetCtx contex; s32 rcv_time_out; int non_block; } VmSock;
-typedef struct { int is_interrupt; } Thread;
-typedef struct { int game_health; } Treo;
+typedef struct { int is_interrupt,is_stop; } Thread;
+typedef struct { JarBoxGameHealth game_health; } Treo;
 typedef struct { Treo treo_state; unsigned network_stopping; } Session;
 typedef struct { Session *session; } VM;
 typedef struct { Thread *thrd_info; VM *jvm; } Runtime;
@@ -32,7 +34,6 @@ static void jthread_block_exit(Runtime *r){(void)r;}
 typedef struct {int fd;void *entry;} JarBoxNetLease;
 static int jarbox_net_acquire(Session *s,int *fd,JarBoxNetLease *l){(void)s;l->fd=*fd;l->entry=0;return *fd>=0;}
 static void jarbox_net_release(JarBoxNetLease *l){l->fd=-1;}
-static void jbh_io(int *h,int rx,int n){(void)h;(void)rx;(void)n;}
 #define MBEDTLS_ERR_SSL_TIMEOUT -10
 #define MBEDTLS_ERR_SSL_WANT_READ -11
 #define MBEDTLS_ERR_SSL_WANT_WRITE -12
@@ -171,7 +172,7 @@ class SocketTransportContractTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             src, exe = Path(td)/"transport.c", Path(td)/"transport"
             src.write_text(program)
-            subprocess.run([cc,"-std=c11","-O1","-Wall","-Wextra",str(src),"-o",str(exe)],check=True,timeout=30)
+            subprocess.run([cc,"-std=c11","-O1","-Wall","-Wextra","-I",str(IO.parent),str(src),"-o",str(exe)],check=True,timeout=30)
             subprocess.run([str(exe)],check=True,timeout=10)
 
     def test_retry_timeout_cancel_and_byte_semantics(self):
