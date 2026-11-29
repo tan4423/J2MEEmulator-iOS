@@ -15,8 +15,11 @@ public class Display {
 
     // Visibility query without creating a Display during startup or shutdown.
     static boolean isCurrentCanvas(Canvas canvas) {
+        return isPhysicallyCurrent(canvas);
+    }
+    static boolean isPhysicallyCurrent(Displayable screen) {
         Display display = instance;
-        return display != null && display.current == canvas;
+        return display != null && screen != null && display.current == screen;
     }
     private volatile Displayable current;
     // Emulator-owned hidden screen. Desktop H or iOS owner park intent.
@@ -136,7 +139,7 @@ public class Display {
     private Display() {
     }
 
-    public static Display getDisplay(MIDlet midlet) {
+    public static synchronized Display getDisplay(MIDlet midlet) {
         if (instance == null) {
             instance = new Display();
         }
@@ -236,7 +239,12 @@ public class Display {
     }
 
     public Displayable getCurrent() {
-        return current;
+        synchronized (screenChange) {
+            // The emulator-owned SleepScreen is not part of the MIDlet's
+            // UI. Preserve game menu/Canvas identity for Auto logic while
+            // isShown and native painting still use physical visibility.
+            return current != null && current == sleepScreen ? sleepSaved : current;
+        }
     }
 
     public void callSerially(Runnable r) {
@@ -311,7 +319,8 @@ public class Display {
             while ((nativeEvent = NativeBridge.pollInputEvent()) != null) {
                 int type = nativeEvent[0];
                 if (type == SLEEP_TOGGLE_EVENT) {
-                    toggleSleep();
+                    // Desktop H is manual; iOS has exactly one owner intent.
+                    if (NativeBridge.angelSleepRequested() < 0) toggleSleep();
                     continue;
                 }
                 Displayable target;

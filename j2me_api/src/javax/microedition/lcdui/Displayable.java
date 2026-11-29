@@ -36,8 +36,9 @@ public abstract class Displayable {
     public Ticker getTicker() { return ticker; }
 
     public boolean isShown() {
-        Display d = Display.getDisplay(null);
-        return d != null && d.getCurrent() == this;
+        // Do not expose a deferred menu as physically visible, or create
+        // a new Display during shutdown just to answer this query.
+        return Display.isPhysicallyCurrent(this);
     }
 
     protected void sizeChanged(int w, int h) { }

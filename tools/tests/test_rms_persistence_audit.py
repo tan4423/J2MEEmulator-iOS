@@ -169,6 +169,8 @@ public class RmsSmoke {
             try { en.previousRecordId(); throw new AssertionError("previous underflow"); }
             catch (javax.microedition.rms.InvalidRecordIDException expected) {}
             en.destroy();
+            r.setRecord(1,null,0,0);
+            if (r.getRecordSize(1)!=0) throw new AssertionError("zero length update");
             r.addRecord(new byte[]{3},0,1);
             if (en.numRecords()!=0 || en.isKeptUpdated()) throw new AssertionError("destroyed listener");
             r.closeRecordStore();

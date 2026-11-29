@@ -18,6 +18,15 @@ class UltraSleepIOSTest(unittest.TestCase):
         self.assertIn("synchronized (screenChange) { target = sleepSaved; }",reconcile)
         self.assertIn("!((Canvas)target).sleepEligible()",reconcile)
         self.assertIn("if ((requested != 0) != asleep) toggleSleep();",reconcile)
+    def test_logical_display_identity_and_physical_visibility(self):
+        d=(ROOT/"j2me_api/src/javax/microedition/lcdui/Display.java").read_text()
+        v=(ROOT/"j2me_api/src/javax/microedition/lcdui/Displayable.java").read_text()
+        current=d.split("public Displayable getCurrent() {",1)[1].split("\n    }",1)[0]
+        self.assertIn("synchronized (screenChange)",current)
+        self.assertIn("current == sleepScreen ? sleepSaved : current",current)
+        self.assertIn("return Display.isPhysicallyCurrent(this);",v)
+        self.assertIn("if (NativeBridge.angelSleepRequested() < 0) toggleSleep();",d)
+        self.assertIn("public static synchronized Display getDisplay(MIDlet midlet)",d)
     def test_gc_and_display_pressure(self):
         g=(ROOT/"J2MEEmulator/minijvm/jvm/garbage.c").read_text()
         self.assertIn("park_intent ? jvm_bridge_memory_state_cached() : 0",g)

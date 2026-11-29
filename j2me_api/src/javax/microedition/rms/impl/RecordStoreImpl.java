@@ -226,11 +226,10 @@ public class RecordStoreImpl extends RecordStore {
 				return false;
 			}
 
-			if (recordListeners != null) {
+			synchronized (recordListeners) {
+				open = false;
 				recordListeners.removeAllElements();
 			}
-
-			open = false;
 		}
 		return true;
 	}
@@ -324,9 +323,8 @@ public class RecordStoreImpl extends RecordStore {
 		}
 
 		synchronized (recordsLock) {
-			int next = lastRecordId + 1;
-			if (next < 0 ) next = 0;
-			return next;
+			if (lastRecordId == Integer.MAX_VALUE) throw new RecordStoreFullException();
+			return lastRecordId + 1;
 		}
 	}
 
@@ -452,7 +450,8 @@ public class RecordStoreImpl extends RecordStore {
 		}
 
 		byte[] recordData = new byte[numBytes];
-		System.arraycopy(newData, offset, recordData, 0, numBytes);
+		if (newData != null) System.arraycopy(newData, offset, recordData, 0, numBytes);
+		else if (numBytes != 0) throw new NullPointerException();
 
 		synchronized (recordStoreManager) {
 			synchronized (recordsLock) {
