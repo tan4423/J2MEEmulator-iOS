@@ -20,6 +20,9 @@ on:
       - 'J2MEEmulator/RuntimePatches/java/net/Socket.java'
       - 'j2me_api/src/javax/microedition/io/MicroCompatibleSocketConnection.java'
       - 'tools/tests/test_small_packet_stream.py'
+      - 'tools/tests/test_network_primitive_boot.py'
+      - 'J2MEEmulator/RuntimePatches/java/io/DataOutputStream.java'
+      - 'J2MEEmulator/RuntimePatches/org/mini/net/socket/Protocol.java'
       - '.github/workflows/jarbox-game-health-check.yml'
   workflow_dispatch:
 permissions:
@@ -42,5 +45,6 @@ jobs:
           set -o pipefail
           python3 tools/tests/benchmark_network_latency.py | tee -a "$GITHUB_STEP_SUMMARY"
       - run: python3 -m unittest discover -s tools/tests -p test_small_packet_stream.py -v
+      - run: python3 -m unittest discover -s tools/tests -p test_network_primitive_boot.py -v
       - run: python3 -m unittest discover -s tools/tests -p test_tls_stream_contract.py -v
       - run: python3 -m unittest discover -s tools/tests -p test_socket_available.py -v

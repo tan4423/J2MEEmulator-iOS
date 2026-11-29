@@ -977,9 +977,7 @@ s64 _garbage_collect(GcCollector *collector) {
     // prevents a background GC worker from unnecessarily delaying it.
     jvm_bridge_gc_critical(jvm->session,1);
 #endif
-#if __JVM_OS_IOS__
-    const uint64_t gc_gate_start=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
-#endif
+    const uint64_t gc_gate_start=jvm->session?jbh_now_ns():0;
     vm_share_lock(jvm);
     {
         if (_gc_pause_the_world(jvm) != 0) {
@@ -1064,13 +1062,12 @@ s64 _garbage_collect(GcCollector *collector) {
         _gc_resume_the_world(jvm);
     }
     vm_share_unlock(jvm);
-#if __JVM_OS_IOS__
-    if(jvm->session) {
-        uint64_t end=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
-        if(end>=gc_gate_start)
-            jbh_delay(&jvm->session->treo_state.game_health.gc_gate_ms,end,gc_gate_start);
+    if(gc_gate_start) {
+        uint64_t end=jbh_now_ns();
+        JarBoxGameHealth *h=&jvm->session->treo_state.game_health;
+        jbh_latency(&h->gc_gate_latency,end,gc_gate_start);
+        jbh_delay(&h->gc_gate_ms,end,gc_gate_start);
     }
-#endif
 #if defined(TREO_ENERGY_QOS) && TREO_ENERGY_QOS && __JVM_OS_IOS__
     jvm_bridge_gc_critical(jvm->session,0);
 #endif

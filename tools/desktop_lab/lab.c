@@ -614,8 +614,10 @@ static int file_digest_matches(const char *path,const unsigned char expected[32]
     mbedtls_sha256_finish(&ctx,digest);mbedtls_sha256_free(&ctx);
     return ok&&!memcmp(expected,digest,32);
 }
+static JarBoxGameHealth lab_health;
 static void sample_vm_gc(MiniJVM *vm){
     if(!vm)return;
+    lab_health=jbh_snapshot(&vm->session->treo_state.game_health);
     atomic_store(&logic_plans,__atomic_load_n(&vm->block_ir_plans,__ATOMIC_RELAXED));
     atomic_store(&logic_spans,__atomic_load_n(&vm->desktop_block_ir_spans,__ATOMIC_RELAXED));
     atomic_store(&logic_ops,__atomic_load_n(&vm->desktop_block_ir_ops,__ATOMIC_RELAXED));
@@ -715,6 +717,7 @@ static void lab_hot_finish(void){
 static void sample(void){
     pthread_mutex_lock(&vm_lock);
     if(active_vm)sample_vm_gc(active_vm);
+    JarBoxGameHealth health=lab_health;
     pthread_mutex_unlock(&vm_lock);
     LOCK;unsigned long long bytes=native_bytes;UNLOCK;
     fprintf(trace,"%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%s,%d,%llu,%llu,%llu,%d",
@@ -728,7 +731,11 @@ static void sample(void){
     fprintf(trace,",%d,%llu,%llu,%llu,%llu,%llu,%llu",atomic_load(&jarbox_lab_trace_enabled),(unsigned long long)atomic_load(&logic_plans),(unsigned long long)atomic_load(&logic_spans),(unsigned long long)atomic_load(&logic_ops),(unsigned long long)atomic_load(&live_counts[0]),(unsigned long long)atomic_load(&live_counts[1]),(unsigned long long)atomic_load(&live_counts[2]));
     fprintf(trace,",%d,%llu,%llu,%llu",jarbox_lab_gc_index_admit(),(unsigned long long)atomic_load(&gc_index_passes),(unsigned long long)atomic_load(&gc_index_entries),(unsigned long long)atomic_load(&gc_index_fallbacks));
     uint64_t world=atomic_load_explicit(&world_state,memory_order_acquire);
-    fprintf(trace,",%llu,%llu,%llu,%d,%d,%llu,%llu\n",(unsigned long long)atomic_load(&outside_ir_spans),(unsigned long long)atomic_load(&outside_ir_ops),(unsigned long long)jarbox_desktop_direct_method_batches(),jwo_map(world),jwo_zone(world),(unsigned long long)jwo_epoch(world),(unsigned long long)atomic_load(&native4_count));fflush(trace);
+    fprintf(trace,",%llu,%llu,%llu,%d,%d,%llu,%llu",(unsigned long long)atomic_load(&outside_ir_spans),(unsigned long long)atomic_load(&outside_ir_ops),(unsigned long long)jarbox_desktop_direct_method_batches(),jwo_map(world),jwo_zone(world),(unsigned long long)jwo_epoch(world),(unsigned long long)atomic_load(&native4_count));
+    const JarBoxLatencyHistogram *hist[]={&health.rx_resume_latency,&health.tx_native_latency,&health.gc_gate_latency};
+    for(unsigned lane=0;lane<3;lane++)for(unsigned i=0;i<JBH_LATENCY_BUCKETS;i++)
+        fprintf(trace,",%llu",(unsigned long long)hist[lane]->bins[i]);
+    fputc('\n',trace);fflush(trace);
 }
 static int write_graph(void){
     size_t len=strlen(trace_path)+32;char *p=malloc(len),*tmp=malloc(len);
@@ -768,7 +775,12 @@ int main(int argc,char**argv){
         snprintf(p,n,"%s.effects.csv",trace_path);effect_file=fopen(p,"w");free(p);if(!effect_file)return 2;
         fprintf(effect_file,"sequence,monotonic_ns,worker,method,pc,operation,value,lost_total\n");
     }
-    fprintf(trace,"monotonic_ns,process_cpu_ns,paints,paint_cpu_ns,frames,draw_calls,image_allocs,input_events,gc_cycles,gc_cpu_ns,native_surface_bytes,gc_aborts,gc_heap_sample_bytes,mode,sink_requested,sink_paints,sink_draws,sink_faults,sink_invalid,deep_leaves,glyph_attempts,glyph_scope_refusals,glyph_link_refusals,glyph_data_refusals,glyph_loops,glyph_chars,map_q3,map_m3,map_refusals,residual_plans,residual_calls,residual_regions,residual_deopts,map_layout_builds,map_layout_hits,vector_hits,vector_refusals,graph_enabled,ir_plans,ir_spans,ir_ops,skill_advances_live,network_calls_live,update_calls_live,gc_index_eligible,gc_index_passes,gc_index_entries,gc_index_fallbacks,ir_outside_spans,ir_outside_ops,direct_methods,java_map,java_zone,world_epoch,native4_spans\n");
+    fprintf(trace,"monotonic_ns,process_cpu_ns,paints,paint_cpu_ns,frames,draw_calls,image_allocs,input_events,gc_cycles,gc_cpu_ns,native_surface_bytes,gc_aborts,gc_heap_sample_bytes,mode,sink_requested,sink_paints,sink_draws,sink_faults,sink_invalid,deep_leaves,glyph_attempts,glyph_scope_refusals,glyph_link_refusals,glyph_data_refusals,glyph_loops,glyph_chars,map_q3,map_m3,map_refusals,residual_plans,residual_calls,residual_regions,residual_deopts,map_layout_builds,map_layout_hits,vector_hits,vector_refusals,graph_enabled,ir_plans,ir_spans,ir_ops,skill_advances_live,network_calls_live,update_calls_live,gc_index_eligible,gc_index_passes,gc_index_entries,gc_index_fallbacks,ir_outside_spans,ir_outside_ops,direct_methods,java_map,java_zone,world_epoch,native4_spans");
+    const char *hist_names[]={"rx_resume_us","tx_native_us","gc_gate_us"};
+    const char *bounds[]={"1","2","5","10","20","50","100","250","500","1000","2000","5000","10000","20000","50000","over"};
+    for(unsigned lane=0;lane<3;lane++)for(unsigned i=0;i<JBH_LATENCY_BUCKETS;i++)
+        fprintf(trace,",%s_%s",hist_names[lane],bounds[i]);
+    fputc('\n',trace);
     frame=calloc((size_t)width*height,4);if(!frame)return 2;
     if(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_EVENTS)){fprintf(stderr,"%s\n",SDL_GetError());return 2;}
     SDL_Window *win=SDL_CreateWindow("JarBox Research Lab",SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,width*2,height*2,SDL_WINDOW_RESIZABLE);

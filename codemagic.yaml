@@ -150,8 +150,8 @@ workflows:
           javac -source 8 -target 8 -bootclasspath "$jars/minijvm_rt.jar:$jars/j2me_api.jar" -sourcepath '' \
             -d "$net_boot_new" J2MEEmulator/RuntimePatches/java/io/DataOutputStream.java J2MEEmulator/RuntimePatches/org/mini/net/socket/Protocol.java
           for entry in "${net_boot_entries[@]}"; do
-            javap -s "$net_boot_old/$entry" | sed '/^Compiled from /d; /^}/d; /^$/d; s/ synchronized / /g' | sort > "$RUNNER_TEMP/net-old-api"
-            javap -s "$net_boot_new/$entry" | sed '/^Compiled from /d; /^}/d; /^$/d; s/ synchronized / /g' | sort > "$RUNNER_TEMP/net-new-api"
+            javap -s "$net_boot_old/$entry" | sed '/^Compiled from /d; /^}/d; /^$/d; s/ synchronized / /g; s/ volatile / /g' | sort > "$RUNNER_TEMP/net-old-api"
+            javap -s "$net_boot_new/$entry" | sed '/^Compiled from /d; /^}/d; /^$/d; s/ synchronized / /g; s/ volatile / /g' | sort > "$RUNNER_TEMP/net-new-api"
             comm -23 "$RUNNER_TEMP/net-old-api" "$RUNNER_TEMP/net-new-api" > "$RUNNER_TEMP/net-missing-api"
             if [ -s "$RUNNER_TEMP/net-missing-api" ]; then cat "$RUNNER_TEMP/net-missing-api"; exit 1; fi
           done

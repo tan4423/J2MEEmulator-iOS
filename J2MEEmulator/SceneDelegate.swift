@@ -229,7 +229,14 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
                 return "\(name)=\(e.count):\(last)"
             }.joined(separator: ",")
         }
-        return "health_events_\(scope):schema=2,count:last_monotonic_ms:value,exact_nick=\(h.exact_nick)," + render(net) +
+        func bins(_ hist: JarBoxLatencyHistogram) -> String {
+            withUnsafeBytes(of: hist.bins) { raw in
+                raw.bindMemory(to: UInt64.self).map { String($0) }.joined(separator: ":")
+            }
+        }
+        let latency = "\nnet_latency_\(scope):schema=1,us_bounds=1:2:5:10:20:50:100:250:500:1000:2000:5000:10000:20000:50000:over" +
+            ",rx_resume=\(bins(h.rx_resume_latency)),tx_native=\(bins(h.tx_native_latency)),gc_gate=\(bins(h.gc_gate_latency))"
+        return "health_events_\(scope):schema=2,count:last_monotonic_ms:value,exact_nick=\(h.exact_nick)," + render(net) + latency +
             (h.exact_nick != 0 ? "\nhealth_nick_\(scope):" + render(game) : "\nhealth_nick_\(scope)=unavailable")
     }
 

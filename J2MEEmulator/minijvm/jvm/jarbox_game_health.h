@@ -2,6 +2,7 @@
 #define JARBOX_GAME_HEALTH_H
 #include <stdint.h>
 #include <string.h>
+#include <time.h>
 /* Observations only. Roles are class metadata, not authorization to alter
  * game code. Exact archive profile is checked per owner before counting. */
 enum { JBH_WORLD=1, JBH_AUTO_CALLER=2, JBH_SCREEN_CALLER=3,
@@ -9,6 +10,29 @@ enum { JBH_WORLD=1, JBH_AUTO_CALLER=2, JBH_SCREEN_CALLER=3,
 /* Fixed per-owner ledger: last packs monotonic ms and signed 16-bit value.
  * Counts and latest timestamps are independent atomic observations. */
 typedef struct { uint64_t count,last; } JarBoxHealthEvent;
+/* Native latency distribution, disjoint inclusive upper bounds in us.
+ * Last bucket is >50ms. No hot-path file writes, allocations, or locks. */
+#define JBH_LATENCY_BUCKETS 16
+typedef struct { uint64_t bins[JBH_LATENCY_BUCKETS]; } JarBoxLatencyHistogram;
+#define JBH_LATENCIES(X) X(rx_resume_latency) X(tx_native_latency) X(gc_gate_latency)
+static inline uint64_t jbh_now_ns(void) {
+#if defined(__APPLE__) && defined(CLOCK_MONOTONIC_RAW)
+    return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+#elif defined(CLOCK_MONOTONIC)
+    struct timespec ts;
+    if(clock_gettime(CLOCK_MONOTONIC,&ts)==0)
+        return (uint64_t)ts.tv_sec*UINT64_C(1000000000)+(uint64_t)ts.tv_nsec;
+#endif
+    return 0;
+}
+static inline void jbh_latency(JarBoxLatencyHistogram *h,uint64_t end,uint64_t start) {
+    static const uint32_t limits[JBH_LATENCY_BUCKETS-1]={1,2,5,10,20,50,100,250,500,1000,2000,5000,10000,20000,50000};
+    if(!start||end<start)return;
+    uint64_t elapsed=end-start;
+    unsigned i=0;
+    while(i<JBH_LATENCY_BUCKETS-1&&elapsed>(uint64_t)limits[i]*1000)i++;
+    __atomic_fetch_add(&h->bins[i],1,__ATOMIC_RELAXED);
+}
 #define JBH_EVENTS(X) X(stone_s0) X(stone_s1) X(stone_s2) X(stone_s3) X(stone_ready_flag) X(auto_mode) X(map_id) X(route_on) X(route_off) X(map_loading_on) X(map_loading_off) X(route_begin) X(route_ok) X(route_fail) X(route_exception) X(map_wait_begin) X(map_wait_end) X(stone_submit_begin) X(stone_submit_end) X(stone_reply_begin) X(stone_reply_ok) X(stone_reply_fail) X(stone_reply_exception) X(rx_timeout) X(rx_terminal) X(tx_terminal) X(connect_failure) X(rx_wait_long) X(rx_resume_ms) X(gc_gate_ms)
 typedef struct {
     unsigned profile, exact_nick;
@@ -18,6 +42,9 @@ typedef struct {
 #define JBH_DECLARE(name) JarBoxHealthEvent name;
     JBH_EVENTS(JBH_DECLARE)
 #undef JBH_DECLARE
+#define JBH_HIST_DECLARE(name) JarBoxLatencyHistogram name;
+    JBH_LATENCIES(JBH_HIST_DECLARE)
+#undef JBH_HIST_DECLARE
 } JarBoxGameHealth;
 static inline unsigned jbh_exact_nick(const unsigned char digest[32]) {
     static const unsigned char expected[32]={0x11,0xb1,0xd4,0xc1,0x1f,0x90,0x82,0xb9,0xd0,0x7b,0xc7,0xbd,0x92,0xa9,0xad,0x3a,0xba,0xd4,0x07,0x64,0x85,0x3e,0x23,0x68,0x6c,0xc8,0x66,0x86,0x86,0x9c,0x96,0x6c};
@@ -140,6 +167,9 @@ static inline JarBoxGameHealth jbh_snapshot(const JarBoxGameHealth *h) {
 #define JBH_EVENT_LOAD(name) p.name.count=__atomic_load_n(&h->name.count,__ATOMIC_RELAXED);p.name.last=__atomic_load_n(&h->name.last,__ATOMIC_RELAXED);
     JBH_EVENTS(JBH_EVENT_LOAD)
 #undef JBH_EVENT_LOAD
+#define JBH_HIST_LOAD(name) for(unsigned i=0;i<JBH_LATENCY_BUCKETS;i++)p.name.bins[i]=__atomic_load_n(&h->name.bins[i],__ATOMIC_RELAXED);
+    JBH_LATENCIES(JBH_HIST_LOAD)
+#undef JBH_HIST_LOAD
     return p;
 }
 static inline JarBoxGameHealth jbh_delta(JarBoxGameHealth a,JarBoxGameHealth b) {
@@ -151,8 +181,12 @@ static inline JarBoxGameHealth jbh_delta(JarBoxGameHealth a,JarBoxGameHealth b) 
 #define JBH_EVENT_DELTA(name) p.name.count=b.name.count>=a.name.count?b.name.count-a.name.count:0; p.name.last=p.name.count?b.name.last:0;
     JBH_EVENTS(JBH_EVENT_DELTA)
 #undef JBH_EVENT_DELTA
+#define JBH_HIST_DELTA(name) for(unsigned i=0;i<JBH_LATENCY_BUCKETS;i++)p.name.bins[i]=b.name.bins[i]>=a.name.bins[i]?b.name.bins[i]-a.name.bins[i]:0;
+    JBH_LATENCIES(JBH_HIST_DELTA)
+#undef JBH_HIST_DELTA
     return p;
 }
 #undef JBH_FIELDS
 #undef JBH_EVENTS
+#undef JBH_LATENCIES
 #endif
