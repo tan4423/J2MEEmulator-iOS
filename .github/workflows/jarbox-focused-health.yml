@@ -1,0 +1,23 @@
+name: JarBox focused semantic health checks
+on:
+  push:
+    branches: [jarbox-host-health-88bfcd44]
+permissions:
+  contents: read
+jobs:
+  health:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 88bfcd44a106521ceac6d9ab46241c8ed29cd296
+          persist-credentials: false
+      - name: Game Health and window math
+        run: |
+          python3 -m unittest discover -s tools/tests -p test_game_health.py
+          python3 -m unittest discover -s tools/tests -p test_cpu_window.py
+          python3 -m unittest discover -s tools/tests -p test_background_trace.py
+          python3 -m unittest discover -s tools/tests -p test_ninja_core.py
+          python3 -m unittest discover -s tools/tests -p test_socket_session_lifecycle.py
+          python3 -m unittest discover -s tools/tests -p test_jarbox_session_host.py
