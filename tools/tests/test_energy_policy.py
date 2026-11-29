@@ -1,0 +1,113 @@
+"""Energy V1 policy differential, including actual Darwin pthread QoS when available."""
+import pathlib
+import shutil
+import subprocess
+import tempfile
+import unittest
+ROOT=pathlib.Path(__file__).resolve().parents[2]
+VM=ROOT/"J2MEEmulator/minijvm/jvm"
+FAKE=r'''
+#include <assert.h>
+#include "jarbox_energy_policy.h"
+enum { DEFAULT=10, USER=20, UTILITY=5 };
+static int cls, rel, sets, gets, fail, wrong;
+static int get(int *c,int *r){++gets;*c=cls;*r=rel;return 0;}
+static int set(int c,int r){++sets;if(fail)return 1;cls=wrong&&c==UTILITY?DEFAULT:c;rel=r;return 0;}
+int main(void){
+    JarBoxEnergyWorker a={.baseline=USER,.relative=-2,.eligible=1};
+    JarBoxEnergyWorker b={.baseline=DEFAULT,.relative=0,.eligible=1};
+    cls=USER;rel=-2;
+    for(int i=0;i<10000;i++)assert(!jbe_checkpoint(&a,0,UTILITY,get,set));
+    assert(sets==0&&gets==0);
+    assert(jbe_checkpoint(&a,1,UTILITY,get,set)==JBE_APPLIED);
+    assert(a.changed&&a.verified&&cls==UTILITY&&rel==0);
+    for(int i=0;i<10000;i++)assert(!jbe_checkpoint(&a,1,UTILITY,get,set));
+    assert(sets==1&&gets==1&&!b.changed&&!b.verified);
+    assert(jbe_checkpoint(&a,0,UTILITY,get,set)==JBE_RESTORED);
+    assert(!a.changed&&!a.verified&&cls==USER&&rel==-2);
+    assert(sets==2&&gets==2);
+    for(int i=0;i<1000;i++){
+        assert(jbe_checkpoint(&a,1,UTILITY,get,set)==JBE_APPLIED);
+        assert(jbe_checkpoint(&a,0,UTILITY,get,set)==JBE_RESTORED);
+    }
+    // Ineligible workers never call the OS; no shared state.
+    JarBoxEnergyWorker no={0};int old=sets;
+    assert(!jbe_checkpoint(&no,1,UTILITY,get,set)&&sets==old);
+    fail=1;
+    assert(jbe_checkpoint(&b,1,UTILITY,get,set)==JBE_ERROR);
+    assert(b.disabled&&!b.changed);
+    old=sets;for(int i=0;i<1000;i++)assert(!jbe_checkpoint(&b,1,UTILITY,get,set));
+    assert(sets==old);
+    fail=0;wrong=1;cls=USER;rel=-2;
+    assert(jbe_checkpoint(&a,1,UTILITY,get,set)==(JBE_ERROR|JBE_RESTORED));
+    assert(a.disabled&&!a.changed&&cls==USER&&rel==-2);
+    wrong=0;a=(JarBoxEnergyWorker){.baseline=USER,.relative=-2,.eligible=1};
+    assert(jbe_checkpoint(&a,1,UTILITY,get,set)==JBE_APPLIED);
+    fail=1;assert(jbe_checkpoint(&a,0,UTILITY,get,set)==JBE_RESTORE_ERROR);
+    assert(a.changed&&a.verified&&a.disabled);
+    old=sets;fail=0;for(int i=0;i<16;i++)assert(!jbe_checkpoint(&a,0,UTILITY,get,set));
+    assert(sets==old);
+    assert(jbe_checkpoint(&a,0,UTILITY,get,set)==JBE_RESTORED);
+    assert(!a.changed&&!a.verified&&cls==USER&&rel==-2);
+    return 0;
+}
+'''
+DARWIN=r'''
+#include <assert.h>
+#include <pthread.h>
+#include <pthread/qos.h>
+#include "jarbox_energy_policy.h"
+static int get(int *c,int *r){
+    qos_class_t q=QOS_CLASS_UNSPECIFIED;
+    int e=pthread_get_qos_class_np(pthread_self(),&q,r);*c=(int)q;return e;
+}
+static int set(int c,int r){return pthread_set_qos_class_self_np((qos_class_t)c,r);}
+static void *worker(void *arg){
+    (void)arg;
+    assert(!set(QOS_CLASS_DEFAULT,0));
+    int c=0,r=0;assert(!get(&c,&r)&&c==QOS_CLASS_DEFAULT&&r==0);
+    JarBoxEnergyWorker w={.baseline=c,.relative=r,.eligible=1};
+    for(int i=0;i<100;i++){
+        assert(jbe_checkpoint(&w,1,QOS_CLASS_UTILITY,get,set)==JBE_APPLIED);
+        assert(!get(&c,&r)&&c==QOS_CLASS_UTILITY&&r==0);
+        assert(jbe_checkpoint(&w,0,QOS_CLASS_UTILITY,get,set)==JBE_RESTORED);
+        assert(!get(&c,&r)&&c==QOS_CLASS_DEFAULT&&r==0);
+    }
+    return 0;
+}
+int main(void){
+    pthread_t a,b;
+    assert(!pthread_create(&a,0,worker,0));
+    assert(!pthread_create(&b,0,worker,0));
+    assert(!pthread_join(a,0));assert(!pthread_join(b,0));return 0;
+}
+'''
+class EnergyPolicyTest(unittest.TestCase):
+    def run_fixture(self,code):
+        cc=shutil.which("cc")
+        if not cc:self.skipTest("host compiler unavailable")
+        with tempfile.TemporaryDirectory() as td:
+            p=pathlib.Path(td)/"policy.c";exe=p.with_suffix("")
+            p.write_text(code)
+            subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror","-O2","-pthread","-I",str(VM),str(p),"-o",str(exe)],check=True,timeout=30)
+            subprocess.run([str(exe)],check=True,timeout=20)
+    def test_transition_and_failure_differential(self):self.run_fixture(FAKE)
+    def test_darwin_pthreads(self):
+        import platform
+        if platform.system()!="Darwin":self.skipTest("Darwin QoS API required")
+        self.run_fixture(DARWIN)
+    def test_scoped_wiring(self):
+        b=(ROOT/"J2MEEmulator/NativeBridge/jvm_bridge.c").read_text()
+        f=b.split("void jvm_bridge_energy_checkpoint(JarBoxSession *s) {",1)[1].split("\n}",1)[0]
+        for x in ("t->owner!=s","angel_sleep_requested","angel_sleep_gc","angel_sleep_pressure","JARBOX_SESSION_STOPPING"):
+            self.assertIn(x,f)
+        self.assertIn("t->kind!=JARBOX_CPU_JAVA && t->kind!=JARBOX_CPU_GC",b)
+        self.assertIn("pthread_main_np()",b)
+        self.assertIn("if (s && t->owner==s) energy_end(t);",b)
+        self.assertNotIn("QOS_CLASS_BACKGROUND,0",b)
+        u=(VM/"jvm_util.c").read_text()
+        self.assertIn("jvm_bridge_energy_checkpoint(runtime->jvm->session);",u)
+        g=(VM/"garbage.c").read_text()
+        self.assertIn("jvm_bridge_energy_checkpoint(jvm->session);",g)
+        self.assertIn("core_residency=unknown",(ROOT/"J2MEEmulator/UI/GameViewController.swift").read_text())
+if __name__=="__main__":unittest.main()
