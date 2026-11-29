@@ -311,6 +311,7 @@ workflows:
             j2me_api/src/javax/microedition/shell/MIDletRunner.java \
             j2me_api/src/javax/microedition/rms/impl/AndroidRecordStoreManager.java \
             j2me_api/src/javax/microedition/rms/impl/RecordStoreImpl.java \
+            j2me_api/src/javax/microedition/rms/impl/RecordEnumerationImpl.java \
             j2me_api/src/javax/microedition/rms/impl/RmsEventLog.java \
             j2me_api/src/javax/microedition/io/Connector.java \
             j2me_api/src/javax/microedition/io/MicroCompatibleSocketConnection.java
@@ -321,7 +322,11 @@ workflows:
           grep -Fq 'RmsEventLog.note' "$RUNNER_TEMP/jarbox-rms-manager.txt"
           javap -classpath "$jars/j2me_api.jar:$jars/minijvm_rt.jar" -c -p \
             javax.microedition.rms.impl.RecordStoreImpl > "$RUNNER_TEMP/jarbox-rms-recordstore.txt"
-          grep -Fq 'cacheClosedStore' "$RUNNER_TEMP/jarbox-rms-recordstore.txt"
+          grep -Fq 'closeStore' "$RUNNER_TEMP/jarbox-rms-recordstore.txt"
+          grep -Fq 'recordsLock' "$RUNNER_TEMP/jarbox-rms-recordstore.txt"
+          javap -classpath "$jars/j2me_api.jar:$jars/minijvm_rt.jar" -c -p \
+            javax.microedition.rms.impl.RecordEnumerationImpl > "$RUNNER_TEMP/jarbox-rms-enumeration.txt"
+          grep -Fq 'recordsLock' "$RUNNER_TEMP/jarbox-rms-enumeration.txt"
           grep -Fq 'detachCacheSnapshot' "$RUNNER_TEMP/jarbox-rms-recordstore.txt"
           jar tf "$jars/j2me_api.jar" | grep -Fxq 'javax/microedition/rms/impl/RecordStoreImpl$CacheSnapshot.class'
           echo "[JarBoxStorage][BUILD] rms_metadata_log=present bounded_detached_store_cache=enabled"
