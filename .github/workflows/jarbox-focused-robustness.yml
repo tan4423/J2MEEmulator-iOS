@@ -1,0 +1,28 @@
+name: JarBox focused robustness host checks
+on:
+  push:
+    branches: [jarbox-host-robustness-aec0f472]
+permissions:
+  contents: read
+jobs:
+  robustness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: aec0f472e43e2df199188bbfdb4991bb35ac6d8e
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: EventQueue lifecycle stress
+        run: python3 -m unittest discover -s tools/tests -p test_event_queue_lifecycle.py
+      - name: RMS persistence and concurrency
+        run: python3 -m unittest discover -s tools/tests -p test_rms_persistence_audit.py
+      - name: Native monitor, slot and owner lifetime
+        run: |
+          python3 -m unittest discover -s tools/tests -p test_java_monitor_stop.py
+          python3 -m unittest discover -s tools/tests -p test_multivm_executor_pool.py
+          python3 -m unittest discover -s tools/tests -p test_startup_cancel_checkpoint.py
