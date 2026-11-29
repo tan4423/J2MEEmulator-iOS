@@ -159,7 +159,7 @@ public class RecordEnumerationImpl implements RecordEnumeration {
 		//
 		// filter
 		//
-		synchronized (recordStoreImpl.records) {
+		synchronized (recordStoreImpl.recordsLock) {
 			HashMap<Integer, byte[]> records = recordStoreImpl.records;
 			for (Map.Entry<Integer, byte[]> e : records.entrySet()) {
 				byte[] data = e.getValue();

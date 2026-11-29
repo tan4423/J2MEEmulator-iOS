@@ -84,6 +84,56 @@ public class RmsSmoke {
             fresh.closeRecordStore();
             return;
         }
+        if ("fastpath".equals(mode)) {
+            RecordStore r = RecordStore.openRecordStore("settings", true);
+            byte[] value = new byte[] {1,2,3};
+            int id = r.addRecord(value, 0, value.length);
+            java.lang.reflect.Field records = r.getClass().getDeclaredField("records");
+            records.setAccessible(true);
+            Object backing = records.get(r);
+            RecordStore duplicate = RecordStore.openRecordStore("settings", false);
+            if (duplicate != r) throw new AssertionError("open reference count changed");
+            duplicate.closeRecordStore();
+            if (r.getRecord(id)[0] != 1) throw new AssertionError("premature close");
+            int version = r.getVersion(), next = r.getNextRecordID();
+            long modified = r.getLastModified();
+            r.closeRecordStore();
+            if (records.get(r) == backing) throw new AssertionError("closed handle retained map");
+            for (int i = 0; i < 100; i++) {
+                RecordStore current = RecordStore.openRecordStore("settings", false);
+                if (current == r || records.get(current) != backing)
+                    throw new AssertionError("map not transferred or stale handle reused");
+                if (current.getVersion() != version || current.getNextRecordID() != next
+                        || current.getLastModified() != modified)
+                    throw new AssertionError("snapshot metadata changed");
+                byte[] clone = current.getRecord(id);
+                clone[0] = 99;
+                if (current.getRecord(id)[0] != 1) throw new AssertionError("public array alias");
+                current.closeRecordStore();
+                if (records.get(current) == backing) throw new AssertionError("closed handle retained map");
+            }
+            RecordStore current = RecordStore.openRecordStore("settings", false);
+            current.setRecord(id, new byte[] {4,5}, 0, 2);
+            current.closeRecordStore();
+            current = RecordStore.openRecordStore("settings", false);
+            if (current.getRecord(id)[0] != 4 || current.getVersion() != version+1)
+                throw new AssertionError("write lost on cached reopen");
+            current.closeRecordStore();
+            try { r.getRecord(id); throw new AssertionError("stale handle reopened"); }
+            catch (javax.microedition.rms.RecordStoreNotOpenException expected) {}
+            java.lang.reflect.Method sanitize = Class.forName(
+                    "javax.microedition.rms.impl.AndroidRecordStoreManager").getDeclaredMethod("sanitizeName", String.class);
+            sanitize.setAccessible(true);
+            String plain = new String("settings");
+            if (sanitize.invoke(null, plain) != plain) throw new AssertionError("common name allocated");
+            for (int i = 0; i <= 65535; i++) {
+                String name = "a" + (char)i + "z";
+                String expected = name.replaceAll("[\\\\/:*?\\\"<>|]", "");
+                if (!expected.equals(sanitize.invoke(null, name)))
+                    throw new AssertionError("sanitize mismatch at " + i);
+            }
+            return;
+        }
         if ("cache-race".equals(mode)) {
             final java.util.concurrent.CountDownLatch ready = new java.util.concurrent.CountDownLatch(4);
             final java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
@@ -251,6 +301,13 @@ class RmsPersistenceAuditTest(unittest.TestCase):
         root = self.root / "cache-bytes"
         root.mkdir()
         self.run_case(classes, root, "cache-bytes")
+
+    def test_fastpath_map_transfer_name_equivalence_and_persistence(self):
+        classes = self.compile()
+        root = self.root / "fastpath"
+        root.mkdir()
+        self.run_case(classes, root, "fastpath")
+        self.assertEqual((root / "rms/settings.1.rsr").read_bytes()[-2:], bytes([4,5]))
 
     def test_close_path_has_no_console_logging(self):
         source = (RMS / "impl/RecordStoreImpl.java").read_text(encoding="utf-8")

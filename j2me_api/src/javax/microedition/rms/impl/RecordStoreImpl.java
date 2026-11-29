@@ -65,7 +65,8 @@ public class RecordStoreImpl extends RecordStore {
 	private static final byte versionMajor = 0x03;
 	private static final byte versionMinor = 0x00;
 
-	final HashMap<Integer, byte[]> records = new HashMap<>();
+	final Object recordsLock = new Object();
+	HashMap<Integer, byte[]> records;
 
 	private final RecordStoreManager recordStoreManager;
 	private final Vector<RecordListener> recordListeners = new Vector<>();
@@ -79,6 +80,7 @@ public class RecordStoreImpl extends RecordStore {
 
 	RecordStoreImpl(RecordStoreManager recordStoreManager, String recordStoreName) {
 		this.recordStoreManager = recordStoreManager;
+		this.records = new HashMap<>();
 		if (recordStoreName.length() <= 32) {
 			this.recordStoreName = recordStoreName;
 		} else {
@@ -89,6 +91,7 @@ public class RecordStoreImpl extends RecordStore {
 
 	RecordStoreImpl(RecordStoreManager recordStoreManager) {
 		this.recordStoreManager = recordStoreManager;
+		this.records = new HashMap<>();
 	}
 
 	RecordStoreImpl(RecordStoreManager recordStoreManager, CacheSnapshot snapshot) {
@@ -97,7 +100,9 @@ public class RecordStoreImpl extends RecordStore {
 		this.lastRecordId = snapshot.lastRecordId;
 		this.version = snapshot.version;
 		this.lastModified = snapshot.lastModified;
-		synchronized (records) { records.putAll(snapshot.records); snapshot.clear(); }
+		// The cache entry was removed under the manager lock. Adopt its map;
+		// no closed handle retains access to this map.
+		this.records = snapshot.records;
 	}
 
 	void readHeader(DataInputStream dis) throws IOException {
@@ -163,9 +168,7 @@ public class RecordStoreImpl extends RecordStore {
 	}
 
 	boolean isOpen() {
-		synchronized (records) {
-			return open;
-		}
+		return open; // volatile; no monitor needed for this query
 	}
 
 	String getRecordStoreName() {
@@ -173,21 +176,21 @@ public class RecordStoreImpl extends RecordStore {
 	}
 
 	CacheSnapshot detachCacheSnapshot() {
-		synchronized (records) {
+		synchronized (recordsLock) {
 			long total = 0;
 			for (byte[] data : records.values()) if (data != null) total += data.length;
-			HashMap<Integer, byte[]> cached = new HashMap<>(records);
-			records.clear();
+			HashMap<Integer, byte[]> cached = records;
+			records = new HashMap<>();
 			return new CacheSnapshot(recordStoreName, lastRecordId, version, lastModified, cached, total);
 		}
 	}
 
 	void clearCachedRecords() {
-		synchronized (records) { records.clear(); }
+		synchronized (recordsLock) { records.clear(); }
 	}
 
 	void setOpen() {
-		synchronized (records) {
+		synchronized (recordsLock) {
 			openCount++;
 			this.open = true;
 		}
@@ -195,13 +198,22 @@ public class RecordStoreImpl extends RecordStore {
 
 	@Override
 	public void closeRecordStore() throws RecordStoreException {
-		synchronized (records) {
+		if (recordStoreManager instanceof AndroidRecordStoreManager) {
+			((AndroidRecordStoreManager) recordStoreManager).closeStore(this);
+		} else if (closeHandle()) {
+			clearCachedRecords();
+		}
+	}
+
+	// Manager serializes the final close and snapshot publication with open.
+	boolean closeHandle() throws RecordStoreException {
+		synchronized (recordsLock) {
 			if (!open) {
 				throw new RecordStoreNotOpenException();
 			}
 
 			if (--openCount > 0) {
-				return;
+				return false;
 			}
 
 			if (recordListeners != null) {
@@ -210,12 +222,7 @@ public class RecordStoreImpl extends RecordStore {
 
 			open = false;
 		}
-		if (recordStoreManager instanceof AndroidRecordStoreManager) {
-			((AndroidRecordStoreManager) recordStoreManager).cacheClosedStore(this);
-		} else {
-			clearCachedRecords();
-		}
-		// No console formatting or UTF-8 encoding in the paint-time close path.
+		return true;
 	}
 
 	@Override
@@ -233,7 +240,7 @@ public class RecordStoreImpl extends RecordStore {
 			throw new RecordStoreNotOpenException();
 		}
 
-		synchronized (records) {
+		synchronized (recordsLock) {
 			return version;
 		}
 	}
@@ -244,7 +251,7 @@ public class RecordStoreImpl extends RecordStore {
 			throw new RecordStoreNotOpenException();
 		}
 
-		return records.size();
+		synchronized (recordsLock) { return records.size(); }
 	}
 
 	@Override
@@ -256,7 +263,7 @@ public class RecordStoreImpl extends RecordStore {
 		// TODO include size overhead such as the data structures used to hold the state of the record store
 
 		int result = 0;
-		synchronized (records) {
+		synchronized (recordsLock) {
 			for (byte[] data : records.values()) {
 				if (data != null) {
 					result += data.length;
@@ -281,7 +288,7 @@ public class RecordStoreImpl extends RecordStore {
 			throw new RecordStoreNotOpenException();
 		}
 
-		synchronized (records) {
+		synchronized (recordsLock) {
 			return lastModified;
 		}
 	}
@@ -304,7 +311,7 @@ public class RecordStoreImpl extends RecordStore {
 			throw new RecordStoreNotOpenException();
 		}
 
-		synchronized (records) {
+		synchronized (recordsLock) {
 			int next = lastRecordId + 1;
 			if (next < 0 ) next = 0;
 			return next;
@@ -329,7 +336,7 @@ public class RecordStoreImpl extends RecordStore {
 		}
 
 		int nextRecordID = getNextRecordID();
-		synchronized (records) {
+		synchronized (recordsLock) {
 			records.put(nextRecordID, recordData);
 			version++;
 			lastModified = System.currentTimeMillis();
@@ -340,7 +347,6 @@ public class RecordStoreImpl extends RecordStore {
 
 		fireRecordListener(ExtendedRecordListener.RECORD_ADD, nextRecordID);
 
-		System.out.println("Record " + recordStoreName + "." + nextRecordID + " added");
 		return nextRecordID;
 	}
 
@@ -350,7 +356,7 @@ public class RecordStoreImpl extends RecordStore {
 			throw new RecordStoreNotOpenException();
 		}
 
-		synchronized (records) {
+		synchronized (recordsLock) {
 			if (records.remove(recordId) == null) {
 				throw new InvalidRecordIDException();
 			}
@@ -361,7 +367,6 @@ public class RecordStoreImpl extends RecordStore {
 		recordStoreManager.deleteRecord(this, recordId);
 
 		fireRecordListener(ExtendedRecordListener.RECORD_DELETE, recordId);
-		System.out.println("Record " + recordStoreName + "." + recordId + " deleted");
 	}
 
 	@Override
@@ -370,7 +375,7 @@ public class RecordStoreImpl extends RecordStore {
 			throw new RecordStoreNotOpenException();
 		}
 
-		synchronized (records) {
+		synchronized (recordsLock) {
 			byte[] data = records.get(recordId);
 			if (data == null) {
 				throw new InvalidRecordIDException();
@@ -386,7 +391,7 @@ public class RecordStoreImpl extends RecordStore {
 			throw new RecordStoreNotOpenException();
 		}
 		int recordSize;
-		synchronized (records) {
+		synchronized (recordsLock) {
 			byte[] data = records.get(recordId);
 			if (data == null) {
 				throw new InvalidRecordIDException();
@@ -404,7 +409,7 @@ public class RecordStoreImpl extends RecordStore {
 			throw new RecordStoreNotOpenException();
 		}
 
-		synchronized (records) {
+		synchronized (recordsLock) {
 			byte[] data = records.get(recordId);
 			if (data == null) {
 				throw new InvalidRecordIDException();
@@ -428,7 +433,7 @@ public class RecordStoreImpl extends RecordStore {
 		byte[] recordData = new byte[numBytes];
 		System.arraycopy(newData, offset, recordData, 0, numBytes);
 
-		synchronized (records) {
+		synchronized (recordsLock) {
 			if (!records.containsKey(recordId)) {
 				throw new InvalidRecordIDException();
 			}
@@ -440,7 +445,6 @@ public class RecordStoreImpl extends RecordStore {
 		recordStoreManager.saveRecord(this, recordId);
 
 		fireRecordListener(ExtendedRecordListener.RECORD_CHANGE, recordId);
-		System.out.println("Record " + recordStoreName + "." + recordId + " set");
 	}
 
 	@Override
@@ -452,11 +456,11 @@ public class RecordStoreImpl extends RecordStore {
 			throw new RecordStoreNotOpenException();
 		}
 
-		System.out.println("Enumerate records in " + recordStoreName);
 		return new RecordEnumerationImpl(this, filter, comparator, keepUpdated);
 	}
 
 	private void fireRecordListener(int type, int recordId) {
+		if (recordListeners.isEmpty()) return;
 		long timestamp = System.currentTimeMillis();
 
 		if (recordListeners != null) {

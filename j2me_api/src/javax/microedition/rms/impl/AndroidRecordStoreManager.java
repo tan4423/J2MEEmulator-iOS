@@ -64,9 +64,14 @@ public class AndroidRecordStoreManager implements RecordStoreManager {
 			new LinkedHashMap<>(16, 0.75f, true);
 	private long closedStoreCacheBytes;
 
-	synchronized void cacheClosedStore(RecordStoreImpl store) {
+	synchronized void closeStore(RecordStoreImpl store) throws RecordStoreException {
+		if (store.closeHandle()) cacheClosedStore(store);
+	}
+
+	private void cacheClosedStore(RecordStoreImpl store) {
 		String name = store.getRecordStoreName();
-		if (recordStores == null || recordStores.get(name) != store || store.isOpen()) {
+		if (store.isOpen()) return;
+		if (recordStores == null || recordStores.get(name) != store) {
 			store.clearCachedRecords();
 			return;
 		}
@@ -127,8 +132,28 @@ public class AndroidRecordStoreManager implements RecordStoreManager {
 		return raced == null ? dir : raced;
 	}
 
+	private static boolean forbiddenNameChar(char ch) {
+		switch (ch) {
+			case '\\': case '/': case ':': case '*': case '?':
+			case '"': case '<': case '>': case '|': return true;
+			default: return false;
+		}
+	}
+
 	private static String sanitizeName(String name) {
-		return name.replaceAll("[\\\\/:*?\"<>|]", "");
+		// Same character set as the original regex. Common names return
+		// the original String with no regex, builder or new String.
+		int length = name.length();
+		int i = 0;
+		while (i < length && !forbiddenNameChar(name.charAt(i))) i++;
+		if (i == length) return name;
+		StringBuilder clean = new StringBuilder(length);
+		for (int j = 0; j < i; j++) clean.append(name.charAt(j));
+		for (; i < length; i++) {
+			char ch = name.charAt(i);
+			if (!forbiddenNameChar(ch)) clean.append(ch);
+		}
+		return clean.toString();
 	}
 
 	@Override
@@ -193,7 +218,7 @@ public class AndroidRecordStoreManager implements RecordStoreManager {
 		Object value = recordStores.get(recordStoreName);
 		if (value instanceof RecordStoreImpl && ((RecordStoreImpl) value).isOpen()) {
 			((RecordStoreImpl) value).setOpen();
-			RmsEventLog.note("OPEN", recordStoreName, -1, -1);
+
 			return (RecordStoreImpl) value;
 		}
 		if (value instanceof RecordStoreImpl) {
@@ -202,7 +227,7 @@ public class AndroidRecordStoreManager implements RecordStoreManager {
 				recordStoreImpl = new RecordStoreImpl(this, snapshot);
 				recordStoreImpl.setOpen();
 				recordStores.put(recordStoreName, recordStoreImpl);
-				RmsEventLog.note("OPEN_CACHE", recordStoreName, -1, -1);
+
 				return recordStoreImpl;
 			}
 		}
@@ -244,7 +269,7 @@ public class AndroidRecordStoreManager implements RecordStoreManager {
 		// Publish only after all persisted records were actually read.
 		// If a record is corrupt, the caller receives a failure and must
 		// never reopen a half-populated in-memory store as if it were valid.
-		synchronized (recordStoreImpl.records) {
+		synchronized (recordStoreImpl.recordsLock) {
 			File dataDir = getDataDir();
 			String prefix = recordStoreName + ".";
 			String[] files = dataDir.list();
@@ -267,8 +292,7 @@ public class AndroidRecordStoreManager implements RecordStoreManager {
 		}
 
 		recordStores.put(recordStoreName, recordStoreImpl);
-		RmsEventLog.note(created ? "CREATE" : "OPEN", recordStoreName, -1, -1);
-		System.out.println("[RMS] Store opened");
+		if (created) RmsEventLog.note("CREATE", recordStoreName, -1, -1);
 		return recordStoreImpl;
 	}
 
@@ -350,7 +374,8 @@ public class AndroidRecordStoreManager implements RecordStoreManager {
 				RmsEventLog.note("SAVE_ERROR", recordStore.getName(), recordId, -1);
 				throw new RecordStoreException("RMS record write failed");
 			}
-			byte[] data = recordStore.records.get(recordId);
+			byte[] data;
+			synchronized (recordStore.recordsLock) { data = recordStore.records.get(recordId); }
 			RmsEventLog.note("SAVE", recordStore.getName(), recordId,
 				data == null ? -1 : data.length);
 		}
