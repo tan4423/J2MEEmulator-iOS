@@ -280,9 +280,21 @@ static uint64_t treo_afk_now_ns(void) {
 uint64_t treo_afk_bypassed_paints(void) {
     return atomic_load_explicit(&treo_afk_bypassed, memory_order_relaxed);
 }
-// Desktop Sleep GC is independently validated before iOS activation.
+// Java acknowledges the actual Sleep Canvas, not just a UI park request.
+static s32 n_angelSleepRequested(Runtime *runtime, JClass *clazz) {
+    JarBoxTreoState *state = treo_runtime_state(runtime);
+    push_int(runtime->stack,state ? __atomic_load_n(&state->angel_sleep_requested,__ATOMIC_ACQUIRE) : 0);
+    return RUNTIME_STATUS_NORMAL;
+}
 static s32 n_angelSleepGcSet(Runtime *runtime, JClass *clazz) {
-    (void)runtime; (void)clazz;
+    JarBoxTreoState *state = treo_runtime_state(runtime);
+    if (!state) return RUNTIME_STATUS_NORMAL;
+    int active = runtime->jnienv->localvar_getInt(runtime->localvar,0)!=0;
+    pthread_mutex_lock(&g_treo_transition_lock);
+    __atomic_store_n(&state->angel_sleep_gc,active,__ATOMIC_RELEASE);
+    if (!active) __atomic_store_n(&state->angel_sleep_gc_period,runtime->jvm->garbage_collect_period_ms,__ATOMIC_RELEASE);
+    treo_display_wait_set_for_vm(runtime->jvm,active && __atomic_load_n(&state->angel_sleep_requested,__ATOMIC_ACQUIRE));
+    pthread_mutex_unlock(&g_treo_transition_lock);
     return RUNTIME_STATUS_NORMAL;
 }
 static s32 n_afkBypassPaint(Runtime *runtime, JClass *clazz) {
@@ -1016,48 +1028,25 @@ int treo_render_set_afk_mode_for_token(uint64_t token, int mode) {
                                                  (void *)&change);
 }
 
-/* Automatic parking is one serialized owner transition, not four
- * separately leased Swift calls. The 9-byte forwarder is recognition,
- * not a proof of delegate purity: automatic parking uses compatible mode.
- * Explicit diagnostic modes remain separate. No per-tab timer is needed. */
+/* One automatic Sleep policy. Mode 1 is only a native presentation gate
+ * during transition and for unsupported Canvas types, never the old Core.
+ * Java reconciles the latest intent on its own Display thread. */
 typedef struct { int compatible_only, mode, entering; } TreoParkTransition;
 static void treo_park_transition_visitor(MiniJVM *vm, void *arg) {
     TreoParkTransition *change = arg;
     JarBoxTreoState *state = &vm->session->treo_state;
     pthread_mutex_lock(&g_treo_transition_lock);
-    const int mode = change->entering
-        ? jarbox_treo_safe_automatic_park_mode(state, change->compatible_only) : 0;
-    jarbox_ninja_core_arm(&state->ninja_core,change->entering && !change->compatible_only &&
-        mode==1); // exact profile is required by arm; actual Canvas is checked per paint
-    jarbox_treo_guard_auto_set(state, mode == 8);
-    jarbox_treo_smart_set(state, mode == 8);
-    if (mode == 8 && jvm_bridge_memory_state(NULL) != 0)
-        jarbox_treo_smart_force_safe(state);
-    treo_display_wait_set_for_vm(vm, 0);
-    treo_apply_mode_locked(vm, mode, treo_afk_now_ns());
-#if defined(TREO_BINARY_ABA) && TREO_BINARY_ABA
-    // Same monotonic one-shot schedule, no scoped Core admission.
-    if (change->entering && mode==1 && !state->core_aba_used) {
-        uint64_t epoch=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
-        if (epoch) {
-            state->core_aba_used=1;
-            __atomic_store_n(&state->core_aba_start_ns,epoch,__ATOMIC_RELEASE);
-        }
-    }
-#elif defined(TREO_CORE_ABA) && TREO_CORE_ABA
-    // One eligible automatic park per owner lifetime. The existing core
-    // admission, rejection and Java Canvas guards remain authoritative.
-    if (change->entering && !change->compatible_only && !state->core_aba_used &&
-        jarbox_ninja_core_active(&state->ninja_core,mode)) {
-        uint64_t epoch=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
-        if (epoch) {
-            state->core_aba_used=1;
-            __atomic_store_n(&state->core_aba_start_ns,epoch,__ATOMIC_RELEASE);
-        }
-    }
-#endif
-    if (mode == 8) treo_display_wait_set_for_vm(vm, 1);
-    change->mode = mode;
+    const int entering=change->entering;
+    if (entering && !__atomic_load_n(&state->angel_sleep_requested,__ATOMIC_ACQUIRE))
+        __atomic_store_n(&state->angel_sleep_pressure,0,__ATOMIC_RELEASE);
+    __atomic_store_n(&state->angel_sleep_requested,entering,__ATOMIC_RELEASE);
+    jarbox_ninja_core_arm(&state->ninja_core,0);
+    jarbox_treo_guard_auto_set(state,0);
+    jarbox_treo_smart_set(state,0);
+    treo_apply_mode_locked(vm,entering?1:0,treo_afk_now_ns());
+    treo_display_wait_set_for_vm(vm,entering && __atomic_load_n(&state->angel_sleep_gc,__ATOMIC_ACQUIRE));
+    if (!entering) __atomic_store_n(&state->angel_sleep_gc_period,vm->garbage_collect_period_ms,__ATOMIC_RELEASE);
+    change->mode=entering?1:0;
     pthread_mutex_unlock(&g_treo_transition_lock);
 }
 int treo_park_begin_for_token(uint64_t token, int compatible_only) {
@@ -5647,6 +5636,7 @@ static java_native_method j2me_render_methods[] = {
     {CLS, "afkCanvasResult", "(I)V", n_afkCanvasResult},
     {CLS, "afkBypassPaint", "()Z", n_afkBypassPaint},
     {CLS, "angelSleepGcSet", "(Z)V", n_angelSleepGcSet},
+    {CLS, "angelSleepRequested", "()I", n_angelSleepRequested},
     {CLS, "beginAfkPaint", "(JZ)J", n_beginAfkPaint},
     {CLS, "endAfkPaint", "(J)V", n_endAfkPaint},
     // Context

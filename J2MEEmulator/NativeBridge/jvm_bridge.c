@@ -1326,6 +1326,13 @@ static void bridge_treo_snapshot(MiniJVM *vm, void *arg) {
     out->smart_gc_cpu_ns = __atomic_load_n(&s->smart_cpu_ns, __ATOMIC_RELAXED);
     out->smart_period_ms = jarbox_treo_smart_period(s);
     out->smart_fallback = __atomic_load_n(&s->smart_fallback, __ATOMIC_RELAXED);
+    out->sleep_requested=__atomic_load_n(&s->angel_sleep_requested,__ATOMIC_ACQUIRE);
+    out->sleep_active=__atomic_load_n(&s->angel_sleep_gc,__ATOMIC_ACQUIRE);
+    out->sleep_pressure=__atomic_load_n(&s->angel_sleep_pressure,__ATOMIC_ACQUIRE);
+    out->sleep_gc_period_ms=__atomic_load_n(&s->angel_sleep_gc_period,__ATOMIC_ACQUIRE);
+    out->sleep_gc_budget_hits=__atomic_load_n(&s->angel_sleep_gc_budget_hits,__ATOMIC_RELAXED);
+    out->paint_calls=__atomic_load_n(&s->afk_profile_paint_calls,__ATOMIC_RELAXED);
+    out->paint_cpu_ns=__atomic_load_n(&s->afk_profile_paint_cpu_ns,__ATOMIC_RELAXED);
 }
 int jvm_bridge_treo_snapshot_for_token(uint64_t token, JarBoxTreoSnapshot *out) {
     if (!out) return 0;

@@ -70,6 +70,8 @@ typedef struct {
     uint64_t int_leaf_fast_calls, ref_leaf_fast_calls;
     uint64_t aload_field_fusions;
     int mode, family, canvas, smart_period_ms, smart_fallback;
+    int sleep_requested, sleep_active, sleep_gc_period_ms, sleep_pressure;
+    uint64_t sleep_gc_budget_hits, paint_calls, paint_cpu_ns;
 } JarBoxTreoSnapshot;
 int jvm_bridge_treo_snapshot_for_token(uint64_t token, JarBoxTreoSnapshot *out);
 // Separate on-demand CPU snapshot; never called by periodic HUD polling.

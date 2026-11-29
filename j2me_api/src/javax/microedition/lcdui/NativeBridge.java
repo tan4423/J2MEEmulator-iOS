@@ -22,6 +22,7 @@ public class NativeBridge {
     static native void profilePaintEnd(long cpuStart);
     static native boolean afkSuspended();
     static native void angelSleepGcSet(boolean enabled);
+    static native int angelSleepRequested(); // -1: desktop H control; 0/1: iOS owner intent
     static native int takeAfkRefresh();
     static native int afkPaintPolicy();
     static native boolean ninjaDeepActive();

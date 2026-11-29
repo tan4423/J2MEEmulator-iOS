@@ -19,7 +19,7 @@ public class Display {
         return display != null && display.current == canvas;
     }
     private volatile Displayable current;
-    // Explicit emulator-owned hidden screen. Never selected automatically.
+    // Emulator-owned hidden screen. Desktop H or iOS owner park intent.
     private Displayable sleepSaved; // accessed only under screenChange
     private long sleepAlertDeadline;
     private boolean sleepAlertExpired;
@@ -50,6 +50,12 @@ public class Display {
             if (sleepScreen == null) sleepScreen = new SleepScreen();
             setCurrentInternal(sleepScreen, before, true, true);
         }
+    }
+    private void reconcileSleepIntent() {
+        int requested = NativeBridge.angelSleepRequested();
+        if (requested < 0) return; // desktop H remains independent
+        boolean asleep = current != null && current == sleepScreen;
+        if ((requested != 0) != asleep) toggleSleep();
     }
     // Preserve the native screen while hidden, but retain the newest game
     // Displayable and its automatic Alert timeout. Never synthesize user input.
@@ -348,6 +354,8 @@ public class Display {
                 }
             }
 
+            // Process queued releases before applying the latest owner intent.
+            reconcileSleepIntent();
             // Timed alerts advance their logical next screen even during Sleep.
             if (current != null && current == sleepScreen) tickSleepAlert();
             int refreshAfterAfk = NativeBridge.takeAfkRefresh();

@@ -27,7 +27,9 @@ typedef struct JarBoxTreoState {
     uint64_t probe_heap_peak;
     uint64_t probe_fallback_count;
     int smart_enabled;
-    int angel_sleep_gc; // desktop explicit Sleep; independent of Mode 8
+    int angel_sleep_requested; // owner-scoped iOS park intent
+    int angel_sleep_pressure; // sticky until next park
+    int angel_sleep_gc; // Java acknowledged Sleep, independent of Mode 8
     int angel_sleep_gc_period; // observed periodic GC interval
     uint64_t angel_sleep_gc_budget_hits;
     int smart_fallback;
@@ -211,6 +213,8 @@ static inline void jarbox_treo_smart_set(JarBoxTreoState *state, int enabled) {
     __atomic_store_n(&state->smart_enabled, enabled != 0, __ATOMIC_RELEASE);
 }
 static inline void jarbox_treo_smart_force_safe(JarBoxTreoState *state) {
+    if (__atomic_load_n(&state->angel_sleep_requested, __ATOMIC_ACQUIRE))
+        __atomic_store_n(&state->angel_sleep_pressure, 1, __ATOMIC_RELEASE);
     if (__atomic_load_n(&state->smart_enabled, __ATOMIC_ACQUIRE))
         __atomic_store_n(&state->smart_fallback, 1, __ATOMIC_RELEASE);
 }

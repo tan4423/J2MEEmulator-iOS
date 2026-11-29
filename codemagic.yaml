@@ -25,13 +25,13 @@ workflows:
         JARBOX_RECONSTRUCT_EXPERIMENT: "0" # whole-loop source elimination, explicit candidate
         JARBOX_NINJA_CORE_EXPERIMENT: "0" # continuous scoped Core trial is OFF
         JARBOX_CORE_ABA: "0" # device E3: scoped sink regressed process CPU; full raster default
-        JARBOX_GC_PHASE_DIAG: "1" # coarse GC worker phase attribution; independently switchable
-        JARBOX_CANVAS_PHASE_DIAG: "1" # matched Canvas pre/paint/post CPU; independently switchable
-        JARBOX_NATIVE_PAINT_DIAG: "1" # sparse native CPU attribution; 0 = same-source uninstrumented control
+        JARBOX_GC_PHASE_DIAG: "0" # production: off
+        JARBOX_CANVAS_PHASE_DIAG: "0" # production: off
+        JARBOX_NATIVE_PAINT_DIAG: "0" # production: off
         JARBOX_CROP_CACHE_V2: "1" # candidate; 0 = old direct-mapped cache
         JARBOX_BINARY_SPRITE_EXPERIMENT: "0" # strict full-raster mode-1 candidate; pending CG oracle
-        JARBOX_REGION_STAGE_DIAG: "1" # sparse region tail timing, independently switchable
-        JARBOX_HOTSPOT_DIAG: "1" # cooperative method/backedge sampling; 0 = same-source off
+        JARBOX_REGION_STAGE_DIAG: "0" # production: off
+        JARBOX_HOTSPOT_DIAG: "0" # production: off
         JARBOX_VM_DECODED_INT_EXPERIMENT: "0"
         JARBOX_VM_EVENT_SLEEP_EXPERIMENT: "0"
         JARBOX_VM_CONST_ARITH_FUSION_EXPERIMENT: "0"
@@ -668,11 +668,11 @@ workflows:
         JARBOX_RECONSTRUCT_EXPERIMENT: "0" # whole-loop source elimination, explicit candidate
         JARBOX_NINJA_CORE_EXPERIMENT: "0" # continuous scoped Core trial is OFF
         JARBOX_CORE_ABA: "0" # scoped sink rejected twice
-        JARBOX_GC_PHASE_DIAG: "1" # coarse GC worker phase attribution; independently switchable
-        JARBOX_CANVAS_PHASE_DIAG: "1" # matched Canvas pre/paint/post CPU; independently switchable
+        JARBOX_GC_PHASE_DIAG: "0" # production: off
+        JARBOX_CANVAS_PHASE_DIAG: "0" # production: off
         JARBOX_NATIVE_PAINT_DIAG: "0" # keep hot observers off
         JARBOX_CROP_CACHE_V2: "1" # candidate; 0 = old direct-mapped cache
-        JARBOX_BINARY_SPRITE_EXPERIMENT: "2" # actual raster optimization trial
+        JARBOX_BINARY_SPRITE_EXPERIMENT: "0" # production: off
         JARBOX_REGION_STAGE_DIAG: "0" # keep hot observers off
         JARBOX_HOTSPOT_DIAG: "0" # keep hot observers off
         JARBOX_VM_DECODED_INT_EXPERIMENT: "0"

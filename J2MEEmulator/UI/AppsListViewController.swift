@@ -54,20 +54,8 @@ enum JarBoxGameStorage {
         URL(fileURLWithPath: path).lastPathComponent
     }
 
-    // Treo configuration belongs to the installed JAR group. A clone UUID
-    // is intentionally NOT part of this key. Clone save/FPS keys remain
-    // independent; deleting a clone must not delete the group's policy.
-    nonisolated static func treoPreferenceKey(for jarPath: String) -> String {
-        "treoCompatibleOnly_" + installId(for: jarPath)
-    }
 
-    nonisolated static func treoCompatibleOnly(for jarPath: String) -> Bool {
-        UserDefaults.standard.bool(forKey: treoPreferenceKey(for: jarPath))
-    }
 
-    nonisolated static func setTreoCompatibleOnly(_ enabled: Bool, for jarPath: String) {
-        UserDefaults.standard.set(enabled, forKey: treoPreferenceKey(for: jarPath))
-    }
 
     nonisolated static func installId(for path: String) -> String {
         let name = exactFileName(for: path)
@@ -1667,20 +1655,14 @@ class AppsListViewController: UIViewController,
                      image: UIImage(systemName: "chart.bar.xaxis")) { [weak self] _ in
                 self?.showJarBoxOverview()
             },
-            UIAction(title: "Âm nền Treo (thử nghiệm)", image: UIImage(systemName: "speaker.wave.2")) { [weak self] _ in
-                if let self { JarBoxBackgroundDiagnostics.showAudio(from: self) }
-            },
-            UIAction(title: "Log Treo tắt màn hình", image: UIImage(systemName: "doc.text")) { [weak self] _ in
-                if let self { JarBoxBackgroundDiagnostics.show(from: self) }
-            },
-            UIAction(title: "Xuất log phiên hiện tại", image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in
-                if let self { JarBoxBackgroundDiagnostics.showFlight(from: self) }
-            },
-            UIAction(title: "Xuất lịch sử log (.gz)", image: UIImage(systemName: "archivebox")) { [weak self] _ in
-                if let self { JarBoxBackgroundDiagnostics.showFullFlight(from: self) }
-            },
-            UIAction(title: "Xóa lịch sử Flight Recorder", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
-                if let self { JarBoxBackgroundDiagnostics.clearFlight(from: self) }
+            UIAction(title: "Log JarBox", image: UIImage(systemName: "doc.text")) { [weak self] _ in
+                guard let self else { return }
+                let reports = self.liveGames.map { $0.deepHeadlessReport() }
+                let message = reports.isEmpty ? "Không có phiên game đang chạy." : reports.joined(separator: "\n\n")
+                let alert = UIAlertController(title: "Log JarBox", message: message, preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "Sao chép", style: .default) { _ in UIPasteboard.general.string = message })
+                alert.addAction(UIAlertAction(title: "Đóng", style: .cancel))
+                self.present(alert, animated: true)
             },
             UIAction(title: "Cài đặt", image: UIImage(systemName: "gearshape")) { [weak self] _ in
                 self?.showJarBoxSettings()
@@ -2454,18 +2436,6 @@ class AppsListViewController: UIViewController,
             let quality3D = UIAction(title: "3D", image: UIImage(systemName: "cube")) { [weak self] _ in
                 self?.showShared3DOptions(for: app)
             }
-            // Group-wide Treo preference remains locked during any live tab.
-            let compatible = JarBoxGameStorage.treoCompatibleOnly(for: app.path)
-            let treoActions = [false, true].map { value in
-                UIAction(title: value ? "Tương thích" : "Tự động",
-                         attributes: isRunning ? .disabled : [],
-                         state: value == compatible ? .on : .off) { [weak self] _ in
-                    guard let self, !self.hasNativeGame(for: app.path) else { return }
-                    JarBoxGameStorage.setTreoCompatibleOnly(value, for: app.path)
-                }
-            }
-            let treoSettings = UIMenu(title: "Treo",
-                image: UIImage(systemName: "moon.zzz"), children: treoActions)
             let cloneMenu = self.makeCloneMenu(for: app, cloneCount: clones.count)
             let delete = UIAction(title: "Xóa game", image: UIImage(systemName: "trash"),
                                   attributes: .destructive) { [weak self] _ in
@@ -2473,7 +2443,7 @@ class AppsListViewController: UIViewController,
             }
             let advanced = UIMenu(title: "Nâng cao",
                                   image: UIImage(systemName: "slider.horizontal.3"),
-                                  children: [cloneMenu, treoSettings, resolution, fps, quality3D])
+                                  children: [cloneMenu, resolution, fps, quality3D])
             let rename = UIAction(title: "Đổi tên", image: UIImage(systemName: "pencil")) { [weak self] _ in
                 self?.promptRenameApp(app)
             }
@@ -2502,8 +2472,7 @@ class AppsListViewController: UIViewController,
             "Nhà phát triển: " + (app.vendor ?? "Không khai báo"),
             "Màn hình: " + String(resolution.w) + " × " + String(resolution.h),
             "Giới hạn FPS: " + (fps == 0 ? "Không giới hạn" : String(fps)),
-            "Treo: " +
-                (JarBoxGameStorage.treoCompatibleOnly(for: app.path) ? "Tương thích" : "Tự động"),
+            "Treo: Tự động khi ẩn",
             "Trạng thái: " + (active ? "Đang chạy ẩn" : "Không chạy ẩn")
         ]
         // Filesystem metadata only: never inspect binary RMS contents.
@@ -2527,7 +2496,7 @@ class AppsListViewController: UIViewController,
                                       message: lines.joined(separator: "\n"),
                                       preferredStyle: .alert)
         if let game = activeGame {
-            alert.addAction(UIAlertAction(title: "Sao chép log Deep Headless", style: .default) { [weak game] _ in
+            alert.addAction(UIAlertAction(title: "Sao chép log JarBox", style: .default) { [weak game] _ in
                 guard let game else { return }
                 UIPasteboard.general.string = game.deepHeadlessReport()
             })
@@ -2859,7 +2828,6 @@ class AppsListViewController: UIViewController,
                 try FileManager.default.removeItem(atPath: root)
                 try FileManager.default.removeItem(atPath: app.path)
                 let gid = Self.gameId(for: app)
-                UserDefaults.standard.removeObject(forKey: JarBoxGameStorage.treoPreferenceKey(for: app.path))
                 JarBoxGameStorage.rememberLastTab(jarPath: app.path, cloneID: nil)
                 for prefix in ["displayName_", "ss3d_", "resW_", "resH_", "fpsLimit_"] {
                     UserDefaults.standard.removeObject(forKey: prefix + gid)

@@ -490,6 +490,7 @@ FN(reportLaunchError){/* Do not persist exception strings that may contain crede
 /* These hooks describe the explicitly selected compatible/full-paint baseline.
    No headless authorization is granted by the lab. */
 FN(zero){PI(0);OK;}
+FN(desktopSleepIntent){PI(-1);OK;}
 FN(zero_long){PJ(0);OK;}
 FN(noop){OK;}
 FN(displayWaitEnabled){PI(display_cond_ready&&atomic_load(&sleep_gc_active));OK;}
@@ -578,7 +579,7 @@ static java_native_method methods[]={
  N(pollInputEvent,"()[I",pollInputEvent),N(isStopRequested,"()Z",isStopRequested),
  N(startupPhase,"(IJ)V",startupPhase),N(reportLaunchError,"(Ljava/lang/String;)V",reportLaunchError),
  N(afkBufferBlitBegin,"(IIZ)J",zero_long),N(afkBufferBlitEnd,"(J)V",noop),
- N(angelSleepGcSet,"(Z)V",angelSleepGcSet),N(afkSuspended,"()Z",zero),N(takeAfkRefresh,"()I",zero),N(afkPaintPolicy,"()I",labPaintPolicy),
+ N(angelSleepGcSet,"(Z)V",angelSleepGcSet),N(angelSleepRequested,"()I",desktopSleepIntent),N(afkSuspended,"()Z",zero),N(takeAfkRefresh,"()I",zero),N(afkPaintPolicy,"()I",labPaintPolicy),
  N(ninjaDeepActive,"()Z",zero),N(ninjaDeepSkip,"(Ljava/lang/Object;I)Z",zero),
  N(ninjaCorePaint,"(Ljava/lang/Object;)Z",labCorePaint),N(ninjaCorePaintResult,"(I)V",labCoreResult),
  N(afkImageCacheEnabled,"()Z",zero),N(imageCacheNote,"(II)V",noop),N(afkCanvasResult,"(I)V",noop),
