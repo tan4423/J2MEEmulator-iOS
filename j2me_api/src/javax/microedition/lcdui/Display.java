@@ -28,7 +28,7 @@ public class Display {
 
     static boolean isSleepHidden(Canvas canvas) {
         Display display = instance;
-        return display != null && display.current == display.sleepScreen && canvas != display.sleepScreen;
+        return display != null && display.sleepScreen != null && display.current == display.sleepScreen && canvas != display.sleepScreen;
     }
 
     private static final class SleepScreen extends Canvas {
