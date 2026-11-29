@@ -77,6 +77,13 @@ public class RecordStoreImpl extends RecordStore {
 	private long lastModified = 0;
 	private int openCount = 0;
 	private volatile boolean open;
+	private volatile boolean persistenceFailed;
+	boolean hasPersistenceFailure() { return persistenceFailed; }
+	void notePersistenceFailure() { persistenceFailed = true; }
+	private void checkWritable() throws RecordStoreException {
+		if (!open) throw new RecordStoreNotOpenException();
+		if (persistenceFailed) throw new RecordStoreException("RMS write failed; close and reopen store");
+	}
 
 	RecordStoreImpl(RecordStoreManager recordStoreManager, String recordStoreName) {
 		this.recordStoreManager = recordStoreManager;
@@ -125,14 +132,18 @@ public class RecordStoreImpl extends RecordStore {
 			lastRecordId = dis.readInt();
 	}
 
-	void readRecord(DataInputStream dis) throws IOException {
+	void readRecord(DataInputStream dis, int expectedId, long fileSize) throws IOException {
 		int recordId = dis.readInt();
-		if (recordId > lastRecordId) {
-			lastRecordId = recordId;
-		}
 		dis.readInt(); // TODO Tag
-		byte[] data = new byte[dis.readInt()];
+		int size = dis.readInt();
+		// Match the existing 1 MiB write limit; reject broken lengths before
+		// allocation. Never accept a record from another file or store.
+		if (recordId <= 0 || recordId != expectedId || size < 0 ||
+				size > 1024 * 1024 || fileSize != 12L + size)
+			throw new IOException("Invalid RMS record");
+		byte[] data = new byte[size];
 		dis.readFully(data, 0, data.length);
+		if (recordId > lastRecordId) lastRecordId = recordId;
 		this.records.put(recordId, data);
 	}
 
@@ -341,7 +352,9 @@ public class RecordStoreImpl extends RecordStore {
 		// detach a record map while a writer still owns it.
 		synchronized (recordStoreManager) {
 			synchronized (recordsLock) {
-				nextRecordID = getNextRecordID();
+				checkWritable();
+				if (lastRecordId == Integer.MAX_VALUE) throw new RecordStoreFullException();
+				nextRecordID = lastRecordId + 1;
 				records.put(nextRecordID, recordData);
 				version++;
 				lastModified = System.currentTimeMillis();
@@ -363,7 +376,7 @@ public class RecordStoreImpl extends RecordStore {
 
 		synchronized (recordStoreManager) {
 			synchronized (recordsLock) {
-				if (!open) throw new RecordStoreNotOpenException();
+				checkWritable();
 				if (records.remove(recordId) == null) {
 					throw new InvalidRecordIDException();
 				}
@@ -442,7 +455,7 @@ public class RecordStoreImpl extends RecordStore {
 
 		synchronized (recordStoreManager) {
 			synchronized (recordsLock) {
-				if (!open) throw new RecordStoreNotOpenException();
+				checkWritable();
 				if (!records.containsKey(recordId)) {
 					throw new InvalidRecordIDException();
 				}

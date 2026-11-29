@@ -118,7 +118,7 @@ public class RecordEnumerationImpl implements RecordEnumeration {
 		if (!recordStoreImpl.isOpen()) {
 			throw new RecordStoreNotOpenException();
 		}
-		if (currentRecord < 0) {
+		if (currentRecord <= 0) {
 			throw new InvalidRecordIDException();
 		}
 
@@ -129,7 +129,7 @@ public class RecordEnumerationImpl implements RecordEnumeration {
 
 	@Override
 	public int previousRecordId() throws InvalidRecordIDException {
-		if (currentRecord < 0) {
+		if (currentRecord <= 0) {
 			throw new InvalidRecordIDException();
 		}
 
@@ -140,12 +140,12 @@ public class RecordEnumerationImpl implements RecordEnumeration {
 
 	@Override
 	public boolean hasNextElement() {
-		return currentRecord != numRecords();
+		return currentRecord < numRecords();
 	}
 
 	@Override
 	public boolean hasPreviousElement() {
-		return currentRecord != 0;
+		return currentRecord > 0;
 	}
 
 	@Override
@@ -155,26 +155,25 @@ public class RecordEnumerationImpl implements RecordEnumeration {
 
 	@Override
 	public void rebuild() {
-		enumerationRecords.removeAllElements();
-		//
-		// filter
-		//
+		// User filters/comparators can call RMS recursively. Never invoke
+		// them under recordsLock (manager -> records is the write order).
+		HashMap<Integer, byte[]> snapshot;
 		synchronized (recordStoreImpl.recordsLock) {
-			HashMap<Integer, byte[]> records = recordStoreImpl.records;
-			for (Map.Entry<Integer, byte[]> e : records.entrySet()) {
-				byte[] data = e.getValue();
-				if (filter != null && !filter.matches(data)) {
-					continue;
-				}
-				enumerationRecords.add(new EnumerationRecord(e.getKey(), data));
-			}
+			snapshot = new HashMap<>(recordStoreImpl.records);
 		}
-
-		//
-		// sort
-		//
+		Vector<EnumerationRecord> next = new Vector<>();
+		for (Map.Entry<Integer, byte[]> entry : snapshot.entrySet()) {
+			byte[] data = entry.getValue();
+			if (filter != null && !filter.matches(data.clone())) continue;
+			next.add(new EnumerationRecord(entry.getKey(), data));
+		}
 		if (comparator != null) {
-			Collections.sort(enumerationRecords, (lhs, rhs) -> comparator.compare(lhs.value, rhs.value));
+			Collections.sort(next, (lhs, rhs) -> comparator.compare(lhs.value.clone(), rhs.value.clone()));
+		}
+		synchronized (enumerationRecords) {
+			enumerationRecords.removeAllElements();
+			enumerationRecords.addAll(next);
+			if (currentRecord > enumerationRecords.size()) currentRecord = enumerationRecords.size();
 		}
 	}
 
@@ -199,6 +198,10 @@ public class RecordEnumerationImpl implements RecordEnumeration {
 
 	@Override
 	public void destroy() {
+		recordStoreImpl.removeRecordListener(recordListener);
+		keepUpdated = false;
+		enumerationRecords.removeAllElements();
+		currentRecord = 0;
 	}
 
 	static class EnumerationRecord {

@@ -71,6 +71,13 @@ public class AndroidRecordStoreManager implements RecordStoreManager {
 	private void cacheClosedStore(RecordStoreImpl store) {
 		String name = store.getRecordStoreName();
 		if (store.isOpen()) return;
+		if (store.hasPersistenceFailure()) {
+			// A partial I/O failure must never publish a warm in-memory
+			// snapshot over the authoritative files on the next open.
+			evictClosedStore(name);
+			store.clearCachedRecords();
+			return;
+		}
 		if (recordStores == null || recordStores.get(name) != store) {
 			store.clearCachedRecords();
 			return;
@@ -219,6 +226,8 @@ public class AndroidRecordStoreManager implements RecordStoreManager {
 		RecordStoreImpl recordStoreImpl;
 		Object value = recordStores.get(recordStoreName);
 		if (value instanceof RecordStoreImpl && ((RecordStoreImpl) value).isOpen()) {
+			if (((RecordStoreImpl) value).hasPersistenceFailure())
+				throw new RecordStoreException("RMS write failed; close and reopen store");
 			((RecordStoreImpl) value).setOpen();
 
 			return (RecordStoreImpl) value;
@@ -284,7 +293,7 @@ public class AndroidRecordStoreManager implements RecordStoreManager {
 					if (isRecordFile(recordStoreName, name)) {
 						File file = new File(dataDir, name);
 						try (DataInputStream dis = new DataInputStream(new FileInputStream(file))) {
-							recordStoreImpl.readRecord(dis);
+							recordStoreImpl.readRecord(dis, recordIdFromFile(recordStoreName, name), file.length());
 						} catch (IOException e) {
 							// No fake zero-byte records. Keep the original disk data
 							// unchanged; report an actual RMS failure to the MIDlet.
@@ -325,8 +334,9 @@ public class AndroidRecordStoreManager implements RecordStoreManager {
 	public void loadRecord(RecordStoreImpl recordStoreImpl, int recordId)
 			throws RecordStoreException {
 		String recordName = getRecordFileName(recordStoreImpl.getName(), recordId);
-		try (DataInputStream dis = new DataInputStream(new FileInputStream(new File(getDataDir(), recordName)))) {
-			recordStoreImpl.readRecord(dis);
+		File file = new File(getDataDir(), recordName);
+		try (DataInputStream dis = new DataInputStream(new FileInputStream(file))) {
+			recordStoreImpl.readRecord(dis, recordId, file.length());
 		} catch (FileNotFoundException e) {
 			throw new InvalidRecordIDException();
 		} catch (IOException e) {
@@ -341,49 +351,57 @@ public class AndroidRecordStoreManager implements RecordStoreManager {
 		saveToDisk(recordStoreImpl, recordId);
 	}
 
-	private synchronized void deleteFromDisk(RecordStoreImpl recordStore, int recordId)
-			throws RecordStoreException {
-		String headerName = getHeaderFileName(recordStore.getName());
-		try (DataOutputStream dos = new DataOutputStream(new FileOutputStream(new File(getDataDir(), headerName)))) {
-			recordStore.writeHeader(dos);
-		} catch (IOException e) {
-			System.out.println("RecordStore.saveToDisk: ERROR writing object to " + headerName + ": " + e.getMessage());
-			throw new RecordStoreException(e.getMessage());
+	// Same-directory POSIX rename replaces an individual file atomically.
+	// Preserve the existing MIDRMS format; never truncate a live save file.
+	// A stopped JVM may leave an ignored .tmp; the next write replaces it.
+	private void replaceFile(RecordStoreImpl store, int id, File target) throws IOException {
+		File staged = new File(target.getPath() + ".tmp");
+		try {
+			try (DataOutputStream dos = new DataOutputStream(new FileOutputStream(staged))) {
+				if (id == -1) store.writeHeader(dos);
+				else store.writeRecord(dos, id);
+				dos.flush();
+			}
+			if (!staged.renameTo(target)) throw new IOException("RMS rename failed");
+		} finally {
+			if (staged.exists()) staged.delete();
 		}
-
-		File target = new File(getDataDir(), getRecordFileName(recordStore.getName(), recordId));
-		if (target.exists() && !target.delete()) {
-			RmsEventLog.note("DELETE_ERROR", recordStore.getName(), recordId, -1);
-			throw new RecordStoreException("RMS delete failed; record file preserved");
-		}
-		RmsEventLog.note("DELETE_RECORD", recordStore.getName(), recordId, -1);
 	}
 
-	/**
-	 * @param recordId -1 for storing only header
-	 */
+	private synchronized void deleteFromDisk(RecordStoreImpl recordStore, int recordId)
+			throws RecordStoreException {
+		String name = recordStore.getName();
+		File target = new File(getDataDir(), getRecordFileName(name, recordId));
+		try {
+			if (target.exists() && !target.delete())
+				throw new IOException("RMS delete failed");
+			replaceFile(recordStore, -1, new File(getDataDir(), getHeaderFileName(name)));
+		} catch (IOException e) {
+			recordStore.notePersistenceFailure();
+			RmsEventLog.note("DELETE_ERROR", name, recordId, -1);
+			throw new RecordStoreException("RMS delete failed; reopen store");
+		}
+		RmsEventLog.note("DELETE_RECORD", name, recordId, -1);
+	}
+
 	private synchronized void saveToDisk(RecordStoreImpl recordStore, int recordId)
 			throws RecordStoreException {
-		String headerName = getHeaderFileName(recordStore.getName());
-		try (DataOutputStream dos = new DataOutputStream(new FileOutputStream(new File(getDataDir(), headerName)))) {
-			recordStore.writeHeader(dos);
+		String name = recordStore.getName();
+		try {
+			// Record first, header last. On restart readRecord repairs
+			// the high-water ID from the persisted record filenames.
+			if (recordId != -1)
+				replaceFile(recordStore, recordId, new File(getDataDir(), getRecordFileName(name, recordId)));
+			replaceFile(recordStore, -1, new File(getDataDir(), getHeaderFileName(name)));
 		} catch (IOException e) {
-			RmsEventLog.note("SAVE_ERROR", recordStore.getName(), -1, -1);
-			throw new RecordStoreException("RMS header write failed");
+			recordStore.notePersistenceFailure();
+			RmsEventLog.note("SAVE_ERROR", name, recordId, -1);
+			throw new RecordStoreException("RMS write failed; reopen store");
 		}
-
 		if (recordId != -1) {
-			String recordName = getRecordFileName(recordStore.getName(), recordId);
-			try (DataOutputStream dos = new DataOutputStream(new FileOutputStream(new File(getDataDir(), recordName)))) {
-				recordStore.writeRecord(dos, recordId);
-			} catch (IOException e) {
-				RmsEventLog.note("SAVE_ERROR", recordStore.getName(), recordId, -1);
-				throw new RecordStoreException("RMS record write failed");
-			}
 			byte[] data;
 			synchronized (recordStore.recordsLock) { data = recordStore.records.get(recordId); }
-			RmsEventLog.note("SAVE", recordStore.getName(), recordId,
-				data == null ? -1 : data.length);
+			RmsEventLog.note("SAVE", name, recordId, data == null ? -1 : data.length);
 		}
 	}
 
@@ -395,6 +413,14 @@ public class AndroidRecordStoreManager implements RecordStoreManager {
 
 	// Exact on-disk grammar: <store>.<positive decimal record ID>.rsr.
 	// Store names may contain dots; prefix-only matches cross store boundaries.
+	private static int recordIdFromFile(String store, String name) throws IOException {
+		try {
+			return Integer.parseInt(name.substring(store.length()+1,
+				name.length()-RECORD_STORE_RECORD_SUFFIX.length()));
+		} catch (NumberFormatException e) {
+			throw new IOException("Invalid RMS record ID");
+		}
+	}
 	private static boolean isRecordFile(String store, String name) {
 		String prefix = store + ".";
 		if (!name.startsWith(prefix) || !name.endsWith(RECORD_STORE_RECORD_SUFFIX)) return false;

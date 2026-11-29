@@ -134,6 +134,21 @@ public class RmsSmoke {
             }
             return;
         }
+        if ("io-failure".equals(mode)) {
+            RecordStore r=RecordStore.openRecordStore("settings",false);
+            java.io.File staged=new java.io.File(args[0],"rms/settings.1.rsr.tmp");
+            if (!staged.mkdir()) throw new AssertionError("fault injection");
+            try {
+                r.setRecord(1,new byte[]{99},0,1);
+                throw new AssertionError("expected save failure");
+            } catch (RecordStoreException expected) {}
+            r.closeRecordStore();
+            RecordStore reopened=RecordStore.openRecordStore("settings",false);
+            if (!args[2].equals(new String(reopened.getRecord(1),"UTF-8")))
+                throw new AssertionError("failed write poisoned cache");
+            reopened.closeRecordStore();
+            return;
+        }
         if ("write-race".equals(mode)) {
             final RecordStore r = RecordStore.openRecordStore("auto", true);
             final java.util.Set<Integer> ids = java.util.Collections.synchronizedSet(new java.util.HashSet<Integer>());
@@ -342,6 +357,16 @@ class RmsPersistenceAuditTest(unittest.TestCase):
         root.mkdir()
         self.run_case(classes, root, "write", "RACE_PRIVATE")
         self.run_case(classes, root, "cache-race", "RACE_PRIVATE")
+
+    def test_failed_write_preserves_old_record_and_discards_dirty_cache(self):
+        classes = self.compile()
+        root = self.root / "io-failure"
+        root.mkdir()
+        self.run_case(classes, root, "write", "OLD_AUTO_CONFIG")
+        original = (root / "rms/settings.1.rsr").read_bytes()
+        self.run_case(classes, root, "io-failure", "OLD_AUTO_CONFIG")
+        self.assertEqual((root / "rms/settings.1.rsr").read_bytes(), original)
+        self.run_case(classes, root, "read", "OLD_AUTO_CONFIG")
 
     def test_concurrent_writes_and_exact_store_names(self):
         classes = self.compile()
