@@ -12,6 +12,7 @@ on:
       - 'tools/tests/test_energy_policy.py'
       - 'tools/tests/test_socket_transport_contract.py'
       - 'tools/tests/test_socket_session_lifecycle.py'
+      - 'tools/tests/benchmark_network_latency.py'
       - 'J2MEEmulator/RuntimePatches/java/net/Socket.java'
       - '.github/workflows/jarbox-game-health-check.yml'
   workflow_dispatch:
@@ -30,3 +31,7 @@ jobs:
       - run: python3 -m unittest discover -s tools/tests -p test_socket_transport_contract.py -v
       - run: python3 -m unittest discover -s tools/tests -p test_socket_session_lifecycle.py -v
       - run: python3 -m unittest discover -s tools/tests -p test_socket_options.py -v
+      - name: Native TCP loopback latency distribution
+        run: |
+          set -o pipefail
+          python3 tools/tests/benchmark_network_latency.py | tee -a "$GITHUB_STEP_SUMMARY"
