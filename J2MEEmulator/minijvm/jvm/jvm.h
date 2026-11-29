@@ -1104,6 +1104,7 @@ struct _MethodInfo {
     u8 treo_jar_audit_kind;
     u8 treo_utf16_kind; // 0 unknown, 1 ordinary, 2 bootstrap high-surrogate predicate
     u8 treo_array_lookup_kind; // 0 unknown, 1 ordinary, 2 exact safe int[] lookup pattern
+    u8 game_health_role; // immutable semantic observation tag, not optimization eligibility
     u16 treo_mod_diag_roles; // immutable diagnostic classification, zero = unknown
     u8 treo_int_leaf_kind; // exact primitive expression classified before bytecode conversion
     u32 treo_ref_leaf; // raw shape: field CP index and lazy-branch flag

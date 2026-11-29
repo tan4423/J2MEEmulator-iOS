@@ -1523,7 +1523,16 @@ class GameViewController: UIViewController {
                 let process = v.process_ok != 0 ? String(format: "%.2f", Double(v.process_ns)*scale) : "?"
                 let java = v.threads_ok != 0 ? String(format: "%.2f", Double(v.java_ns)*scale) : "?"
                 let gc = v.threads_ok != 0 ? String(format: "%.2f", Double(v.gc_ns)*scale) : "?"
-                return "\(name) seconds=\(Double(v.elapsed_ns)/1e9) process_cpu=\(process) java_cpu=\(java) gc_cpu=\(gc)"
+                let h = v.health
+                let seconds = Double(v.elapsed_ns)/1e9
+                let rate: (UInt64) -> String = { String(format: "%.2f", Double($0)/seconds) }
+                let world = h.profile == 2 ? rate(h.world_ticks) : "unavailable"
+                let auto = h.profile == 2 ? rate(h.auto_calls) : "unavailable"
+                let screen = h.profile == 2 ? rate(h.screen_updates) : "unavailable"
+                let known = h.profile >= 1 && h.profile <= 4
+                let character = known ? String(h.character_updates) : "unavailable"
+                let queued = known ? String(h.queue_calls) : "unavailable"
+                return "\(name) seconds=\(seconds) process_cpu=\(process) java_cpu=\(java) gc_cpu=\(gc)\nhealth_\(name):profile=\(h.profile) world_ticks_s=\(world) screen_updates_s=\(screen) auto_strategy_calls_s=\(auto) character_updates=\(character) queue_calls=\(queued) rx_ops=\(h.rx_ops) tx_ops=\(h.tx_ops) rx_bytes=\(h.rx_bytes) tx_bytes=\(h.tx_bytes)"
             }
             lines += [window("visible",cpu.last_visible),window("last_sleep",cpu.last_treo),window("current",cpu.current)]
         }

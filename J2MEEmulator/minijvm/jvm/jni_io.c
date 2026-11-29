@@ -600,6 +600,7 @@ static s32 sock_recv_impl(VmSock *vmsock, u8 *buf, s32 count, Runtime *runtime, 
             thrd_yield();
             continue;
         }
+        if (runtime->jvm->session) jbh_io(&runtime->jvm->session->treo_state.game_health,1,ret);
         return ret > 0 ? ret : ret == 0 ? -1 : strict ? -3 : -1; // EOF differs from I/O failure
     }
     return strict ? -3 : -1;
@@ -625,6 +626,7 @@ static s32 sock_send(VmSock *vmsock, const u8 *buf, s32 count, Runtime *runtime)
             continue;
         }
         // Preserve actual partial counts for native callers that loop.
+        if (runtime->jvm->session) jbh_io(&runtime->jvm->session->treo_state.game_health,0,ret);
         return ret > 0 ? ret : -1;
     }
     return -1;
@@ -1027,6 +1029,7 @@ s32 org_mini_net_SocketNative_sslc_read(Runtime *runtime, JClass *clazz) {
         jthread_block_enter(runtime);
         ret = sslc_read((SSLC_Entry *) jbyte_arr->arr_body, data_arr->arr_body + offset, len);
         jthread_block_exit(runtime);
+        if (runtime->jvm->session) jbh_io(&runtime->jvm->session->treo_state.game_health,1,ret);
     }
     push_int(runtime->stack, ret < 0 ? -1 : ret);
 #if _JVM_DEBUG_LOG_LEVEL > 5
@@ -1048,6 +1051,7 @@ s32 org_mini_net_SocketNative_sslc_write(Runtime *runtime, JClass *clazz) {
         jthread_block_enter(runtime);
         ret = sslc_write((SSLC_Entry *) jbyte_arr->arr_body, data_arr->arr_body + offset, len);
         jthread_block_exit(runtime);
+        if (runtime->jvm->session) jbh_io(&runtime->jvm->session->treo_state.game_health,0,ret);
     }
     push_int(runtime->stack, ret < 0 ? -1 : ret);
 #if _JVM_DEBUG_LOG_LEVEL > 5

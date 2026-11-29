@@ -1,17 +1,20 @@
 #ifndef JARBOX_CPU_WINDOW_H
 #define JARBOX_CPU_WINDOW_H
 #include <stdint.h>
+#include "jarbox_game_health.h"
 // CPU nanoseconds, one core = 100%. Process includes all sessions and UIKit.
 enum { JARBOX_CPU_RUNNER=0, JARBOX_CPU_JAVA=1, JARBOX_CPU_GC=2, JARBOX_CPU_KINDS=3 };
 typedef struct {
     uint64_t wall_ns, process_ns, runner_ns, java_ns, gc_ns;
     uint64_t gc_cycles, requests, skips, errors;
     int process_ok;
+    JarBoxGameHealth health;
 } JarBoxCpuPoint;
 typedef struct {
     uint64_t start_ns, end_ns, elapsed_ns, process_ns, runner_ns, java_ns, gc_ns;
     uint64_t gc_cycles, requests, skips, sample_errors;
     int mode, valid, process_ok, threads_ok;
+    JarBoxGameHealth health;
 } JarBoxCpuWindow;
 typedef struct {
     JarBoxCpuPoint start;
@@ -24,6 +27,7 @@ static inline JarBoxCpuWindow jarbox_cpu_window(JarBoxCpuPoint a, JarBoxCpuPoint
     w.mode=mode; w.start_ns=a.wall_ns; w.end_ns=b.wall_ns;
     if (!a.wall_ns || b.wall_ns<=a.wall_ns) return w;
     w.valid=1; w.elapsed_ns=b.wall_ns-a.wall_ns;
+    w.health=jbh_delta(a.health,b.health);
     w.process_ok=a.process_ok && b.process_ok && b.process_ns>=a.process_ns;
     if (w.process_ok) w.process_ns=b.process_ns-a.process_ns;
     // Fail closed after any failed thread sample in this session.

@@ -337,11 +337,24 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
             let p = after.progress
             let valid = before.trace_ok != 0 && after.trace_ok != 0 && p.start_ns != 0
             let cpu = jarbox_cpu_window(before.cpu, after.cpu, before.mode)
-            let status = !valid ? "trace_unavailable" : p.samples == 0 ? "no_qualified_heartbeat" : "heartbeat_observed"
+            let h = cpu.health
+            let status = h.profile == 2 && h.world_ticks > 0 ? "world_updates_observed" :
+                h.profile == 2 ? "no_world_updates_observed" :
+                h.profile >= 1 && h.profile <= 4 && h.character_updates > 0 ? "character_updates_observed" :
+                "semantic_tick_unavailable"
             let first = valid && p.samples > 0 ? delta(p.start_ns, p.first_ns) : "unavailable"
             let last = valid && p.samples > 0 ? delta(p.start_ns, p.last_ns) : "unavailable"
             lines.append("token=\(token),status=\(status),mode_before=\(before.mode),mode_after=\(after.mode),family=\(after.family),canvas=\(after.canvas)")
-            lines.append("elapsed_ns=\(valid ? delta(p.start_ns,p.end_ns) : "unavailable"),samples=\(p.samples),first_offset_ns=\(first),last_offset_ns=\(last),max_observed_gap_ns=\(valid ? String(p.max_gap_ns) : "unavailable")")
+            lines.append("legacy_repaint_trace_elapsed_ns=\(valid ? delta(p.start_ns,p.end_ns) : "unavailable"),samples=\(p.samples),first_offset_ns=\(first),last_offset_ns=\(last),max_observed_gap_ns=\(valid ? String(p.max_gap_ns) : "unavailable")")
+            let duration = Double(cpu.elapsed_ns)/1e9
+            let rate: (UInt64) -> String = { n in duration > 0 ? String(format: "%.2f",Double(n)/duration) : "unavailable" }
+            let semantic = h.profile == 2 && cpu.valid != 0
+            let supported = h.profile >= 1 && h.profile <= 4 && cpu.valid != 0
+            lines.append("health:profile=\(h.profile),world_ticks=\(semantic ? String(h.world_ticks) : "unavailable"),world_ticks_s=\(semantic ? rate(h.world_ticks) : "unavailable"),screen_updates_s=\(semantic ? rate(h.screen_updates) : "unavailable"),auto_strategy_calls=\(semantic ? String(h.auto_calls) : "unavailable"),auto_strategy_calls_s=\(semantic ? rate(h.auto_calls) : "unavailable"),character_updates=\(supported ? String(h.character_updates) : "unavailable"),queue_calls=\(supported ? String(h.queue_calls) : "unavailable"),rx_ops=\(h.rx_ops),tx_ops=\(h.tx_ops),rx_bytes=\(h.rx_bytes),tx_bytes=\(h.tx_bytes)")
+            let worldValid = semantic && before.world_trace_ok != 0 && after.world_trace_ok != 0
+            let autoValid = semantic && before.auto_trace_ok != 0 && after.auto_trace_ok != 0
+            let w = after.world_progress, a = after.auto_progress
+            lines.append("world_trace_samples=\(worldValid ? String(w.samples) : "unavailable"),world_gap_max_ns=\(worldValid ? String(w.max_gap_ns) : "unavailable"),auto_trace_samples=\(autoValid ? String(a.samples) : "unavailable"),auto_gap_max_ns=\(autoValid ? String(a.max_gap_ns) : "unavailable"),gap_includes_scene_boundaries=1")
             lines.append("requests_delta=\(delta(before.cpu.requests,after.cpu.requests)),skips_delta=\(delta(before.cpu.skips,after.cpu.skips)),cpu_valid=\(cpu.threads_ok),runner_cpu_ns=\(cpu.runner_ns),java_cpu_ns=\(cpu.java_ns),gc_cpu_ns=\(cpu.gc_ns),sample_errors=\(cpu.sample_errors)")
             // Process CPU includes every JVM and app/audio/UI overhead.
             // It overlaps across token windows: never sum these values.

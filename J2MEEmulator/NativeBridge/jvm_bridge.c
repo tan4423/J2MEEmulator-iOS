@@ -191,7 +191,6 @@ int treo_ninja_deep_verified(void) {
  *
  * One archive read at MIDlet load; no ZIP or disk work in the Treo hot loop.
  */
-#if defined(TREO_NINJA_CORE_EXPERIMENT) && TREO_NINJA_CORE_EXPERIMENT
 // Launch-only exact archive gate. Bounded streaming hash; no file I/O in paint.
 static int treo_core_digest(const char *path,unsigned char digest[32]) {
     if (!path) return 0;
@@ -225,7 +224,6 @@ static int treo_residual_api_identity(const char *root) {
     return n>0&&(size_t)n<sizeof(path)&&treo_core_digest(path,digest)&&
            !memcmp(digest,jbr_bundled_boot_sha256,32);
 }
-#endif
 #endif
 static int treo_is_nso_family(const char *jar_path, int *init_target) {
     *init_target = 0;
@@ -1125,6 +1123,7 @@ static JarBoxCpuPoint bridge_cpu_point(JarBoxSession *s) {
         p.process_ns=((uint64_t)ru.ru_utime.tv_sec+(uint64_t)ru.ru_stime.tv_sec)*UINT64_C(1000000000)
             +((uint64_t)ru.ru_utime.tv_usec+(uint64_t)ru.ru_stime.tv_usec)*1000;
     }
+    p.health=jbh_snapshot(&s->treo_state.game_health);
     p.gc_cycles=__atomic_load_n(&s->treo_state.gc_worker_cycles,__ATOMIC_RELAXED);
     p.requests=__atomic_load_n(&s->treo_state.nso_repaint_requests,__ATOMIC_RELAXED);
     p.skips=jarbox_treo_nso_skip_count(&s->treo_state,0);
@@ -1445,10 +1444,17 @@ static void bridge_background_sample_visitor(MiniJVM *vm,void *arg) {
     JarBoxBackgroundSample *out=call->out;
     JarBoxSession *s=vm->session;
     uint64_t now=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
-    if (call->entering)
+    if (call->entering) {
         out->trace_ok=jarbox_background_begin(&s->treo_state.background_trace,now);
-    else
+        if(s->treo_state.game_health.profile==2) {
+            out->world_trace_ok=jarbox_background_begin(&s->treo_state.health_world_trace,now);
+            out->auto_trace_ok=jarbox_background_begin(&s->treo_state.health_auto_trace,now);
+        }
+    } else {
         out->trace_ok=jarbox_background_end(&s->treo_state.background_trace,now,&out->progress);
+        out->world_trace_ok=jarbox_background_end(&s->treo_state.health_world_trace,now,&out->world_progress);
+        out->auto_trace_ok=jarbox_background_end(&s->treo_state.health_auto_trace,now,&out->auto_progress);
+    }
     pthread_mutex_lock(&bridge_cpu_lock);
     out->cpu=bridge_cpu_point(s);
     pthread_mutex_unlock(&bridge_cpu_lock);
@@ -1730,13 +1736,14 @@ static int bridge_init_slot(JarBoxVMContext *slot, const char *res_root, const c
     if (atomic_load_explicit(&slot->stop_requested, memory_order_acquire)) return -9;
     // These results belong to this archive, not the most recent launch.
     int ninja_match = 0, init_target = 0;
-    unsigned ninja_core_profile = 0;
+    unsigned ninja_core_profile = 0, health_profile = 0;
     if (jvm_bridge_supported_concurrent_sessions() == 1)
         treo_nso_probe_reset();
 #if defined(TREO_IOS_GAME_JIT) && __JVM_OS_IOS__ && !defined(TREO_NINJA_DEEP_DISABLED)
     ninja_match = treo_is_nso_family(midlet_jar, &init_target);
+    if (ninja_match) health_profile=treo_ninja_core_archive_profile(midlet_jar);
 #if defined(TREO_NINJA_CORE_EXPERIMENT) && TREO_NINJA_CORE_EXPERIMENT
-    if (ninja_match) ninja_core_profile=treo_ninja_core_archive_profile(midlet_jar);
+    ninja_core_profile=health_profile;
 #if (defined(TREO_RESIDUAL_EXPERIMENT) && TREO_RESIDUAL_EXPERIMENT && __JVM_OS_IOS__)
     // All five exact archive profiles may use the scoped raster sink.
     // Only Nick profile 2 receives the separate residual authorization below.
@@ -1810,6 +1817,7 @@ static int bridge_init_slot(JarBoxVMContext *slot, const char *res_root, const c
     // recognition or give a foreign Canvas permission to use the fast path.
     jarbox_treo_nso_profile_set(&slot->jvm->session->treo_state,
         ninja_match, init_target);
+    slot->jvm->session->treo_state.game_health.profile=health_profile;
     __atomic_store_n(&slot->jvm->session->treo_state.ninja_core.profile,ninja_core_profile,__ATOMIC_RELEASE);
 #if (defined(TREO_RESIDUAL_EXPERIMENT) && TREO_RESIDUAL_EXPERIMENT && __JVM_OS_IOS__)
     __atomic_store_n(&slot->jvm->session->treo_state.residual_archive_verified,ninja_core_profile==2,__ATOMIC_RELEASE);

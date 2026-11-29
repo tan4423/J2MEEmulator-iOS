@@ -2853,6 +2853,30 @@ static inline int jarbox_try_ref_leaf(MethodInfo *method, Runtime *caller) {
 #if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
 #include "jarbox_desktop_headless.h"
 #endif
+#if __JVM_OS_IOS__
+static inline void jbh_completed(Runtime *r,unsigned role) {
+    if (!role || !r->jvm->session) return;
+    JarBoxTreoState *s=&r->jvm->session->treo_state;
+    jbh_note(&s->game_health,role);
+    JarBoxBackgroundTrace *t=role==JBH_WORLD?&s->health_world_trace:
+        role==JBH_AUTO_CALLER?&s->health_auto_trace:NULL;
+    if(t && jarbox_background_enabled(t))
+        jarbox_background_note_interval(t,clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW),0);
+}
+static inline void jbh_after_call(Runtime *r,MethodInfo *caller,int ret) {
+    unsigned tag=caller->game_health_role;
+    if(ret || !(tag&15u) || !r->jvm->session) return;
+    unsigned kind=tag&15u;
+    if(kind!=JBH_AUTO_CALLER && kind!=JBH_SCREEN_CALLER)return;
+    CodeAttribute *ca=caller->converted_code;
+    if(!ca || !ca->code || r->pc<ca->code || r->pc>=ca->code+ca->code_length)return;
+    jbh_completed(r,jbh_call_role(&r->jvm->session->treo_state.game_health,tag,
+        (unsigned)(r->pc-ca->code)));
+}
+#define JBH_AFTER_CALL(r,m,ret) do { if ((m)->game_health_role) jbh_after_call((r),(m),(ret)); } while(0)
+#else
+#define JBH_AFTER_CALL(r,m,ret) ((void)0)
+#endif
 s32 execute_method_impl(MethodInfo *method, Runtime *pruntime) {
 #if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
     extern _Atomic int jarbox_lab_trace_enabled;
@@ -6671,6 +6695,7 @@ s32 execute_method_impl(MethodInfo *method, Runtime *pruntime) {
                                             // endlessly alternating slow and fast opcodes.
                                             stack->sp = sp;
                                             ret = execute_method_impl(m, runtime);
+                                    JBH_AFTER_CALL(runtime,method,ret);
                                             sp = stack->sp;
                                             if (ret) goto label_exception_handle;
                                             runtime->pc += 3;
@@ -6756,6 +6781,7 @@ s32 execute_method_impl(MethodInfo *method, Runtime *pruntime) {
                                 } else {
                                     stack->sp = sp;
                                     ret = execute_method_impl(m, runtime);
+                                    JBH_AFTER_CALL(runtime,method,ret);
                                     sp = stack->sp;
                                     if (ret) goto label_exception_handle;
                                     runtime->pc += 5;
@@ -7589,6 +7615,7 @@ s32 execute_method_impl(MethodInfo *method, Runtime *pruntime) {
 #endif
                                 stack->sp = sp;
                                 ret = execute_method_impl(m, runtime);
+                                    JBH_AFTER_CALL(runtime,method,ret);
                                 sp = stack->sp;
                                 if (ret) goto label_exception_handle;
                                 runtime->pc += 3;
@@ -7610,6 +7637,7 @@ s32 execute_method_impl(MethodInfo *method, Runtime *pruntime) {
 #endif
                             stack->sp = sp;
                             ret = execute_method_impl(m, runtime);
+                                    JBH_AFTER_CALL(runtime,method,ret);
                             sp = stack->sp;
                             if (ret) {
                                 goto label_exception_handle;
@@ -7638,6 +7666,7 @@ s32 execute_method_impl(MethodInfo *method, Runtime *pruntime) {
 #endif
                             stack->sp = sp;
                             ret = execute_method_impl(m, runtime);
+                                    JBH_AFTER_CALL(runtime,method,ret);
                             sp = stack->sp;
                             if (ret) {
                                 goto label_exception_handle;
@@ -7682,6 +7711,7 @@ s32 execute_method_impl(MethodInfo *method, Runtime *pruntime) {
                                 }
                                 stack->sp = sp;
                                 ret = execute_method_impl(m, runtime);
+                                    JBH_AFTER_CALL(runtime,method,ret);
                                 sp = stack->sp;
                                 if (ret) goto label_exception_handle;
                                 runtime->pc += 5;
@@ -7702,6 +7732,7 @@ s32 execute_method_impl(MethodInfo *method, Runtime *pruntime) {
                             // run make to generate instance of Lambda Class
                             stack->sp = sp;
                             ret = execute_method_impl(m, runtime);
+                                    JBH_AFTER_CALL(runtime,method,ret);
                             sp = stack->sp;
                             if (ret) {
                                 goto label_exception_handle;
@@ -7997,6 +8028,12 @@ s32 execute_method_impl(MethodInfo *method, Runtime *pruntime) {
     else if (nso_init_probe == 4)
         treo_nso_inspect_delegate(runtime, "setter_bytecode_exit",
                                   nso_init_receiver, nso_init_argument);
+#endif
+#if __JVM_OS_IOS__
+    if (ret==RUNTIME_STATUS_NORMAL && method->game_health_role && !runtime->thrd_info->is_stop && jvm->session) {
+        unsigned role=jbh_owned_role(&jvm->session->treo_state.game_health,method->game_health_role);
+        if(role==JBH_WORLD || role==JBH_CHARACTER || role==JBH_QUEUE) jbh_completed(runtime,role);
+    }
 #endif
     runtime_destroy_inl(runtime);
     pruntime->son = NULL;  //must clear , required for getLastSon()

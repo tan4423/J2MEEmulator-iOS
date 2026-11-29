@@ -29,16 +29,19 @@ static inline int jarbox_background_begin(JarBoxBackgroundTrace *t,uint64_t now)
     jarbox_background_unlock(t);
     return 1;
 }
-static inline void jarbox_background_note(JarBoxBackgroundTrace *t,uint64_t now) {
+static inline void jarbox_background_note_interval(JarBoxBackgroundTrace *t,uint64_t now,uint64_t interval) {
     if (!jarbox_background_enabled(t) || !jarbox_background_try_lock(t)) return;
     if (jarbox_background_enabled(t) && now>=t->start_ns &&
-        (!t->last_ns || (now>=t->last_ns && now-t->last_ns>=UINT64_C(1000000000)))) {
+        (!t->last_ns || (now>=t->last_ns && now-t->last_ns>=interval))) {
         uint64_t gap=now-(t->last_ns?t->last_ns:t->start_ns);
         if (gap>t->max_gap_ns) t->max_gap_ns=gap;
         if (!t->first_ns) t->first_ns=now;
         t->last_ns=now; ++t->samples;
     }
     jarbox_background_unlock(t);
+}
+static inline void jarbox_background_note(JarBoxBackgroundTrace *t,uint64_t now) {
+    jarbox_background_note_interval(t,now,UINT64_C(1000000000));
 }
 static inline int jarbox_background_end(JarBoxBackgroundTrace *t,uint64_t now,JarBoxBackgroundProgress *out) {
     int was=__atomic_exchange_n(&t->enabled,0,__ATOMIC_ACQ_REL);

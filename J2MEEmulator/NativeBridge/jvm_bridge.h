@@ -101,6 +101,8 @@ int jvm_bridge_cpu_snapshot_for_token(uint64_t token,JarBoxCpuSnapshot *out);
 typedef struct {
     JarBoxCpuPoint cpu;
     JarBoxBackgroundProgress progress;
+    JarBoxBackgroundProgress world_progress, auto_progress;
+    int world_trace_ok, auto_trace_ok;
     uint64_t gc_aborts;
     int mode, family, canvas, trace_ok;
 } JarBoxBackgroundSample;
