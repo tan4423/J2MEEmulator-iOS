@@ -75,11 +75,12 @@ typedef struct {
     int energy_enabled;
     uint64_t energy_eligible, energy_normalized, energy_skipped, energy_already_low;
     uint64_t energy_applies, energy_restores, energy_errors, energy_restore_errors;
+    // Legacy field names: counts of the configured low QoS (Background in V5).
     uint64_t energy_java_utility, energy_gc_utility, energy_runner_utility;
     uint64_t energy_java_live, energy_gc_live, energy_runner_live;
     // Status-only live OS readback, not cumulative policy counters.
     uint64_t energy_idle, energy_pending, energy_error_live, energy_excluded;
-    uint64_t energy_unknown, energy_background, energy_normal;
+    uint64_t energy_unknown, energy_utility_other, energy_normal;
     uint64_t energy_waiting_total, energy_wait_unknown;
 } JarBoxTreoSnapshot;
 int jvm_bridge_treo_snapshot_for_token(uint64_t token, JarBoxTreoSnapshot *out);

@@ -987,7 +987,7 @@ void jvm_bridge_energy_checkpoint(JarBoxSession *s) {
     if (t->energy.disabled &&
         !jbe_retry_ready(&t->energy,requested,bridge_memory_clock())) return;
     int before=t->energy.verified;
-    unsigned flags=jbe_checkpoint(&t->energy,requested,QOS_CLASS_UTILITY,energy_get,energy_set);
+    unsigned flags=jbe_checkpoint(&t->energy,requested,QOS_CLASS_BACKGROUND,energy_get,energy_set);
     if (flags & (JBE_ERROR|JBE_RESTORE_ERROR))
         jbe_note_retry(&t->energy,bridge_memory_clock(),(flags&JBE_RESTORE_ERROR)!=0);
     if (flags) {
@@ -1564,8 +1564,8 @@ static void bridge_energy_status_snapshot(MiniJVM *vm, void *arg) {
         // Mutually exclusive buckets, so all worker counts add up.
         // An idle snapshot is not proof of zero CPU over time.
         if (rc || cls==QOS_CLASS_UNSPECIFIED) ++out->energy_unknown;
-        else if (cls==QOS_CLASS_UTILITY) ++*low;
-        else if (cls==QOS_CLASS_BACKGROUND) ++out->energy_background;
+        else if (cls==QOS_CLASS_BACKGROUND) ++*low;
+        else if (cls==QOS_CLASS_UTILITY) ++out->energy_utility_other;
         else if (diag==ENERGY_DIAG_ERROR) ++out->energy_error_live;
         else if (diag==ENERGY_DIAG_EXCLUDED) ++out->energy_excluded;
         else if (!out->sleep_requested) ++out->energy_normal;

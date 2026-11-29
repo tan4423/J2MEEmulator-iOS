@@ -133,6 +133,7 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
     private var writeFailures = 0
     private var build = "unknown"
     private var perf = "unknown"
+    private var booted = false
     private init() {
         let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
@@ -151,6 +152,12 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
     }
     func boot(build: String, model: String, os: String) {
         queue.async {
+            guard !self.booted else { return }
+            self.booted = true
+            // Start a fresh log at each process launch, not each foreground.
+            // Rotation within this run still caps disk use at two files.
+            do { try self.store.clear() } catch { self.writeFailures += 1 }
+            self.sequence = 0
             self.build = build
             self.perf = Bundle.main.object(forInfoDictionaryKey: "JarBoxPerfProfile") as? String ?? "unknown"
             self.write("event=boot schema=1 device=\(model) ios=\(os) ram=\(ProcessInfo.processInfo.physicalMemory)")
@@ -233,6 +240,9 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
     }
     static func installEnvironmentObservers() {
         guard observers.isEmpty else { return }
+        // Keep all exported diagnostics scoped to the current app process.
+        UserDefaults.standard.removeObject(forKey: key)
+        UserDefaults.standard.removeObject(forKey: incidentKey)
         JarBoxFlightRecorder.shared.boot(build: build, model: machineIdentifier(), os: UIDevice.current.systemVersion)
         let center = NotificationCenter.default
         for name in [ProcessInfo.thermalStateDidChangeNotification, Notification.Name.NSProcessInfoPowerStateDidChange] {
@@ -285,7 +295,18 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
             return (token, ok ? point : nil)
         }
         let ids = starts.map { String($0.0) }.joined(separator: ",")
-        save("JarBox Background v1\nbuild=\(build)\nstatus=INCOMPLETE_NO_RESUME_RECORDED\nentered=\(entered!)\nvisible_token=\(visible)\ntokens=\(ids)\n\(audioLine("begin", audioStart))\n\(environmentStart)")
+        let qos = starts.map { energyLine($0.0, "begin") }.joined(separator: "\n")
+        save("JarBox Background v1\nbuild=\(build)\nstatus=INCOMPLETE_NO_RESUME_RECORDED\nentered=\(entered!)\nvisible_token=\(visible)\ntokens=\(ids)\n\(audioLine("begin", audioStart))\n\(environmentStart)\n\(qos)")
+    }
+    private static func energyLine(_ token: UInt64, _ phase: String) -> String {
+        var state = JarBoxTreoSnapshot()
+        guard jvm_bridge_energy_status_for_token(token, &state) != 0 else {
+            return "qos_\(phase):token=\(token),unavailable"
+        }
+        let java = "\(state.energy_java_utility)/\(state.energy_java_live)"
+        let gc = "\(state.energy_gc_utility)/\(state.energy_gc_live)"
+        let runner = "\(state.energy_runner_utility)/\(state.energy_runner_live)"
+        return "qos_\(phase):token=\(token),target=background,sleep=\(state.sleep_requested),java=\(java),gc=\(gc),runner=\(runner),idle=\(state.energy_idle),pending=\(state.energy_pending),error=\(state.energy_error_live),normal=\(state.energy_normal),utility=\(state.energy_utility_other),unknown=\(state.energy_unknown)"
     }
     private static func delta(_ a: UInt64, _ b: UInt64) -> String {
         b >= a ? String(b - a) : "unavailable"
@@ -303,6 +324,7 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
                      audioLine("begin", audioStart),
                      audioLine("end", j2me_audio_background_snapshot())]
         for (token, before) in starts {
+            lines.append(energyLine(token, "end"))
             var after = JarBoxBackgroundSample()
             let ok = jvm_bridge_background_sample(token, 0, &after) != 0
             guard let before, ok else {
@@ -362,7 +384,7 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
     static func showLog(from controller: UIViewController, current: String) {
         guard controller.presentedViewController == nil else { return }
         let extra = current + "\n" + environmentLine("current") + "\n\n" + report()
-        JarBoxFlightRecorder.shared.export(extra: extra, fullHistory: true) { [weak controller] text in
+        JarBoxFlightRecorder.shared.export(extra: extra, fullHistory: false) { [weak controller] text in
             DispatchQueue.main.async {
                 guard let controller, controller.presentedViewController == nil else { return }
                 let activity = UIActivityViewController(activityItems: [text], applicationActivities: nil)

@@ -1505,11 +1505,12 @@ class GameViewController: UIViewController {
             "build=" + (Bundle.main.object(forInfoDictionaryKey: "JarBoxBuildCommit") as? String ?? "unknown"),
             "session=\(gameSessionToken) parked=\(parkedTreoActive ? 1 : 0)"]
         var treo = JarBoxTreoSnapshot()
-        if jvm_bridge_treo_snapshot_for_token(gameSessionToken, &treo) != 0 {
+        if jvm_bridge_energy_status_for_token(gameSessionToken, &treo) != 0 {
             lines.append("sleep_requested=\(treo.sleep_requested) sleep_active=\(treo.sleep_active) pressure=\(treo.sleep_pressure) gc_period_ms=\(treo.sleep_gc_period_ms) budget_hits=\(treo.sleep_gc_budget_hits)")
             lines.append("gc_cycles=\(treo.gc_worker_cycles) gc_cpu_ns=\(treo.gc_worker_cpu_ns) gc_aborts=\(treo.gc_worker_aborts)")
             lines.append("paint_calls=\(treo.paint_calls) paint_cpu_ns=\(treo.paint_cpu_ns) requests=\(treo.repaint_requests)")
-            lines.append("energy_enabled=\(treo.energy_enabled) java_utility_live=\(treo.energy_java_utility)/\(treo.energy_java_live) gc_utility_live=\(treo.energy_gc_utility)/\(treo.energy_gc_live) runner_utility_live=\(treo.energy_runner_utility)/\(treo.energy_runner_live) eligible_started=\(treo.energy_eligible) normalized_default=\(treo.energy_normalized) already_low=\(treo.energy_already_low) skipped=\(treo.energy_skipped)")
+            lines.append("energy_enabled=\(treo.energy_enabled) java_background_live=\(treo.energy_java_utility)/\(treo.energy_java_live) gc_background_live=\(treo.energy_gc_utility)/\(treo.energy_gc_live) runner_background_live=\(treo.energy_runner_utility)/\(treo.energy_runner_live) eligible_started=\(treo.energy_eligible) normalized_default=\(treo.energy_normalized) already_low=\(treo.energy_already_low) skipped=\(treo.energy_skipped)")
+            lines.append("qos_target=background idle_non_background=\(treo.energy_idle) pending=\(treo.energy_pending) error_live=\(treo.energy_error_live) utility_other=\(treo.energy_utility_other) normal=\(treo.energy_normal) excluded=\(treo.energy_excluded) unknown=\(treo.energy_unknown) waiting_total=\(treo.energy_waiting_total)")
             lines.append("energy_applies=\(treo.energy_applies) restores=\(treo.energy_restores) errors=\(treo.energy_errors) restore_errors=\(treo.energy_restore_errors) core_residency=unknown")
         } else { lines.append("session_snapshot=unavailable") }
         var heap: UInt64 = 0

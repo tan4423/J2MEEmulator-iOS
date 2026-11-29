@@ -112,6 +112,10 @@ class FlightRecorderTest(unittest.TestCase):
         self.assertNotIn("DispatchSource.makeTimerSource",scene)
         self.assertIn("self.store.report(run: fullHistory ? nil : self.run)",export)
         self.assertIn("try self.store.clear()",scene)
+        boot=scene.split("func boot(build:",1)[1].split("\n    }",1)[0]
+        self.assertIn("guard !self.booted else",boot)
+        self.assertLess(boot.index("try self.store.clear()"),boot.index("event=boot"))
+        self.assertIn("export(extra: extra, fullHistory: false)",scene)
         ui=(ROOT/"J2MEEmulator/UI/GameViewController.swift").read_text()
         self.assertIn('JarBoxFlightRecorder.shared.event("park_entered", token: gameSessionToken)',ui)
         self.assertIn('JarBoxFlightRecorder.shared.event("park_exited", token: gameSessionToken)',ui)

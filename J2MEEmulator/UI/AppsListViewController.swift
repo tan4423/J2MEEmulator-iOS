@@ -930,12 +930,12 @@ final class JarBoxStatusController: UIViewController {
             let qos: String
             if state.energy_enabled == 0 { qos = "Energy tắt" }
             else if total == 0 { qos = "QoS chưa xác nhận" }
-            else { qos = "Utility \(low)/\(total) luồng đã xác nhận" }
+            else { qos = "Background \(low)/\(total) luồng đã xác nhận" }
             let pressure = state.sleep_pressure != 0 ? " · GC thường (áp lực RAM)" : ""
             let errors = state.energy_errors + state.energy_restore_errors
             let warning = errors > 0 ? " · lỗi tích lũy: \(errors)" : ""
             let breakdown = "Idle/Blocked \(state.energy_idle) · Pending \(state.energy_pending) · Error \(state.energy_error_live)"
-            let other = "Normal \(state.energy_normal) · Background \(state.energy_background) · Excluded \(state.energy_excluded) · Unknown \(state.energy_unknown)"
+            let other = "Normal \(state.energy_normal) · Utility \(state.energy_utility_other) · Excluded \(state.energy_excluded) · Unknown \(state.energy_unknown)"
             return "\(sleep)\(pressure)\n    \(qos)\(warning)\n    Java \(state.energy_java_utility)/\(state.energy_java_live) · GC \(state.energy_gc_utility)/\(state.energy_gc_live) · Runner \(state.energy_runner_utility)/\(state.energy_runner_live)\n    \(breakdown)\n    \(other)\n    Đang chờ tổng: \(state.energy_waiting_total)/\(total) · chưa đọc trạng thái: \(state.energy_wait_unknown)"
         }
         energyDetail.text = details + "\n\nMẫu: " + time + " · Idle/Blocked là trạng thái tại lúc đo, không phải CPU trung bình. QoS không xác nhận lõi E."
