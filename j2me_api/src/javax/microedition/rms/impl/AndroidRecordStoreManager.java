@@ -221,6 +221,7 @@ public class AndroidRecordStoreManager implements RecordStoreManager {
 			throw new RecordStoreException();
 		}
 		evictClosedStore(recordStoreName);
+		recoverPending(recordStoreName);
 
 		File dataDir = getDataDir();
 		String headerName = getHeaderFileName(recordStoreName);
@@ -269,6 +270,7 @@ public class AndroidRecordStoreManager implements RecordStoreManager {
 		}
 
 		boolean created = false;
+		recoverPending(recordStoreName);
 		String headerName = getHeaderFileName(recordStoreName);
 		File headerFile = new File(getDataDir(), headerName);
 		try (DataInputStream dis = new DataInputStream(new FileInputStream(headerFile))) {
@@ -375,31 +377,144 @@ public class AndroidRecordStoreManager implements RecordStoreManager {
 		saveToDisk(recordStoreImpl, recordId);
 	}
 
-	// Same-directory POSIX rename replaces an individual file atomically.
-	// Preserve the existing MIDRMS format; never truncate a live save file.
-	// A stopped JVM may leave an ignored .tmp; the next write replaces it.
-	private void replaceFile(RecordStoreImpl store, int id, File target) throws IOException {
-		File staged = new File(target.getPath() + ".tmp");
-		try {
-			try (DataOutputStream dos = new DataOutputStream(new FileOutputStream(staged))) {
-				if (id == -1) store.writeHeader(dos);
-				else store.writeRecord(dos, id);
-				dos.flush();
+	// The existing .rsh/.rsr bytes are unchanged. A staged header renamed
+	// to .rsh.pending.<id> (or .rsh.deleting.<id>) is the commit intent.
+	// After that rename, interruption is handled by idempotent roll-forward,
+	// never by deleting the only staged copy. No per-record extra data file
+	// is written beyond the existing record/header temporaries.
+	private File temporary(File target) {
+		return new File(target.getPath() + ".tmp");
+	}
+
+	private void writeStage(RecordStoreImpl store, int id, File staged) throws IOException {
+		try (DataOutputStream dos = new DataOutputStream(new FileOutputStream(staged))) {
+			if (id == -1) store.writeHeader(dos);
+			else store.writeRecord(dos, id);
+			dos.flush();
+		}
+		// miniJVM stream close does not necessarily report an OS write error.
+		// Validate the staged bytes before touching a live file.
+		RecordStoreImpl check = new RecordStoreImpl(this);
+		try (DataInputStream dis = new DataInputStream(new FileInputStream(staged))) {
+			if (id == -1) {
+				check.readHeader(dis);
+				if (!store.getRecordStoreName().equals(check.getRecordStoreName()))
+					throw new IOException("RMS staged header mismatch");
+			} else {
+				byte[] bytes = store.records.get(id); // caller owns recordsLock
+				if (bytes == null) throw new IOException("RMS record missing");
+				int expected = bytes.length;
+				int actualId = dis.readInt();
+				dis.readInt();
+				int size = dis.readInt();
+				if (actualId != id || size != expected || staged.length() != 12L + size)
+					throw new IOException("RMS staged record mismatch");
 			}
-			if (!staged.renameTo(target)) throw new IOException("RMS rename failed");
+		}
+	}
+
+	private void renameChecked(File staged, File target) throws IOException {
+		if (!staged.renameTo(target)) throw new IOException("RMS rename failed");
+	}
+
+	private void finishPending(String name, int id, boolean deleting, File marker, boolean validate)
+			throws IOException {
+		File header = new File(getDataDir(), getHeaderFileName(name));
+		File target = new File(getDataDir(), getRecordFileName(name, id));
+		File staged = temporary(target);
+		// A corrupt marker must not trigger a deletion or overwrite.
+		RecordStoreImpl check = null;
+		if (validate) {
+			check = new RecordStoreImpl(this);
+			try (DataInputStream dis = new DataInputStream(new FileInputStream(marker))) {
+				check.readHeader(dis);
+				if (!name.equals(check.getRecordStoreName()))
+					throw new IOException("RMS pending header mismatch");
+			}
+		}
+		if (deleting) {
+			if (target.exists() && !target.delete()) throw new IOException("RMS delete failed");
+		} else {
+			// If the staged file is gone, its atomic rename may already have
+			// completed before the previous process stopped.
+			File source = staged.exists() ? staged : target;
+			if (validate) {
+				try (DataInputStream dis = new DataInputStream(new FileInputStream(source))) {
+					check.readRecord(dis, id, source.length());
+				}
+			} else if (!staged.exists()) throw new IOException("RMS staged record disappeared");
+			if (source == staged) renameChecked(staged, target);
+		}
+		// Last rename both commits the metadata and consumes the marker.
+		renameChecked(marker, header);
+	}
+
+	private void recoverPending(String name) throws RecordStoreException {
+		File dir = getDataDir();
+		String[] files = dir.list();
+		if (files == null) throw new RecordStoreException("RMS directory unavailable");
+		String writePrefix = getHeaderFileName(name) + ".pending.";
+		String deletePrefix = getHeaderFileName(name) + ".deleting.";
+		File marker = null;
+		boolean deleting = false;
+		int id = 0;
+		try {
+			for (String file : files) {
+				boolean del = file.startsWith(deletePrefix);
+				if (!del && !file.startsWith(writePrefix)) continue;
+				String suffix = file.substring((del ? deletePrefix : writePrefix).length());
+				int candidate = Integer.parseInt(suffix);
+				if (candidate <= 0 || !Integer.toString(candidate).equals(suffix) || marker != null)
+					throw new IOException("Invalid or multiple RMS pending transactions");
+				marker = new File(dir, file);
+				id = candidate;
+				deleting = del;
+			}
+			if (marker != null) finishPending(name, id, deleting, marker, true);
+		} catch (IOException e) {
+			RmsEventLog.note("READ_ERROR", name, id, -1);
+			throw new RecordStoreException("RMS pending transaction unreadable; files preserved");
+		} catch (NumberFormatException e) {
+			RmsEventLog.note("READ_ERROR", name, id, -1);
+			throw new RecordStoreException("RMS pending transaction name invalid; files preserved");
+		}
+	}
+
+	private void commitRecord(RecordStoreImpl store, int id, boolean deleting)
+			throws IOException {
+		String name = store.getRecordStoreName();
+		File header = new File(getDataDir(), getHeaderFileName(name));
+		File headerStage = temporary(header);
+		File target = id > 0 ? new File(getDataDir(), getRecordFileName(name, id)) : null;
+		File recordStage = target == null ? null : temporary(target);
+		File marker = id > 0 ? new File(header.getPath() +
+				(deleting ? ".deleting." : ".pending.") + id) : null;
+		boolean prepared = false;
+		try {
+			if (marker != null && marker.exists()) throw new IOException("RMS transaction already pending");
+			// Stage both files before the first destructive operation.
+			if (recordStage != null && !deleting) writeStage(store, id, recordStage);
+			writeStage(store, -1, headerStage);
+			if (marker == null) {
+				renameChecked(headerStage, header);
+			} else {
+				renameChecked(headerStage, marker);
+				prepared = true;
+				finishPending(name, id, deleting, marker, false);
+			}
 		} finally {
-			if (staged.exists()) staged.delete();
+			if (!prepared && (marker == null || !marker.exists())) {
+				if (headerStage.exists()) headerStage.delete();
+				if (recordStage != null && !deleting && recordStage.exists()) recordStage.delete();
+			}
 		}
 	}
 
 	private synchronized void deleteFromDisk(RecordStoreImpl recordStore, int recordId)
 			throws RecordStoreException {
 		String name = recordStore.getName();
-		File target = new File(getDataDir(), getRecordFileName(name, recordId));
 		try {
-			if (target.exists() && !target.delete())
-				throw new IOException("RMS delete failed");
-			replaceFile(recordStore, -1, new File(getDataDir(), getHeaderFileName(name)));
+			commitRecord(recordStore, recordId, true);
 		} catch (IOException e) {
 			recordStore.notePersistenceFailure();
 			RmsEventLog.note("DELETE_ERROR", name, recordId, -1);
@@ -412,11 +527,7 @@ public class AndroidRecordStoreManager implements RecordStoreManager {
 			throws RecordStoreException {
 		String name = recordStore.getName();
 		try {
-			// Record first, header last. On restart readRecord repairs
-			// the high-water ID from the persisted record filenames.
-			if (recordId != -1)
-				replaceFile(recordStore, recordId, new File(getDataDir(), getRecordFileName(name, recordId)));
-			replaceFile(recordStore, -1, new File(getDataDir(), getHeaderFileName(name)));
+			commitRecord(recordStore, recordId, false);
 		} catch (IOException e) {
 			recordStore.notePersistenceFailure();
 			RmsEventLog.note("SAVE_ERROR", name, recordId, -1);

@@ -199,6 +199,28 @@ public class RmsSmoke {
             r.closeRecordStore();
             return;
         }
+        if ("txn-update".equals(mode)) {
+            RecordStore r=RecordStore.openRecordStore("settings",false);
+            r.setRecord(1,new byte[]{42},0,1);
+            r.closeRecordStore();
+            return;
+        }
+        if ("txn-delete".equals(mode)) {
+            RecordStore r=RecordStore.openRecordStore("settings",false);
+            r.deleteRecord(1);
+            r.closeRecordStore();
+            return;
+        }
+        if ("txn-check".equals(mode)) {
+            RecordStore r=RecordStore.openRecordStore("settings",false);
+            int expected=Integer.parseInt(args[2]);
+            if (r.getVersion()!=2 || r.getNextRecordID()!=2 || r.getNumRecords()!=expected)
+                throw new AssertionError("transaction metadata mismatch");
+            if(expected==1 && r.getRecord(1)[0]!=42)
+                throw new AssertionError("transaction record mismatch");
+            r.closeRecordStore();
+            return;
+        }
         if ("io-failure".equals(mode)) {
             RecordStore r=RecordStore.openRecordStore("settings",false);
             java.io.File staged=new java.io.File(args[0],"rms/settings.1.rsr.tmp");
@@ -466,6 +488,36 @@ class RmsPersistenceAuditTest(unittest.TestCase):
     def test_close_path_has_no_console_logging(self):
         source = (RMS / "impl/RecordStoreImpl.java").read_text(encoding="utf-8")
         self.assertNotIn('System.out.println("RecordStore " + recordStoreName + " closed")', source)
+
+    def test_interrupted_record_transaction_recovery(self):
+        classes=self.compile()
+        for operation in ("update","delete"):
+            for committed_record in (False,True):
+                with self.subTest(operation=operation,committed_record=committed_record):
+                    root=self.root / (operation+str(committed_record))
+                    root.mkdir()
+                    self.run_case(classes,root,"write","ORIGINAL")
+                    d=root/"rms"
+                    header=d/"settings.rsh"
+                    record=d/"settings.1.rsr"
+                    old_header=header.read_bytes()
+                    old_record=record.read_bytes()
+                    self.run_case(classes,root,"txn-"+operation)
+                    new_header=header.read_bytes()
+                    new_record=record.read_bytes() if record.exists() else None
+                    header.write_bytes(old_header)
+                    marker=d/("settings.rsh."+("pending" if operation=="update" else "deleting")+".1")
+                    marker.write_bytes(new_header)
+                    if not committed_record:
+                        record.write_bytes(old_record)
+                        if new_record is not None:
+                            (d/"settings.1.rsr.tmp").write_bytes(new_record)
+                    self.run_case(classes,root,"txn-check","1" if operation=="update" else "0")
+                    self.assertEqual(header.read_bytes(),new_header)
+                    self.assertFalse(marker.exists())
+                    self.assertFalse((d/"settings.1.rsr.tmp").exists())
+                    self.assertEqual(record.read_bytes() if record.exists() else None,new_record)
+                    self.run_case(classes,root,"txn-check","1" if operation=="update" else "0")
 
     def test_pinned_root_and_directory_retry(self):
         classes = self.compile()
