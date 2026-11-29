@@ -36,7 +36,7 @@ class CharLeafTest(unittest.TestCase):
         native = (VM / "jni_std.c").read_text()
         self.assertIn("u16 ch = jstring_char_at(jstr, index, runtime);",native)
         self.assertIn("out->char_leaf_calls=__atomic_load_n(&session->treo_state.char_leaf_calls", (NATIVE / "jvm_bridge.c").read_text())
-        self.assertIn(r"char_leaf_calls=\(slot.char_leaf_calls)", (ROOT / "J2MEEmulator/SceneDelegate.swift").read_text())
+        self.assertNotIn(r"char_leaf_calls=\(slot.char_leaf_calls)", (ROOT / "J2MEEmulator/SceneDelegate.swift").read_text())
         y = (ROOT / "codemagic.yaml").read_text()
         self.assertIn('JARBOX_VM_CHAR_LEAF_EXPERIMENT: "0"', y)
         self.assertIn("char-leaf-", y)

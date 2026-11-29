@@ -31,16 +31,16 @@ class CoreABATest(unittest.TestCase):
         self.assertIn("jarbox_ninja_core_canvas(profile)",audit)
         self.assertIn("enabled=jarbox_core_aba_sink(phase)",gate)
         park=r.split("static void treo_park_transition_visitor(",1)[1].split("\n}",1)[0]
-        self.assertIn("!state->core_aba_used",park)
-        self.assertLess(park.index("treo_apply_mode_locked"),park.index("state->core_aba_used=1"))
+        self.assertNotIn("core_aba_used",park)
+        self.assertIn("jarbox_ninja_core_arm(&state->ninja_core,0)",park)
         state=(VM/"jarbox_treo_state.h").read_text()
         self.assertIn("__atomic_store_n(&s->core_aba_start_ns,0,__ATOMIC_RELEASE);",state)
         b=(NATIVE/"jvm_bridge.c").read_text()
         scene=(ROOT/"J2MEEmulator/SceneDelegate.swift").read_text()
         for k in ("core_aba_start_ns","core_aba_elapsed_ns","core_aba_phase"):
             self.assertIn("out->"+k+"=",b)
-            self.assertIn(k+r"=\(slot."+k+")",scene)
-        self.assertIn("if decision.save || abaSave",scene)
+            self.assertNotIn(k+r"=\(slot."+k+")",scene)
+        self.assertNotIn("if decision.save || abaSave",scene)
         config=(ROOT/"codemagic.yaml").read_text()
         # Measured E3 regression: diagnostic remains selectable, but both
         # automatic scoped-sink admission switches default OFF.

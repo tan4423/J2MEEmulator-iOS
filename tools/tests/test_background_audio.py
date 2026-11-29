@@ -126,9 +126,9 @@ int main(void) {
         scene=(ROOT/"J2MEEmulator/SceneDelegate.swift").read_text()
         self.assertIn('audioLine("begin", audioStart)',scene)
         self.assertIn('audioLine("end", j2me_audio_background_snapshot())',scene)
-        self.assertIn("j2me_audio_background_set_volume(percent)",scene)
+        self.assertNotIn("j2me_audio_background_set_volume(percent)",scene)
         self.assertIn("volume_percent=",scene)
         self.assertIn("player_volume_percent=",scene)
         for name in ("GameViewController.swift","AppsListViewController.swift"):
-            self.assertIn("JarBoxBackgroundDiagnostics.showAudio(from: self)",(ROOT/"J2MEEmulator/UI"/name).read_text())
+            self.assertNotIn("JarBoxBackgroundDiagnostics.showAudio(from: self)",(ROOT/"J2MEEmulator/UI"/name).read_text())
 if __name__=="__main__":unittest.main()

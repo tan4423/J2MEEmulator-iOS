@@ -85,7 +85,7 @@ int main(void) {
         self.assertIn("jarbox_binary_trial_allowed(&binary_trial_scope,p->owner_key,ctxHandle)",r)
         y=(ROOT/"codemagic.yaml").read_text()
         self.assertIn("JarBox Treo - optimization trial",y)
-        self.assertIn('JARBOX_BINARY_SPRITE_EXPERIMENT: "2"',y)
+        self.assertNotIn('JARBOX_BINARY_SPRITE_EXPERIMENT: "2"',y)
         self.assertIn('JARBOX_CORE_ABA: "0"',y.split('  treo-optimization-trial:')[1])
 
 if __name__=="__main__":unittest.main()

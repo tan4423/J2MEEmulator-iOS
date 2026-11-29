@@ -43,6 +43,6 @@ class BinarySpriteTest(unittest.TestCase):
         self.assertIn('JARBOX_BINARY_SPRITE_EXPERIMENT: "0"',(ROOT/"codemagic.yaml").read_text())
         for k in ("fast","checks","mismatch"):
             self.assertIn("out->binary_sprite_"+k,(NATIVE/"jvm_bridge.c").read_text())
-            self.assertIn(r"binary_sprite_"+k+r"=\(slot.binary_sprite_"+k+")",(ROOT/"J2MEEmulator/SceneDelegate.swift").read_text())
+            self.assertNotIn(r"binary_sprite_"+k+r"=\(slot.binary_sprite_"+k+")",(ROOT/"J2MEEmulator/SceneDelegate.swift").read_text())
 
 if __name__=="__main__":unittest.main()

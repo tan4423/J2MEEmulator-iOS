@@ -39,7 +39,7 @@ class CanvasPhaseTest(unittest.TestCase):
         for suffix in ("ok","frames","pre_ns","paint_ns","post_ns","invalid","busy"):
             f="canvas_phase_"+suffix
             self.assertIn("out->"+f+"=",b)
-            self.assertIn(f+r"=\(slot."+f+")",s)
+            self.assertNotIn(f+r"=\(slot."+f+")",s)
         self.assertIn("canvas-phase-", (ROOT/"codemagic.yaml").read_text())
 
 if __name__=="__main__":unittest.main()

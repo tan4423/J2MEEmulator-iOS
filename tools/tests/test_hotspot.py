@@ -31,8 +31,8 @@ class HotspotTest(unittest.TestCase):
         b = (NATIVE / "jvm_bridge.c").read_text()
         self.assertIn("jarbox_hot_report(&session->treo_state.hotspot", b)
         s = (ROOT / "J2MEEmulator/SceneDelegate.swift").read_text()
-        self.assertIn("withUnsafePointer(to: slot)", s)
-        self.assertIn(r"hot_rows=\(hot)", s)
+        self.assertNotIn("withUnsafePointer(to: slot)", s)
+        self.assertNotIn(r"hot_rows=\(hot)", s)
         self.assertIn("hotspot-", (ROOT / "codemagic.yaml").read_text())
 
 if __name__ == "__main__":

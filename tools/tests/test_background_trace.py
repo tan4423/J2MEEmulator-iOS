@@ -61,5 +61,5 @@ class BackgroundTraceTest(unittest.TestCase):
         render=(ROOT/"J2MEEmulator/NativeBridge/j2me_render.m").read_text()
         self.assertIn("jarbox_background_note(&state->background_trace,",render)
         for name in ("GameViewController.swift","AppsListViewController.swift"):
-            self.assertIn("JarBoxBackgroundDiagnostics.show(from: self)",(ROOT/"J2MEEmulator/UI"/name).read_text())
+            self.assertIn("JarBoxBackgroundDiagnostics.showLog(",(ROOT/"J2MEEmulator/UI"/name).read_text())
 if __name__=="__main__":unittest.main()

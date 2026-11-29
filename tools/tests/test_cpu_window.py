@@ -70,5 +70,5 @@ class CpuWindowTest(unittest.TestCase):
         self.assertIn("jvm_bridge_cpu_mode_changed(vm->session);",r)
         sw=(ROOT/"J2MEEmulator/UI/GameViewController.swift").read_text()
         self.assertEqual(sw.count("jvm_bridge_cpu_snapshot_for_token("),1)
-        self.assertIn('cpuWindow("last_treo", cpu.last_treo)',sw)
+        self.assertIn('window("last_sleep",cpu.last_treo)',sw)
 if __name__=="__main__":unittest.main()

@@ -71,9 +71,9 @@ class FlightRecorderTest(unittest.TestCase):
         for field in ["block_ir_seen","block_ir_plans","block_ir_shared_hits","block_ir_bytes","render_island_plans","render_island_skips","render_island_ops","render_wrapper_skips","render_island_bytes","glyph_loops","glyph_chars","glyph_draws","glyph_attempts","glyph_scope_refusals","glyph_link_refusals","glyph_data_refusals"]:
             self.assertIn("out->"+field+"=__atomic_load_n(&vm->"+field,after_pin)
             self.assertIn(field,header)
-            self.assertIn(field+"=\\(slot."+field+")",swift)
+            self.assertNotIn(field+"=\\(slot."+field+")",swift)
         for field in ("residual_verified","residual_ready","residual_compiles","residual_calls","residual_skips","residual_deopts","residual_faults"):
-            self.assertIn(field+"=\\(slot."+field+")",swift)
+            self.assertNotIn(field+"=\\(slot."+field+")",swift)
     def test_wiring(self):
         native=(ROOT/"J2MEEmulator/NativeBridge/jvm_bridge.c").read_text()
         sampler=native.split("int jvm_bridge_flight_sample(",1)[1].split("\n}",1)[0]
@@ -82,7 +82,7 @@ class FlightRecorderTest(unittest.TestCase):
         self.assertNotIn("pthread_mutex_lock(",sampler)
         self.assertNotIn("threadlist_",sampler)
         scene=(ROOT/"J2MEEmulator/SceneDelegate.swift").read_text()
-        for anchor in ("completeUntilFirstUserAuthentication","repeating: .seconds(5)","timer?.cancel()"):
+        for anchor in ("completeUntilFirstUserAuthentication",'self.write("event=manual_export")'):
             self.assertIn(anchor,scene)
         self.assertIn('"JarBoxPerfProfile"',scene)
         self.assertIn(r"perf=\(perf)",scene)
@@ -90,14 +90,14 @@ class FlightRecorderTest(unittest.TestCase):
         # the existing bounded journal. No extra timer or per-call logging.
         for field in ("const_arith_fusions", "const_branch_fusions", "decoded_int_calls", "event_sleep_handled", "event_sleep_fallbacks", "shared_zip_probes", "shared_zip_hits", "shared_zip_negative_hits", "shared_prepared_candidates", "shared_prepared_hits", "startup_image_decodes", "startup_image_hits", "startup_image_decode_ns"):
             self.assertIn(f"out->{field}=__atomic_load_n(&session->{field},__ATOMIC_RELAXED);",sampler)
-            self.assertIn(field + r"=\(slot." + field + ")",scene)
+            self.assertNotIn(field + r"=\(slot." + field + ")",scene)
         # Existing AFK paint timing is attributed to the invoking owner.
         for field in ("afk_profile_paint_calls", "afk_profile_paint_cpu_ns", "compatible_font_reuses", "compatible_crop_hits", "compatible_crop_misses", "compatible_state_reuses", "compatible_region_culls", "qos_paint_attempts", "qos_paint_applied", "qos_paint_already_utility", "qos_paint_unrestorable", "qos_paint_errors", "qos_paint_restore_errors", "qos_paint_completed", "qos_paint_cpu_ns", "qos_paint_wall_ns", "qos_paint_over_budget", "qos_paint_backoff", "qos_original_class", "qos_observed_class", "qos_paint_normal_completed", "qos_paint_normal_wall_ns", "compatible_text_attr_reuses"):
             self.assertIn(f"out->{field}=__atomic_load_n(&session->treo_state.{field},__ATOMIC_RELAXED);",sampler)
-            self.assertIn(field + r"=\(slot." + field + ")",scene)
+            self.assertNotIn(field + r"=\(slot." + field + ")",scene)
         for stage, field in enumerate(("nso_repaint_skips", "nso_service_skips", "nso_paint_skips")):
             self.assertIn(f"out->{field}=jarbox_treo_nso_skip_count(&session->treo_state,{stage});",sampler)
-            self.assertIn(field + r"=\(slot." + field + ")",scene)
+            self.assertNotIn(field + r"=\(slot." + field + ")",scene)
         renderer=(ROOT/"J2MEEmulator/NativeBridge/j2me_render.m").read_text()
         end=renderer.split("static s32 n_profilePaintEnd(",1)[1].split("\n}",1)[0]
         afk=end.split("if (stamp < 0)",1)[1].split("return RUNTIME_STATUS_NORMAL;",1)[0]
@@ -105,14 +105,12 @@ class FlightRecorderTest(unittest.TestCase):
         self.assertIn("__atomic_fetch_add(&state->afk_profile_paint_calls, 1, __ATOMIC_RELAXED);",afk)
         self.assertIn("__atomic_fetch_add(&state->afk_profile_paint_cpu_ns, elapsed, __ATOMIC_RELAXED);",afk)
         self.assertEqual(end.count("treo_thread_cpu_ns()"),2) # no extra clock reads
-        # Manual export and park transitions force a sample even below 60%.
+        # Production log is on demand, not a periodic profiler.
         export=scene.split("func export(extra:",1)[1].split("\n    }",1)[0]
-        self.assertLess(export.index("self.tick(forceSave: true)"),export.index('self.write("event=manual_export")'))
-        self.assertIn('case "park_entered", "park_exited":\n                self.tick(forceSave: true)',scene)
-        self.assertIn("urgent: urgent || forceSave",scene)
-        self.assertIn("if forceSave { return }",scene)
+        self.assertIn('self.write("event=manual_export")',export)
+        self.assertNotIn("self.tick(",export)
+        self.assertNotIn("DispatchSource.makeTimerSource",scene)
         self.assertIn("self.store.report(run: fullHistory ? nil : self.run)",export)
-        self.assertIn("jvm_bridge_flight_gzip",scene)
         self.assertIn("try self.store.clear()",scene)
         ui=(ROOT/"J2MEEmulator/UI/GameViewController.swift").read_text()
         self.assertIn('JarBoxFlightRecorder.shared.event("park_entered", token: gameSessionToken)',ui)
@@ -126,5 +124,5 @@ class FlightRecorderTest(unittest.TestCase):
         self.assertIn("__atomic_fetch_add(&state->compatible_font_reuses, 1, __ATOMIC_RELAXED)",font)
         self.assertIn("return treo_rc_mode(rc) == TreoAFKFastCanvas;",renderer)
         for name in ("GameViewController.swift","AppsListViewController.swift"):
-            self.assertIn("JarBoxBackgroundDiagnostics.showFlight(from: self)",(ROOT/"J2MEEmulator/UI"/name).read_text())
+            self.assertIn("JarBoxBackgroundDiagnostics.showLog(",(ROOT/"J2MEEmulator/UI"/name).read_text())
 if __name__=="__main__":unittest.main()
