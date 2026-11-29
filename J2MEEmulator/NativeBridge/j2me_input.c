@@ -459,39 +459,23 @@ static s32 n_displayWaitIfUnchanged(Runtime *runtime, JClass *clazz) {
         return RUNTIME_STATUS_NORMAL;
     }
     int timedOut = 0;
-    int vmBlocked = 0;
+    struct timespec duration = {milliseconds / 1000, (long)(milliseconds % 1000) * 1000000L};
+    // Same order as desktop V5: never enter a GC safepoint with the input mutex held.
+    jthread_block_enter(runtime);
     pthread_mutex_lock(&ctx->display_wait_lock);
     if (atomic_load_explicit(&ctx->display_wait_enabled, memory_order_acquire)
-        && ctx->display_wait_sequence == seq) {
-        struct timespec until;
-        if (clock_gettime(CLOCK_REALTIME, &until) == 0) {
-            until.tv_sec += milliseconds / 1000;
-            until.tv_nsec += (long)(milliseconds % 1000) * 1000000L;
-            if (until.tv_nsec >= 1000000000L) {
-                ++until.tv_sec;
-                until.tv_nsec -= 1000000000L;
-            }
-            // This native call can sleep while GC runs. The miniJVM GC waits
-            // for all Java threads to be suspended OR explicitly marked
-            // is_blocking. Without this transition it can wait for a thread
-            // which is simply sleeping in pthread_cond_timedwait(), stalling
-            // VM progress and lowering the JAR's requestFrame tick rate.
-            // Match jthread_sleep/jthread_waitTime and publish the state
-            // BEFORE blocking. Do not read Java heap while marked blocked.
-            jthread_block_enter(runtime);
-            vmBlocked = 1;
-            atomic_fetch_add_explicit(&g_display_gc_safe_wait_calls, 1, memory_order_relaxed);
-            atomic_fetch_add_explicit(&g_display_wait_calls, 1, memory_order_relaxed);
-            if (pthread_cond_timedwait(&ctx->display_wait_cond, &ctx->display_wait_lock, &until) == ETIMEDOUT) {
-                atomic_fetch_add_explicit(&g_display_wait_timeouts, 1, memory_order_relaxed);
-                timedOut = 1;
-            }
+        && ctx->display_wait_sequence == seq &&
+        atomic_load_explicit(&ctx->ring.read_pos,memory_order_acquire)==
+        atomic_load_explicit(&ctx->ring.write_pos,memory_order_acquire)) {
+        atomic_fetch_add_explicit(&g_display_gc_safe_wait_calls, 1, memory_order_relaxed);
+        atomic_fetch_add_explicit(&g_display_wait_calls, 1, memory_order_relaxed);
+        if (pthread_cond_timedwait_relative_np(&ctx->display_wait_cond, &ctx->display_wait_lock, &duration) == ETIMEDOUT) {
+            atomic_fetch_add_explicit(&g_display_wait_timeouts, 1, memory_order_relaxed);
+            timedOut = 1;
         }
     }
     pthread_mutex_unlock(&ctx->display_wait_lock);
-    // This can pause for an in-progress GC. Never hold the display
-    // condition mutex while returning to the miniJVM safepoint protocol.
-    if (vmBlocked) jthread_block_exit(runtime);
+    jthread_block_exit(runtime);
     push_int(runtime->stack, timedOut);
     return RUNTIME_STATUS_NORMAL;
 }

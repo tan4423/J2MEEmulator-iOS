@@ -698,7 +698,13 @@ s32 _gc_thread_run(void *para) {
                 desired = probe;
             }
         }
-        if (desired > jvm->garbage_collect_period_ms &&
+        if (sleep_active && (!__atomic_load_n(&sleep_state->angel_sleep_requested,__ATOMIC_ACQUIRE) ||
+            !__atomic_load_n(&sleep_state->angel_sleep_gc,__ATOMIC_ACQUIRE) ||
+            __atomic_load_n(&sleep_state->angel_sleep_pressure,__ATOMIC_ACQUIRE))) {
+            desired = jvm->garbage_collect_period_ms;
+            __atomic_store_n(&sleep_state->angel_sleep_gc_period,(int)desired,__ATOMIC_RELEASE);
+        }
+        if (desired > jvm->garbage_collect_period_ms && heap < threshold &&
             cur_mil - collector->lastgc < desired) {
             // Keep the original ~250ms heap-pressure polling cadence.
             threadSleep(jvm->garbage_collect_period_ms / 2);

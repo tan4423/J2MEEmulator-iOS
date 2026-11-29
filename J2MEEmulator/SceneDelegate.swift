@@ -376,7 +376,7 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
     static func showLog(from controller: UIViewController, current: String) {
         guard controller.presentedViewController == nil else { return }
         let extra = current + "\n" + environmentLine("current") + "\n\n" + report()
-        JarBoxFlightRecorder.shared.export(extra: extra) { [weak controller] text in
+        JarBoxFlightRecorder.shared.export(extra: extra, fullHistory: true) { [weak controller] text in
             DispatchQueue.main.async {
                 guard let controller, controller.presentedViewController == nil else { return }
                 let activity = UIActivityViewController(activityItems: [text], applicationActivities: nil)

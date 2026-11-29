@@ -1455,9 +1455,8 @@ class GameViewController: UIViewController {
         holdsNativeGameSession(for: path) && candidate == cloneID
     }
 
-    // Every tab reads the JAR group's preference, but owns its actual mode,
-    // Canvas recognition is not proof of delegate purity. Automatic Treo
-    // now uses mode 1 with normal Java paint, GC and Display.
+    // Every tab owns its own automatic Sleep intent. Native presentation
+    // remains gated while Java acknowledges the eligible Canvas.
     // No per-tab timer or artificial game-loop slowdown.
     func sceneSuspendGameInput() {
         if ownsVisibleGameSession() { cancelGameInput() }
