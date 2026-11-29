@@ -43,25 +43,26 @@ public class RecordEnumerationImpl implements RecordEnumeration {
 	private final RecordFilter filter;
 	private final RecordComparator comparator;
 	private boolean keepUpdated;
-
-	private final Vector<EnumerationRecord> enumerationRecords = new Vector<>();
+	private boolean destroyed;
+	private long rebuildGeneration;
+	private Vector<EnumerationRecord> enumerationRecords = new Vector<>();
 	private int currentRecord;
 
 	private final RecordListener recordListener = new RecordListener() {
 
 		@Override
 		public void recordAdded(RecordStore recordStore, int recordId) {
-			rebuild();
+			rebuildFromListener();
 		}
 
 		@Override
 		public void recordChanged(RecordStore recordStore, int recordId) {
-			rebuild();
+			rebuildFromListener();
 		}
 
 		@Override
 		public void recordDeleted(RecordStore recordStore, int recordId) {
-			rebuild();
+			rebuildFromListener();
 		}
 
 	};
@@ -72,21 +73,19 @@ public class RecordEnumerationImpl implements RecordEnumeration {
 		this.filter = filter;
 		this.comparator = comparator;
 		this.keepUpdated = keepUpdated;
-
+		// Subscribe before taking the initial snapshot; no lost update
+		// between initial rebuild and listener registration.
+		if (keepUpdated) recordStoreImpl.addRecordListener(recordListener);
 		rebuild();
-
-		if (keepUpdated) {
-			recordStoreImpl.addRecordListener(recordListener);
-		}
 	}
 
 	@Override
-	public int numRecords() {
+	public synchronized int numRecords() {
 		return enumerationRecords.size();
 	}
 
 	@Override
-	public byte[] nextRecord() throws RecordStoreException {
+	public synchronized byte[] nextRecord() throws RecordStoreException {
 		if (!recordStoreImpl.isOpen()) {
 			throw new RecordStoreNotOpenException();
 		}
@@ -102,7 +101,7 @@ public class RecordEnumerationImpl implements RecordEnumeration {
 	}
 
 	@Override
-	public int nextRecordId() throws InvalidRecordIDException {
+	public synchronized int nextRecordId() throws InvalidRecordIDException {
 		if (currentRecord >= numRecords()) {
 			throw new InvalidRecordIDException();
 		}
@@ -114,7 +113,7 @@ public class RecordEnumerationImpl implements RecordEnumeration {
 	}
 
 	@Override
-	public byte[] previousRecord() throws RecordStoreException {
+	public synchronized byte[] previousRecord() throws RecordStoreException {
 		if (!recordStoreImpl.isOpen()) {
 			throw new RecordStoreNotOpenException();
 		}
@@ -128,7 +127,7 @@ public class RecordEnumerationImpl implements RecordEnumeration {
 	}
 
 	@Override
-	public int previousRecordId() throws InvalidRecordIDException {
+	public synchronized int previousRecordId() throws InvalidRecordIDException {
 		if (currentRecord <= 0) {
 			throw new InvalidRecordIDException();
 		}
@@ -139,22 +138,35 @@ public class RecordEnumerationImpl implements RecordEnumeration {
 	}
 
 	@Override
-	public boolean hasNextElement() {
+	public synchronized boolean hasNextElement() {
 		return currentRecord < numRecords();
 	}
 
 	@Override
-	public boolean hasPreviousElement() {
+	public synchronized boolean hasPreviousElement() {
 		return currentRecord > 0;
 	}
 
 	@Override
-	public void reset() {
+	public synchronized void reset() {
 		currentRecord = 0;
 	}
 
 	@Override
 	public void rebuild() {
+		rebuildInternal(false);
+	}
+
+	private void rebuildFromListener() {
+		rebuildInternal(true);
+	}
+
+	private void rebuildInternal(boolean fromListener) {
+		final long generation;
+		synchronized (this) {
+			if (destroyed || (fromListener && !keepUpdated)) return;
+			generation = ++rebuildGeneration;
+		}
 		// User filters/comparators can call RMS recursively. Never invoke
 		// them under recordsLock (manager -> records is the write order).
 		HashMap<Integer, byte[]> snapshot;
@@ -170,34 +182,38 @@ public class RecordEnumerationImpl implements RecordEnumeration {
 		if (comparator != null) {
 			Collections.sort(next, (lhs, rhs) -> comparator.compare(lhs.value.clone(), rhs.value.clone()));
 		}
-		synchronized (enumerationRecords) {
-			enumerationRecords.removeAllElements();
-			enumerationRecords.addAll(next);
+		synchronized (this) {
+			// A slower, older rebuild must not replace a newer snapshot,
+			// or resurrect a destroyed enumeration.
+			if (destroyed || generation != rebuildGeneration) return;
+			enumerationRecords = next;
 			if (currentRecord > enumerationRecords.size()) currentRecord = enumerationRecords.size();
 		}
 	}
 
 	@Override
 	public void keepUpdated(boolean keepUpdated) {
-		if (keepUpdated) {
-			if (!this.keepUpdated) {
-				rebuild();
-				recordStoreImpl.addRecordListener(recordListener);
-			}
-		} else {
-			recordStoreImpl.removeRecordListener(recordListener);
+		synchronized (this) {
+			if (destroyed || this.keepUpdated == keepUpdated) return;
+			this.keepUpdated = keepUpdated;
+			++rebuildGeneration;
+			if (keepUpdated) recordStoreImpl.addRecordListener(recordListener);
+			else recordStoreImpl.removeRecordListener(recordListener);
 		}
-
-		this.keepUpdated = keepUpdated;
+		// Call user filter/comparator only outside the enumeration lock.
+		if (keepUpdated) rebuildFromListener();
 	}
 
 	@Override
-	public boolean isKeptUpdated() {
+	public synchronized boolean isKeptUpdated() {
 		return keepUpdated;
 	}
 
 	@Override
-	public void destroy() {
+	public synchronized void destroy() {
+		if (destroyed) return;
+		destroyed = true;
+		++rebuildGeneration;
 		recordStoreImpl.removeRecordListener(recordListener);
 		keepUpdated = false;
 		enumerationRecords.removeAllElements();

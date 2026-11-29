@@ -134,6 +134,46 @@ public class RmsSmoke {
             }
             return;
         }
+        if ("enumeration-race".equals(mode)) {
+            final RecordStore r=RecordStore.openRecordStore("enum",true);
+            r.addRecord(new byte[]{1},0,1);
+            final java.util.concurrent.CountDownLatch oldEntered=new java.util.concurrent.CountDownLatch(1);
+            final java.util.concurrent.CountDownLatch releaseOld=new java.util.concurrent.CountDownLatch(1);
+            final java.util.concurrent.atomic.AtomicBoolean slow=new java.util.concurrent.atomic.AtomicBoolean(false);
+            final java.util.concurrent.atomic.AtomicReference<Throwable> failure=new java.util.concurrent.atomic.AtomicReference<Throwable>();
+            final javax.microedition.rms.RecordEnumeration en=r.enumerateRecords(
+                new javax.microedition.rms.RecordFilter() {
+                    public boolean matches(byte[] data) {
+                        if (slow.compareAndSet(true,false)) {
+                            oldEntered.countDown();
+                            try { releaseOld.await(); } catch (InterruptedException ex) { throw new RuntimeException(ex); }
+                        }
+                        data[0]=99; // filter must not mutate saved bytes
+                        return true;
+                    }
+                },null,true);
+            slow.set(true);
+            Thread older=new Thread(new Runnable() {
+                public void run() {
+                    try { en.rebuild(); } catch (Throwable ex) { failure.set(ex); }
+                }
+            });
+            older.start();
+            if (!oldEntered.await(5,java.util.concurrent.TimeUnit.SECONDS)) throw new AssertionError("old rebuild not entered");
+            r.addRecord(new byte[]{2},0,1);
+            releaseOld.countDown();
+            older.join(5000);
+            if (older.isAlive() || failure.get()!=null || en.numRecords()!=2) throw new AssertionError("stale rebuild");
+            if (r.getRecord(1)[0]!=1) throw new AssertionError("filter corrupted RMS");
+            en.reset();
+            try { en.previousRecordId(); throw new AssertionError("previous underflow"); }
+            catch (javax.microedition.rms.InvalidRecordIDException expected) {}
+            en.destroy();
+            r.addRecord(new byte[]{3},0,1);
+            if (en.numRecords()!=0 || en.isKeptUpdated()) throw new AssertionError("destroyed listener");
+            r.closeRecordStore();
+            return;
+        }
         if ("io-failure".equals(mode)) {
             RecordStore r=RecordStore.openRecordStore("settings",false);
             java.io.File staged=new java.io.File(args[0],"rms/settings.1.rsr.tmp");
@@ -357,6 +397,12 @@ class RmsPersistenceAuditTest(unittest.TestCase):
         root.mkdir()
         self.run_case(classes, root, "write", "RACE_PRIVATE")
         self.run_case(classes, root, "cache-race", "RACE_PRIVATE")
+
+    def test_enumeration_rebuild_order_and_destroy(self):
+        classes = self.compile()
+        root = self.root / "enumeration-race"
+        root.mkdir()
+        self.run_case(classes, root, "enumeration-race")
 
     def test_failed_write_preserves_old_record_and_discards_dirty_cache(self):
         classes = self.compile()

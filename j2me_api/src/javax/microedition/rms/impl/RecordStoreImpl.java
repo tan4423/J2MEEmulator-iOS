@@ -29,7 +29,6 @@ package javax.microedition.rms.impl;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
-import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.Vector;
 
@@ -306,8 +305,10 @@ public class RecordStoreImpl extends RecordStore {
 
 	@Override
 	public void addRecordListener(RecordListener listener) {
-		if (!recordListeners.contains(listener)) {
-			recordListeners.addElement(listener);
+		synchronized (recordListeners) {
+			if (open && !recordListeners.contains(listener)) {
+				recordListeners.addElement(listener);
+			}
 		}
 	}
 
@@ -482,12 +483,16 @@ public class RecordStoreImpl extends RecordStore {
 	}
 
 	private void fireRecordListener(int type, int recordId) {
-		if (recordListeners.isEmpty()) return;
+		RecordListener[] listeners;
+		synchronized (recordListeners) {
+			if (recordListeners.isEmpty()) return;
+			listeners = new RecordListener[recordListeners.size()];
+			recordListeners.copyInto(listeners);
+		}
 		long timestamp = System.currentTimeMillis();
 
-		if (recordListeners != null) {
-			for (Enumeration<RecordListener> e = recordListeners.elements(); e.hasMoreElements(); ) {
-				RecordListener l = e.nextElement();
+		{
+			for (RecordListener l : listeners) {
 				if (l instanceof ExtendedRecordListener) {
 					((ExtendedRecordListener) l).recordEvent(type, timestamp, this, recordId);
 				} else {
