@@ -24,8 +24,9 @@
 #include "miniz_wrapper.h"
 #if defined(__APPLE__) && __JVM_OS_IOS__
 #include <os/proc.h>
-#if defined(TREO_NINJA_CORE_EXPERIMENT) && TREO_NINJA_CORE_EXPERIMENT
+// Game Health hashes recognized archives independently of experimental Core.
 #include <CommonCrypto/CommonDigest.h>
+#if defined(TREO_NINJA_CORE_EXPERIMENT) && TREO_NINJA_CORE_EXPERIMENT
 #if (defined(TREO_RESIDUAL_EXPERIMENT) && TREO_RESIDUAL_EXPERIMENT && __JVM_OS_IOS__)
 #include "jarbox_residual_build_identity.h"
 #endif
