@@ -176,6 +176,29 @@ public class RmsSmoke {
             r.closeRecordStore();
             return;
         }
+        if ("root-pin".equals(mode)) {
+            RecordStore r=RecordStore.openRecordStore("settings",false);
+            System.setProperty("app.save.root",args[2]);
+            r.setRecord(1,new byte[]{42},0,1);
+            r.closeRecordStore();
+            RecordStore next=RecordStore.openRecordStore("settings",false);
+            if(next.getRecord(1)[0]!=42) throw new AssertionError("root changed");
+            next.closeRecordStore();
+            return;
+        }
+        if ("directory-retry".equals(mode)) {
+            File dir=new File(args[0],"rms");
+            if(!dir.createNewFile())throw new AssertionError("fixture");
+            try {
+                RecordStore.openRecordStore("settings",true);
+                throw new AssertionError("unavailable directory accepted");
+            } catch (RecordStoreException expected) {}
+            if(!dir.delete())throw new AssertionError("fixture cleanup");
+            RecordStore r=RecordStore.openRecordStore("settings",true);
+            r.addRecord(new byte[]{1},0,1);
+            r.closeRecordStore();
+            return;
+        }
         if ("io-failure".equals(mode)) {
             RecordStore r=RecordStore.openRecordStore("settings",false);
             java.io.File staged=new java.io.File(args[0],"rms/settings.1.rsr.tmp");
@@ -184,6 +207,8 @@ public class RmsSmoke {
                 r.setRecord(1,new byte[]{99},0,1);
                 throw new AssertionError("expected save failure");
             } catch (RecordStoreException expected) {}
+            try { r.getRecord(1); throw new AssertionError("dirty read accepted"); }
+            catch (RecordStoreException expected) {}
             r.closeRecordStore();
             RecordStore reopened=RecordStore.openRecordStore("settings",false);
             if (!args[2].equals(new String(reopened.getRecord(1),"UTF-8")))
@@ -441,6 +466,39 @@ class RmsPersistenceAuditTest(unittest.TestCase):
     def test_close_path_has_no_console_logging(self):
         source = (RMS / "impl/RecordStoreImpl.java").read_text(encoding="utf-8")
         self.assertNotIn('System.out.println("RecordStore " + recordStoreName + " closed")', source)
+
+    def test_pinned_root_and_directory_retry(self):
+        classes = self.compile()
+        a,b = self.root / "a", self.root / "b"
+        a.mkdir(); b.mkdir()
+        self.run_case(classes,a,"write","FIRST")
+        self.run_case(classes,b,"write","SECOND")
+        self.run_case(classes,a,"root-pin",str(b))
+        self.run_case(classes,b,"read","SECOND")
+        self.run_case(classes,a,"read","*")
+        retry=self.root / "retry"
+        retry.mkdir()
+        self.run_case(classes,retry,"directory-retry")
+
+    def test_missing_or_wrong_header_preserves_records(self):
+        classes = self.compile()
+        root = self.root / "missing-header"
+        root.mkdir()
+        self.run_case(classes,root,"write","IMPORTANT")
+        header = root / "rms/settings.rsh"
+        record = root / "rms/settings.1.rsr"
+        original = record.read_bytes()
+        good = header.read_bytes()
+        header.unlink()
+        self.run_case(classes,root,"corrupt")
+        self.assertFalse(header.exists())
+        self.assertEqual(record.read_bytes(),original)
+        wrong = good.replace(b"settings",b"anotherx",1)
+        self.assertNotEqual(wrong,good)
+        header.write_bytes(wrong)
+        self.run_case(classes,root,"corrupt")
+        self.assertEqual(header.read_bytes(),wrong)
+        self.assertEqual(record.read_bytes(),original)
 
     def test_corrupted_header_and_record_are_preserved_not_reinitialized(self):
         classes = self.compile()

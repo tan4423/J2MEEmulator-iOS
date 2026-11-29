@@ -52,10 +52,9 @@ public class AndroidRecordStoreManager implements RecordStoreManager {
 
 	private Map<String, Object> recordStores = null;
 
-	// The save root is fixed for a MiniJVM session. Cache its RMS directory so
-	// opening a store from a hot paint path does not call mkdirs()/exists() on
-	// every open. Different roots remain isolated by the map key.
-	private static final Map<String, File> DATA_DIR_CACHE = new ConcurrentHashMap<>();
+	// Pin the owner root at the first RMS operation. A later mutable system
+	// property must never redirect an already-open store or its warm cache.
+	private File dataDir;
 
 	private static final int MAX_CLOSED_STORES = 16;
 	private static final long MAX_CLOSED_STORE_BYTES = 256 * 1024L;
@@ -128,15 +127,13 @@ public class AndroidRecordStoreManager implements RecordStoreManager {
 	}
 
 
-	private static File getDataDir() {
-		String root = System.getProperty("app.save.root");
-		if (root == null) root = ".";
-		File cached = DATA_DIR_CACHE.get(root);
-		if (cached != null) return cached;
-		File dir = new File(root + "/rms");
-		dir.mkdirs();
-		File raced = DATA_DIR_CACHE.putIfAbsent(root, dir);
-		return raced == null ? dir : raced;
+	private synchronized File getDataDir() {
+		if (dataDir == null) {
+			String root = System.getProperty("app.save.root");
+			if (root == null) root = ".";
+			dataDir = new File(root + "/rms");
+		}
+		return dataDir;
 	}
 
 	private static boolean forbiddenNameChar(char ch) {
@@ -168,26 +165,54 @@ public class AndroidRecordStoreManager implements RecordStoreManager {
 		return "Android record store";
 	}
 
-	private synchronized void initializeIfNecessary() {
-		if (recordStores == null) {
-			recordStores = new ConcurrentHashMap<>();
-			String[] list = getDataDir().list();
-			if (list != null) {
-				for (String fileName : list) {
-					if (fileName.endsWith(RECORD_STORE_HEADER_SUFFIX)) {
-						recordStores.put(fileName.substring(0,
-								fileName.length() - RECORD_STORE_HEADER_SUFFIX.length()), NULL_STORE);
-					}
-				}
+	private synchronized void initializeIfNecessary() throws RecordStoreException {
+		if (recordStores != null) return;
+		File dir = getDataDir();
+		if (!dir.isDirectory()) dir.mkdirs();
+		String[] list = dir.list();
+		if (list == null) throw new RecordStoreException("RMS directory unavailable");
+		Map<String, Object> loaded = new ConcurrentHashMap<>();
+		for (String fileName : list) {
+			if (fileName.endsWith(RECORD_STORE_HEADER_SUFFIX)) {
+				loaded.put(fileName.substring(0,
+						fileName.length() - RECORD_STORE_HEADER_SUFFIX.length()), NULL_STORE);
 			}
 		}
+		// Publish only a successful directory listing, so retry is possible.
+		recordStores = loaded;
+	}
+
+	private static String checkedName(String name) throws RecordStoreException {
+		if (name == null || name.length() == 0 || name.length() > 32 || name.indexOf(0) >= 0)
+			throw new IllegalArgumentException("Invalid RMS store name");
+		String clean = sanitizeName(name);
+		if (clean.length() == 0) throw new IllegalArgumentException("Invalid RMS store name");
+		return clean;
+	}
+
+	private RecordStoreImpl createMissingStore(String name) throws RecordStoreException {
+		File dir = getDataDir();
+		String[] files = dir.list();
+		if (files == null) throw new RecordStoreException("RMS directory unavailable");
+		for (String file : files) {
+			// Preserve orphan records, including case aliases on iOS volumes.
+			// Do not invent an empty header or attach them to a new store.
+			if (isRecordFile(name, file) || isRecordFile(name.toLowerCase(), file.toLowerCase())) {
+				RmsEventLog.note("READ_ERROR", name, -1, -1);
+				throw new RecordStoreException("RMS header missing; original records preserved");
+			}
+		}
+		RecordStoreImpl store = new RecordStoreImpl(this, name);
+		store.setOpen();
+		saveToDisk(store, -1);
+		return store;
 	}
 
 	@Override
 	public synchronized void deleteRecordStore(String recordStoreName) throws RecordStoreException {
 		initializeIfNecessary();
 
-		recordStoreName = sanitizeName(recordStoreName);
+		recordStoreName = checkedName(recordStoreName);
 		Object value = recordStores.get(recordStoreName);
 		if (value == null) {
 			throw new RecordStoreNotFoundException(recordStoreName);
@@ -221,7 +246,7 @@ public class AndroidRecordStoreManager implements RecordStoreManager {
 	public synchronized RecordStore openRecordStore(String recordStoreName, boolean createIfNecessary)
 			throws RecordStoreException {
 		initializeIfNecessary();
-		recordStoreName = sanitizeName(recordStoreName);
+		recordStoreName = checkedName(recordStoreName);
 
 		RecordStoreImpl recordStoreImpl;
 		Object value = recordStores.get(recordStoreName);
@@ -249,6 +274,8 @@ public class AndroidRecordStoreManager implements RecordStoreManager {
 		try (DataInputStream dis = new DataInputStream(new FileInputStream(headerFile))) {
 			recordStoreImpl = new RecordStoreImpl(this);
 			recordStoreImpl.readHeader(dis);
+			if (!recordStoreName.equals(recordStoreImpl.getRecordStoreName()))
+				throw new IOException("RMS header identity mismatch");
 			recordStoreImpl.setOpen();
 		} catch (FileNotFoundException e) {
 			if (headerFile.exists()) {
@@ -258,9 +285,7 @@ public class AndroidRecordStoreManager implements RecordStoreManager {
 			if (!createIfNecessary) {
 				throw new RecordStoreNotFoundException(recordStoreName);
 			}
-			recordStoreImpl = new RecordStoreImpl(this, recordStoreName);
-			recordStoreImpl.setOpen();
-			saveToDisk(recordStoreImpl, -1);
+			recordStoreImpl = createMissingStore(recordStoreName);
 			created = true;
 		} catch (IOException e) {
 			// miniJVM's FileInputStream throws IOException (not FileNotFoundException)
@@ -275,9 +300,7 @@ public class AndroidRecordStoreManager implements RecordStoreManager {
 			if (!createIfNecessary) {
 				throw new RecordStoreNotFoundException(recordStoreName);
 			}
-			recordStoreImpl = new RecordStoreImpl(this, recordStoreName);
-			recordStoreImpl.setOpen();
-			saveToDisk(recordStoreImpl, -1);
+			recordStoreImpl = createMissingStore(recordStoreName);
 			created = true;
 		}
 
@@ -312,8 +335,9 @@ public class AndroidRecordStoreManager implements RecordStoreManager {
 	}
 
 	@Override
-	public String[] listRecordStores() {
-		initializeIfNecessary();
+	public synchronized String[] listRecordStores() {
+		try { initializeIfNecessary(); }
+		catch (RecordStoreException e) { return null; }
 
 		String[] result = recordStores.keySet().toArray(new String[0]);
 

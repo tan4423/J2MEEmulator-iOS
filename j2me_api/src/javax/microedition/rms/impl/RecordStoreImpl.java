@@ -129,6 +129,7 @@ public class RecordStoreImpl extends RecordStore {
 		dis.readInt();
 		if (dis.available() >= 4)
 			lastRecordId = dis.readInt();
+		if (lastRecordId < 0) throw new IOException("Invalid RMS header record ID");
 	}
 
 	void readRecord(DataInputStream dis, int expectedId, long fileSize) throws IOException {
@@ -323,6 +324,7 @@ public class RecordStoreImpl extends RecordStore {
 		}
 
 		synchronized (recordsLock) {
+			checkWritable();
 			if (lastRecordId == Integer.MAX_VALUE) throw new RecordStoreFullException();
 			return lastRecordId + 1;
 		}
@@ -358,8 +360,9 @@ public class RecordStoreImpl extends RecordStore {
 				version++;
 				lastModified = System.currentTimeMillis();
 				lastRecordId = nextRecordID;
+				// Keep readers from seeing bytes before the disk operation returns.
+				recordStoreManager.saveRecord(this, nextRecordID);
 			}
-			recordStoreManager.saveRecord(this, nextRecordID);
 		}
 
 		fireRecordListener(ExtendedRecordListener.RECORD_ADD, nextRecordID);
@@ -381,8 +384,9 @@ public class RecordStoreImpl extends RecordStore {
 				}
 				version++;
 				lastModified = System.currentTimeMillis();
+				// Keep readers from seeing bytes before the disk operation returns.
+				recordStoreManager.deleteRecord(this, recordId);
 			}
-			recordStoreManager.deleteRecord(this, recordId);
 		}
 
 		fireRecordListener(ExtendedRecordListener.RECORD_DELETE, recordId);
@@ -395,6 +399,7 @@ public class RecordStoreImpl extends RecordStore {
 		}
 
 		synchronized (recordsLock) {
+			checkWritable();
 			byte[] data = records.get(recordId);
 			if (data == null) {
 				throw new InvalidRecordIDException();
@@ -411,6 +416,7 @@ public class RecordStoreImpl extends RecordStore {
 		}
 		int recordSize;
 		synchronized (recordsLock) {
+			checkWritable();
 			byte[] data = records.get(recordId);
 			if (data == null) {
 				throw new InvalidRecordIDException();
@@ -429,6 +435,7 @@ public class RecordStoreImpl extends RecordStore {
 		}
 
 		synchronized (recordsLock) {
+			checkWritable();
 			byte[] data = records.get(recordId);
 			if (data == null) {
 				throw new InvalidRecordIDException();
@@ -462,8 +469,9 @@ public class RecordStoreImpl extends RecordStore {
 				records.put(recordId, recordData);
 				version++;
 				lastModified = System.currentTimeMillis();
+				// Keep readers from seeing bytes before the disk operation returns.
+				recordStoreManager.saveRecord(this, recordId);
 			}
-			recordStoreManager.saveRecord(this, recordId);
 		}
 
 		fireRecordListener(ExtendedRecordListener.RECORD_CHANGE, recordId);
