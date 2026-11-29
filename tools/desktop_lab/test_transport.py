@@ -102,10 +102,17 @@ with socket.socket() as listener:
                         a=cmd("status")
                         assert cmd("sink off")["state"]=="ok"
                         assert cmd("sleep toggle")["state"]=="queued"
-                        time.sleep(.7)
-                        b=cmd("status")
-                        time.sleep(2)
+                        deadline=time.monotonic()+6
+                        while True:
+                            b=cmd("status")
+                            if b["sleep_gc_active"]==1 and b["sleep_gc_period_ms"]==2000:break
+                            assert time.monotonic()<deadline,b
+                            time.sleep(.1)
+                        time.sleep(3.2)
                         c=cmd("status")
+                        assert c["sleep_gc_active"]==1 and c["sleep_gc_period_ms"]==2000,(b,c)
+                        assert 0<=c["gc_cycles"]-b["gc_cycles"]<=3,(b,c)
+                        print("LAB_SLEEP_GC_PERIOD_PASS")
                         assert c["paints"]==b["paints"] and c["frames"]==b["frames"],(a,b,c)
                         assert cmd("sleep toggle")["state"]=="queued"
                         deadline=time.monotonic()+8
@@ -114,6 +121,7 @@ with socket.socket() as listener:
                             if d["paints"]>c["paints"] and d["frames"]>c["frames"]:break
                             assert time.monotonic()<deadline,(c,d)
                             time.sleep(.05)
+                        assert d["sleep_gc_active"]==0 and d["sleep_gc_period_ms"]==500,d
                         print("LAB_SLEEP_ABA_PASS")
                         # The timed hidden Alert must restore the game Canvas.
                         # Second Sleep defers a manual Form and wakes to that

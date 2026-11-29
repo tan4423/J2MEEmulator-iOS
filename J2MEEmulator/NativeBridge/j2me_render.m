@@ -280,6 +280,11 @@ static uint64_t treo_afk_now_ns(void) {
 uint64_t treo_afk_bypassed_paints(void) {
     return atomic_load_explicit(&treo_afk_bypassed, memory_order_relaxed);
 }
+// Desktop Sleep GC is independently validated before iOS activation.
+static s32 n_angelSleepGcSet(Runtime *runtime, JClass *clazz) {
+    (void)runtime; (void)clazz;
+    return RUNTIME_STATUS_NORMAL;
+}
 static s32 n_afkBypassPaint(Runtime *runtime, JClass *clazz) {
     int bypass = 0;
     JarBoxTreoState *state = treo_runtime_state(runtime);
@@ -5641,6 +5646,7 @@ static java_native_method j2me_render_methods[] = {
     {CLS, "imageCacheNote", "(II)V", n_imageCacheNote},
     {CLS, "afkCanvasResult", "(I)V", n_afkCanvasResult},
     {CLS, "afkBypassPaint", "()Z", n_afkBypassPaint},
+    {CLS, "angelSleepGcSet", "(Z)V", n_angelSleepGcSet},
     {CLS, "beginAfkPaint", "(JZ)J", n_beginAfkPaint},
     {CLS, "endAfkPaint", "(J)V", n_endAfkPaint},
     // Context

@@ -34,6 +34,7 @@ static unsigned next_slot=1;
 static uint64_t generation=1;
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER, graph_lock=PTHREAD_MUTEX_INITIALIZER;
 static _Atomic int stop_requested, finished, failed;
+static _Atomic int sleep_gc_active, sleep_gc_period;
 static _Atomic uint64_t paints, paint_cpu, frames, draw_calls, image_allocs, events_delivered, gc_cycles, gc_cpu, gc_aborts, gc_heap_sample;
 static pthread_mutex_t vm_lock=PTHREAD_MUTEX_INITIALIZER;
 static MiniJVM *active_vm;
@@ -461,6 +462,17 @@ FN(reportLaunchError){/* Do not persist exception strings that may contain crede
 FN(zero){PI(0);OK;}
 FN(zero_long){PJ(0);OK;}
 FN(noop){OK;}
+FN(angelSleepGcSet){
+    int enabled=I(0)!=0;
+    JarBoxTreoState *st=&r->jvm->session->treo_state;
+    __atomic_store_n(&st->angel_sleep_gc,enabled,__ATOMIC_RELEASE);
+    atomic_store(&sleep_gc_active,enabled);
+    if(!enabled){
+        __atomic_store_n(&st->angel_sleep_gc_period,r->jvm->garbage_collect_period_ms,__ATOMIC_RELEASE);
+        atomic_store(&sleep_gc_period,r->jvm->garbage_collect_period_ms);
+    }
+    OK;
+}
 /* Reuse Canvas's existing full-repaint Core eligibility and paintLock.
  * Java paint, graphics state, image raster and pixel queries stay live.
  * A screen pixel dependency invalidates the experimental sample, not a
@@ -510,7 +522,7 @@ static java_native_method methods[]={
  N(pollInputEvent,"()[I",pollInputEvent),N(isStopRequested,"()Z",isStopRequested),
  N(startupPhase,"(IJ)V",startupPhase),N(reportLaunchError,"(Ljava/lang/String;)V",reportLaunchError),
  N(afkBufferBlitBegin,"(IIZ)J",zero_long),N(afkBufferBlitEnd,"(J)V",noop),
- N(afkSuspended,"()Z",zero),N(takeAfkRefresh,"()I",zero),N(afkPaintPolicy,"()I",labPaintPolicy),
+ N(angelSleepGcSet,"(Z)V",angelSleepGcSet),N(afkSuspended,"()Z",zero),N(takeAfkRefresh,"()I",zero),N(afkPaintPolicy,"()I",labPaintPolicy),
  N(ninjaDeepActive,"()Z",zero),N(ninjaDeepSkip,"(Ljava/lang/Object;I)Z",zero),
  N(ninjaCorePaint,"(Ljava/lang/Object;)Z",labCorePaint),N(ninjaCorePaintResult,"(I)V",labCoreResult),
  N(afkImageCacheEnabled,"()Z",zero),N(imageCacheNote,"(II)V",noop),N(afkCanvasResult,"(I)V",noop),
@@ -550,6 +562,8 @@ static void sample_vm_gc(MiniJVM *vm){
     atomic_store(&logic_spans,__atomic_load_n(&vm->desktop_block_ir_spans,__ATOMIC_RELAXED));
     atomic_store(&logic_ops,__atomic_load_n(&vm->desktop_block_ir_ops,__ATOMIC_RELAXED));
     atomic_store(&gc_cycles,__atomic_load_n(&vm->session->treo_state.gc_worker_cycles,__ATOMIC_RELAXED));
+    int period=__atomic_load_n(&vm->session->treo_state.angel_sleep_gc_period,__ATOMIC_ACQUIRE);
+    atomic_store(&sleep_gc_period,period?period:vm->garbage_collect_period_ms);
     atomic_store(&gc_cpu,__atomic_load_n(&vm->session->treo_state.gc_worker_cpu_ns,__ATOMIC_RELAXED));
     atomic_store(&gc_aborts,__atomic_load_n(&vm->session->treo_state.gc_worker_aborts,__ATOMIC_RELAXED));
     uint64_t sample=__atomic_load_n(&vm->collector->jarbox_status_heap_sample,__ATOMIC_ACQUIRE);

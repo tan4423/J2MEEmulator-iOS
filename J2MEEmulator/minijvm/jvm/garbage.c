@@ -3,6 +3,7 @@
 #include <time.h>
 #include "jvm.h"
 #include "garbage.h"
+#include "jarbox_sleep_gc.h"
 #if defined(TREO_IOS_GAME_JIT) && __JVM_OS_IOS__
 #include "../../NativeBridge/jvm_bridge.h"
 #endif
@@ -649,6 +650,12 @@ s32 _gc_thread_run(void *para) {
         }
         s64 threshold = jvm->max_heap_size * jvm->heap_overload_percent / 100;
         s64 desired = jvm->garbage_collect_period_ms;
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+        JarBoxTreoState *sleep_state = &jvm->session->treo_state;
+        desired = jarbox_sleep_gc_period((int)desired,
+            __atomic_load_n(&sleep_state->angel_sleep_gc, __ATOMIC_ACQUIRE), heap, threshold);
+        __atomic_store_n(&sleep_state->angel_sleep_gc_period, (int)desired, __ATOMIC_RELEASE);
+#endif
 #if defined(TREO_IOS_GAME_JIT) && __JVM_OS_IOS__
         if (heap >= 0) {
             jarbox_treo_peak_note(&jvm->session->treo_state.probe_heap_peak, (uint64_t)heap);

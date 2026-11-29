@@ -140,6 +140,7 @@ public class Display {
                 }
             }
             if (d == null) return;
+            if (conditional && !enterSleep) NativeBridge.angelSleepGcSet(false);
             if (enterSleep) deferSleepScreen(expected);
             else {
                 sleepSaved = null;
@@ -189,7 +190,10 @@ public class Display {
             ((Canvas) old).destroyContext();
         }
         NativeBridge.displayWake();
-        if (conditional) System.out.println(enterSleep ? "JARBOX_SLEEP_ENTER" : "JARBOX_SLEEP_EXIT");
+        if (conditional) {
+            if (enterSleep && current == sleepScreen) NativeBridge.angelSleepGcSet(true);
+            System.out.println(enterSleep ? "JARBOX_SLEEP_ENTER" : "JARBOX_SLEEP_EXIT");
+        }
     }
 
     public void setCurrent(Alert alert, Displayable nextDisplayable) {
@@ -376,6 +380,7 @@ public class Display {
             }
         }
 
+        if (current != null && current == sleepScreen) NativeBridge.angelSleepGcSet(false);
         eventQueue.stopProcessing();
 
         // Destroy current Canvas context to release native CGBitmapContext memory

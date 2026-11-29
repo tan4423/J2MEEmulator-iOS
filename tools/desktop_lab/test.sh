@@ -83,7 +83,7 @@ test "$(grep -Fc 'LAB_MAP_ORACLE_PASS' "$OUT/fixture/run-map.log")" -eq 3
 
 # Explicit user-selected hidden Canvas, not Mode8 or sink.
 python3 "$ROOT/tools/desktop_lab/test_transport.py" "$OUT" sleep 2>&1 | tee "$OUT/fixture/run-sleep.log"
-for marker in JARBOX_SLEEP_ENTER JARBOX_SLEEP_EXIT LAB_SLEEP_LIVENESS_PASS LAB_SLEEP_WAKE_PASS LAB_SLEEP_ABA_PASS LAB_SLEEP_DEFERRED_SCREENS_PASS LAB_SLEEP_PENDING_FORM_PASS; do
+for marker in JARBOX_SLEEP_ENTER JARBOX_SLEEP_EXIT LAB_SLEEP_LIVENESS_PASS LAB_SLEEP_WAKE_PASS LAB_SLEEP_ABA_PASS LAB_SLEEP_DEFERRED_SCREENS_PASS LAB_SLEEP_PENDING_FORM_PASS LAB_SLEEP_GC_PERIOD_PASS; do
   grep -Fx "$marker" "$OUT/fixture/run-sleep.log"
 done
 
@@ -95,6 +95,10 @@ test "$(grep -Fc 'LAB_MAP_ORACLE_PASS' "$OUT/fixture/run-lookup.log")" -ge 3
 
 # Standalone Java arithmetic differential and source-level guard wiring.
 python3 "$ROOT/tools/tests/test_array_lookup_mode1.py" -v
+
+# Sleep periodic GC policy: pressure, invalid inputs and ordinary mode.
+cc -std=c11 -Wall -Wextra -Werror -I"$ROOT/J2MEEmulator/minijvm/jvm" "$ROOT/tools/desktop_lab/test_sleep_gc.c" -o "$OUT/fixture/test-sleep-gc"
+"$OUT/fixture/test-sleep-gc"
 
 # Exhaustive mode routing, including visible/unknown modes.
 cc -std=c11 -Wall -Wextra -Werror -I"$ROOT/J2MEEmulator/minijvm/jvm" "$ROOT/tools/desktop_lab/test_tier.c" -o "$OUT/fixture/test-tier"
