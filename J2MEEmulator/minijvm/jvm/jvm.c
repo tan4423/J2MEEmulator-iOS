@@ -9,6 +9,9 @@
 #include "jvm_util.h"
 #include "jdwp.h"
 #include "jarbox_net_lifecycle.h"
+#if __JVM_OS_IOS__
+extern unsigned jarbox_file_release_owner(JarBoxSession *owner);
+#endif
 
 
 void thread_boundle(Runtime *runtime) {
@@ -475,6 +478,10 @@ void jvm_destroy(MiniJVM *jvm) {
     // abandoned descriptor without retaining/referencing a Java object.
     unsigned sockets_released = jarbox_net_release_owner(jvm->session);
     if (sockets_released) jvm_printf("[JarBoxNET] orphan_fds_released=%u\n", sockets_released);
+#if __JVM_OS_IOS__
+    unsigned files_released = jarbox_file_release_owner(jvm->session);
+    if (files_released) jvm_printf("[JarBoxIO] orphan_streams_released=%u\n", files_released);
+#endif
 
     hashtable_destroy(jvm->table_jstring_const);
     //

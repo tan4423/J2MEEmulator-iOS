@@ -1074,16 +1074,115 @@ extern s32 conv_platform_encoding_2_utf8(Utf8String *dst, const c8 *src);
 
 extern s32 conv_utf8_2_platform_encoding(ByteBuf *dst, Utf8String *src);
 
+#if __JVM_OS_IOS__
+/* JARBOX_FILE_OWNER_BEGIN */
+#include <pthread.h>
+typedef struct JarBoxFile {
+    uint64_t id;
+    JarBoxSession *owner;
+    FILE *stream;
+    pthread_mutex_t io;
+    unsigned refs;
+    struct JarBoxFile *next;
+} JarBoxFile;
+static pthread_mutex_t jarbox_file_lock = PTHREAD_MUTEX_INITIALIZER;
+static JarBoxFile *jarbox_files;
+static uint64_t jarbox_file_serial;
+
+// Unique opaque handles prevent stale FILE* reuse across closed streams.
+static uint64_t jarbox_file_register(JarBoxSession *owner, FILE *stream) {
+    if (!stream) return 0;
+    JarBoxFile *f = owner ? calloc(1, sizeof(*f)) : NULL;
+    if (!f || pthread_mutex_init(&f->io, NULL)) {
+        free(f); fclose(stream); return 0;
+    }
+    f->owner = owner; f->stream = stream; f->refs = 1;
+    pthread_mutex_lock(&jarbox_file_lock);
+    if (jarbox_file_serial == INT64_MAX) {
+        pthread_mutex_unlock(&jarbox_file_lock);
+        pthread_mutex_destroy(&f->io); free(f); fclose(stream); return 0;
+    }
+    f->id = ++jarbox_file_serial;
+    uint64_t id = f->id;
+    f->next = jarbox_files; jarbox_files = f;
+    pthread_mutex_unlock(&jarbox_file_lock);
+    return id;
+}
+static void jarbox_file_unref(JarBoxFile *f) {
+    pthread_mutex_lock(&jarbox_file_lock);
+    int dead = --f->refs == 0;
+    pthread_mutex_unlock(&jarbox_file_lock);
+    if (dead) { pthread_mutex_destroy(&f->io); free(f); }
+}
+// Metadata lock never spans I/O. Only operations on the same stream serialize.
+static JarBoxFile *jarbox_file_acquire(JarBoxSession *owner, uint64_t id) {
+    pthread_mutex_lock(&jarbox_file_lock);
+    JarBoxFile *f = jarbox_files;
+    while (f && (f->id != id || f->owner != owner)) f = f->next;
+    if (f) ++f->refs;
+    pthread_mutex_unlock(&jarbox_file_lock);
+    if (!f) return NULL;
+    pthread_mutex_lock(&f->io);
+    if (!f->stream) {
+        pthread_mutex_unlock(&f->io); jarbox_file_unref(f); return NULL;
+    }
+    return f;
+}
+static void jarbox_file_put(JarBoxFile *f) {
+    if (!f) return;
+    pthread_mutex_unlock(&f->io);
+    jarbox_file_unref(f);
+}
+static JarBoxFile *jarbox_file_detach(JarBoxSession *owner, uint64_t id, int any) {
+    pthread_mutex_lock(&jarbox_file_lock);
+    JarBoxFile **link = &jarbox_files;
+    while (*link && ((*link)->owner != owner || (!any && (*link)->id != id)))
+        link = &(*link)->next;
+    JarBoxFile *f = *link;
+    if (f) { *link = f->next; f->next = NULL; }
+    pthread_mutex_unlock(&jarbox_file_lock);
+    return f;
+}
+static int jarbox_file_dispose(JarBoxFile *f) {
+    if (!f) return -1;
+    pthread_mutex_lock(&f->io);
+    FILE *stream = f->stream;
+    f->stream = NULL;
+    int result = stream ? fclose(stream) : -1;
+    pthread_mutex_unlock(&f->io);
+    jarbox_file_unref(f);
+    return result;
+}
+static int jarbox_file_close(JarBoxSession *owner, uint64_t id) {
+    return jarbox_file_dispose(jarbox_file_detach(owner, id, 0));
+}
+// Only after the native worker/callback and GC finalizer barriers.
+unsigned jarbox_file_release_owner(JarBoxSession *owner) {
+    unsigned count = 0;
+    if (!owner) return 0;
+    JarBoxFile *f;
+    while ((f = jarbox_file_detach(owner, 0, 1)) != NULL) {
+        jarbox_file_dispose(f); ++count;
+    }
+    return count;
+}
+/* JARBOX_FILE_OWNER_END */
+#endif
+
 s32 org_mini_fs_InnerFile_openFile(Runtime *runtime, JClass *clazz) {
     Instance *name_arr = localvar_getRefer(runtime->localvar, 0);
     Instance *mode_arr = localvar_getRefer(runtime->localvar, 1);
-    if (name_arr) {
+    if (name_arr && mode_arr) {
         Utf8String *filepath = utf8_create_c(name_arr->arr_body);
         ByteBuf *platformPath = bytebuf_create(0);
         conv_utf8_2_platform_encoding(platformPath, filepath);
 
         FILE *fd = fopen(platformPath->buf, mode_arr->arr_body);
+#if __JVM_OS_IOS__
+        push_long(runtime->stack, (s64)jarbox_file_register(runtime->jvm->session, fd));
+#else
         push_long(runtime->stack, (s64) (intptr_t) fd);
+#endif
 
         bytebuf_destroy(platformPath);
         utf8_destroy(filepath);
@@ -1101,9 +1200,18 @@ s32 org_mini_fs_InnerFile_openFile(Runtime *runtime, JClass *clazz) {
 s32 org_mini_fs_InnerFile_openFD(Runtime *runtime, JClass *clazz) {
     s32 pfd = localvar_getInt(runtime->localvar, 0);
     Instance *mode_arr = localvar_getRefer(runtime->localvar, 1);
-    if (pfd >= 0) {
+    if (pfd >= 0 && mode_arr) {
+#if __JVM_OS_IOS__
+        // Each stream owns its descriptor; never fclose process stdio or
+        // a descriptor already managed by another stream.
+        int copy = dup(pfd);
+        FILE *fd = copy < 0 ? NULL : fdopen(copy, mode_arr->arr_body);
+        if (!fd && copy >= 0) close(copy);
+        push_long(runtime->stack, (s64)jarbox_file_register(runtime->jvm->session, fd));
+#else
         FILE *fd = fdopen(pfd, mode_arr->arr_body);
         push_long(runtime->stack, (s64) (intptr_t) fd);
+#endif
     } else {
         push_long(runtime->stack, 0);
     }
@@ -1120,12 +1228,17 @@ extern s32 os_fileno(FILE *fd);
 s32 org_mini_fs_InnerFile_fileno(Runtime *runtime, JClass *clazz) {
     Long2Double l2d;
     l2d.l = localvar_getLong(runtime->localvar, 0);
+#if __JVM_OS_IOS__
+    JarBoxFile *lease = jarbox_file_acquire(runtime->jvm->session, (uint64_t)l2d.l);
+    FILE *fd = lease ? lease->stream : NULL;
+#else
     FILE *fd = (FILE *) (intptr_t) l2d.l;
-    if (fd) {
-        s32 fileno = os_fileno(fd);
-        push_int(runtime->stack, fileno);
-    }
+#endif
+    push_int(runtime->stack, fd ? os_fileno(fd) : -1);
 
+#if __JVM_OS_IOS__
+    jarbox_file_put(lease);
+#endif
 #if _JVM_DEBUG_LOG_LEVEL > 5
     invoke_deepth(runtime);
     jvm_printf("org_mini_fs_InnerFile_openFile  \n");
@@ -1136,11 +1249,12 @@ s32 org_mini_fs_InnerFile_fileno(Runtime *runtime, JClass *clazz) {
 s32 org_mini_fs_InnerFile_closeFile(Runtime *runtime, JClass *clazz) {
     Long2Double l2d;
     l2d.l = localvar_getLong(runtime->localvar, 0);
+#if __JVM_OS_IOS__
+    s32 ret = jarbox_file_close(runtime->jvm->session, (uint64_t)l2d.l);
+#else
     FILE *fd = (FILE *) (intptr_t) l2d.l;
-    s32 ret = -1;
-    if (fd) {
-        ret = fclose(fd);
-    }
+    s32 ret = fd ? fclose(fd) : -1;
+#endif
     push_int(runtime->stack, ret);
 #if _JVM_DEBUG_LOG_LEVEL > 5
     invoke_deepth(runtime);
@@ -1152,7 +1266,12 @@ s32 org_mini_fs_InnerFile_closeFile(Runtime *runtime, JClass *clazz) {
 s32 org_mini_fs_InnerFile_read0(Runtime *runtime, JClass *clazz) {
     Long2Double l2d;
     l2d.l = localvar_getLong(runtime->localvar, 0);
+#if __JVM_OS_IOS__
+    JarBoxFile *lease = jarbox_file_acquire(runtime->jvm->session, (uint64_t)l2d.l);
+    FILE *fd = lease ? lease->stream : NULL;
+#else
     FILE *fd = (FILE *) (intptr_t) l2d.l;
+#endif
     s32 ret = -1;
     if (fd) {
         ret = fgetc(fd);
@@ -1165,6 +1284,9 @@ s32 org_mini_fs_InnerFile_read0(Runtime *runtime, JClass *clazz) {
         push_int(runtime->stack, ret);
     }
 
+#if __JVM_OS_IOS__
+    jarbox_file_put(lease);
+#endif
 #if _JVM_DEBUG_LOG_LEVEL > 5
     invoke_deepth(runtime);
     jvm_printf("org_mini_fs_InnerFile_read0  \n");
@@ -1175,7 +1297,12 @@ s32 org_mini_fs_InnerFile_read0(Runtime *runtime, JClass *clazz) {
 s32 org_mini_fs_InnerFile_write0(Runtime *runtime, JClass *clazz) {
     Long2Double l2d;
     l2d.l = localvar_getLong(runtime->localvar, 0);
+#if __JVM_OS_IOS__
+    JarBoxFile *lease = jarbox_file_acquire(runtime->jvm->session, (uint64_t)l2d.l);
+    FILE *fd = lease ? lease->stream : NULL;
+#else
     FILE *fd = (FILE *) (intptr_t) l2d.l;
+#endif
     u8 byte = (u8) localvar_getInt(runtime->localvar, 2);
     s32 ret = -1;
     if (fd) {
@@ -1189,6 +1316,9 @@ s32 org_mini_fs_InnerFile_write0(Runtime *runtime, JClass *clazz) {
         push_int(runtime->stack, ret);
     }
 
+#if __JVM_OS_IOS__
+    jarbox_file_put(lease);
+#endif
 #if _JVM_DEBUG_LOG_LEVEL > 5
     invoke_deepth(runtime);
     jvm_printf("org_mini_fs_InnerFile_write0  \n");
@@ -1201,12 +1331,17 @@ s32 org_mini_fs_InnerFile_readbuf(Runtime *runtime, JClass *clazz) {
     Long2Double l2d;
     l2d.l = localvar_getLong(runtime->localvar, pos);
     pos += 2;
+#if __JVM_OS_IOS__
+    JarBoxFile *lease = jarbox_file_acquire(runtime->jvm->session, (uint64_t)l2d.l);
+    FILE *fd = lease ? lease->stream : NULL;
+#else
     FILE *fd = (FILE *) (intptr_t) l2d.l;
+#endif
     Instance *bytes_arr = localvar_getRefer(runtime->localvar, pos++);
     s32 offset = localvar_getInt(runtime->localvar, pos++);
     s32 len = localvar_getInt(runtime->localvar, pos++);
     s32 ret = -1;
-    if (fd && bytes_arr) {
+    if (fd && bytes_arr && jarbox_socket_range_valid(bytes_arr->arr_length, offset, len)) {
         ret = (s32) fread(bytes_arr->arr_body + offset, 1, len, fd);
     }
     if (ret == 0) {
@@ -1214,6 +1349,9 @@ s32 org_mini_fs_InnerFile_readbuf(Runtime *runtime, JClass *clazz) {
     }
     push_int(runtime->stack, ret);
 
+#if __JVM_OS_IOS__
+    jarbox_file_put(lease);
+#endif
 #if _JVM_DEBUG_LOG_LEVEL > 5
     invoke_deepth(runtime);
     jvm_printf("org_mini_fs_InnerFile_readbuf  \n");
@@ -1226,12 +1364,17 @@ s32 org_mini_fs_InnerFile_writebuf(Runtime *runtime, JClass *clazz) {
     Long2Double l2d;
     l2d.l = localvar_getLong(runtime->localvar, pos);
     pos += 2;
+#if __JVM_OS_IOS__
+    JarBoxFile *lease = jarbox_file_acquire(runtime->jvm->session, (uint64_t)l2d.l);
+    FILE *fd = lease ? lease->stream : NULL;
+#else
     FILE *fd = (FILE *) (intptr_t) l2d.l;
+#endif
     Instance *bytes_arr = localvar_getRefer(runtime->localvar, pos++);
     s32 offset = localvar_getInt(runtime->localvar, pos++);
     s32 len = localvar_getInt(runtime->localvar, pos++);
     s32 ret = -1;
-    if (fd && bytes_arr) {
+    if (fd && bytes_arr && jarbox_socket_range_valid(bytes_arr->arr_length, offset, len)) {
         ret = (s32) fwrite(bytes_arr->arr_body + offset, 1, len, fd);
         if (ret == 0) {
             ret = -1;
@@ -1241,6 +1384,9 @@ s32 org_mini_fs_InnerFile_writebuf(Runtime *runtime, JClass *clazz) {
         push_int(runtime->stack, ret);
     }
 
+#if __JVM_OS_IOS__
+    jarbox_file_put(lease);
+#endif
 #if _JVM_DEBUG_LOG_LEVEL > 5
     invoke_deepth(runtime);
     jvm_printf("org_mini_fs_InnerFile_writebuf  \n");
@@ -1253,7 +1399,12 @@ s32 org_mini_fs_InnerFile_seek0(Runtime *runtime, JClass *clazz) {
     Long2Double l2d;
     l2d.l = localvar_getLong(runtime->localvar, pos);
     pos += 2;
+#if __JVM_OS_IOS__
+    JarBoxFile *lease = jarbox_file_acquire(runtime->jvm->session, (uint64_t)l2d.l);
+    FILE *fd = lease ? lease->stream : NULL;
+#else
     FILE *fd = (FILE *) (intptr_t) l2d.l;
+#endif
     l2d.l = localvar_getLong(runtime->localvar, pos);
     pos += 2;
     s64 filepos = l2d.l;
@@ -1262,6 +1413,9 @@ s32 org_mini_fs_InnerFile_seek0(Runtime *runtime, JClass *clazz) {
         ret = fseek(fd, (long) filepos, SEEK_SET);
     }
     push_int(runtime->stack, ret);
+#if __JVM_OS_IOS__
+    jarbox_file_put(lease);
+#endif
 #if _JVM_DEBUG_LOG_LEVEL > 5
     invoke_deepth(runtime);
     jvm_printf("org_mini_fs_InnerFile_seek0  \n");
@@ -1274,7 +1428,12 @@ s32 org_mini_fs_InnerFile_available0(Runtime *runtime, JClass *clazz) {
     Long2Double l2d;
     l2d.l = localvar_getLong(runtime->localvar, pos);
     pos += 2;
+#if __JVM_OS_IOS__
+    JarBoxFile *lease = jarbox_file_acquire(runtime->jvm->session, (uint64_t)l2d.l);
+    FILE *fd = lease ? lease->stream : NULL;
+#else
     FILE *fd = (FILE *) (intptr_t) l2d.l;
+#endif
 
     s32 cur = 0, end = 0;
     if (fd) {
@@ -1284,6 +1443,9 @@ s32 org_mini_fs_InnerFile_available0(Runtime *runtime, JClass *clazz) {
         fseek(fd, (long) cur, SEEK_SET);
     }
     push_int(runtime->stack, end - cur);
+#if __JVM_OS_IOS__
+    jarbox_file_put(lease);
+#endif
 #if _JVM_DEBUG_LOG_LEVEL > 5
     invoke_deepth(runtime);
     jvm_printf("org_mini_fs_InnerFile_available0  \n");
@@ -1298,7 +1460,12 @@ s32 org_mini_fs_InnerFile_setLength0(Runtime *runtime, JClass *clazz) {
     Long2Double l2d;
     l2d.l = localvar_getLong(runtime->localvar, pos);
     pos += 2;
+#if __JVM_OS_IOS__
+    JarBoxFile *lease = jarbox_file_acquire(runtime->jvm->session, (uint64_t)l2d.l);
+    FILE *fd = lease ? lease->stream : NULL;
+#else
     FILE *fd = (FILE *) (intptr_t) l2d.l;
+#endif
     l2d.l = localvar_getLong(runtime->localvar, pos);
     pos += 2;
     s64 filelen = l2d.l;
@@ -1323,6 +1490,9 @@ s32 org_mini_fs_InnerFile_setLength0(Runtime *runtime, JClass *clazz) {
         }
     }
     push_int(runtime->stack, ret);
+#if __JVM_OS_IOS__
+    jarbox_file_put(lease);
+#endif
 #if _JVM_DEBUG_LOG_LEVEL > 5
     invoke_deepth(runtime);
     jvm_printf("org_mini_fs_InnerFile_setLength0  \n");
@@ -1334,12 +1504,20 @@ s32 org_mini_fs_InnerFile_setLength0(Runtime *runtime, JClass *clazz) {
 s32 org_mini_fs_InnerFile_flush0(Runtime *runtime, JClass *clazz) {
     Long2Double l2d;
     l2d.l = localvar_getLong(runtime->localvar, 0);
+#if __JVM_OS_IOS__
+    JarBoxFile *lease = jarbox_file_acquire(runtime->jvm->session, (uint64_t)l2d.l);
+    FILE *fd = lease ? lease->stream : NULL;
+#else
     FILE *fd = (FILE *) (intptr_t) l2d.l;
+#endif
     s32 ret = -1;
     if (fd) {
         ret = fflush(fd);
     }
     push_int(runtime->stack, ret);
+#if __JVM_OS_IOS__
+    jarbox_file_put(lease);
+#endif
 #if _JVM_DEBUG_LOG_LEVEL > 5
     invoke_deepth(runtime);
     jvm_printf("org_mini_fs_InnerFile_flush0  \n");
