@@ -490,7 +490,8 @@ FN(reportLaunchError){/* Do not persist exception strings that may contain crede
 /* These hooks describe the explicitly selected compatible/full-paint baseline.
    No headless authorization is granted by the lab. */
 FN(zero){PI(0);OK;}
-FN(desktopSleepIntent){PI(-1);OK;}
+static _Atomic int lab_sleep_intent = -1;
+FN(desktopSleepIntent){PI(atomic_load(&lab_sleep_intent));OK;}
 FN(zero_long){PJ(0);OK;}
 FN(noop){OK;}
 FN(displayWaitEnabled){PI(display_cond_ready&&atomic_load(&sleep_gc_active));OK;}
@@ -672,10 +673,20 @@ done:atomic_store(&finished,1);return NULL;
 }
 static void enqueue(Event e){LOCK;if(wr-rd>=MAX_EVENTS){event_overflow++;unsupported("input queue overflow");}else {events[wr++%MAX_EVENTS]=e;display_signal_locked();}UNLOCK;}
 static int queue_sleep_toggle(int physical){
+    if(atomic_load(&lab_sleep_intent)>=0)return 0;
     int ok=0;LOCK;
     if(!physical&&show_canvas&&atomic_load(&frames)&&rd==wr&&
        !atomic_load(&sink_requested)&&!atomic_load(&stop_requested)){
         events[wr++%MAX_EVENTS]=(Event){20,0,0,0};display_signal_locked();ok=1;
+    }
+    UNLOCK;return ok;
+}
+/* Fixture-only owner intent exercises the same Java reconciler as iOS. */
+static int lab_set_sleep_intent(int value,int physical){
+    int ok=0;LOCK;
+    if(!physical&&!atomic_load(&stop_requested)&&!atomic_load(&sink_requested)&&rd==wr&&
+       atomic_load(&frames)&&(show_canvas||value==0)){
+        atomic_store(&lab_sleep_intent,value);display_signal_locked();ok=1;
     }
     UNLOCK;return ok;
 }

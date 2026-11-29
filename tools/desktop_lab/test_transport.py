@@ -145,21 +145,27 @@ with socket.socket() as listener:
                         # Form, not to a stale Canvas or a fabricated dismissal.
                         assert cmd("key enter")["state"]=="queued"
                         time.sleep(.3)
-                        assert cmd("sleep toggle")["state"]=="queued"
+                        assert cmd("sleep park")["state"]=="queued"
+                        deadline=time.monotonic()+5
+                        while cmd("status")["sleep_gc_active"]!=1:
+                            assert time.monotonic()<deadline
+                            time.sleep(.05)
                         time.sleep(.6)
                         q=cmd("status")
                         time.sleep(.6)
                         z=cmd("status")
                         assert z["canvas"]==1 and z["paints"]==q["paints"] and z["frames"]==q["frames"],(q,z)
-                        assert cmd("sleep toggle")["state"]=="queued"
+                        assert cmd("sleep focus")["state"]=="queued"
                         deadline=time.monotonic()+8
                         while cmd("status")["canvas"]:
                             assert time.monotonic()<deadline
                             time.sleep(.05)
+                        assert cmd("status")["sleep_gc_active"]==0
                         assert cmd("key f1")["state"]=="queued"
                         while not cmd("status")["canvas"]:
                             assert time.monotonic()<deadline
                             time.sleep(.05)
+                        print("LAB_SLEEP_OWNER_INTENT_PASS")
                     if lookup_test:
                         # A/B/A the q3 fast path while keeping the level-1 sink constant.
                         # The synthetic Class_hii fixture has the same 17-byte q3/m3

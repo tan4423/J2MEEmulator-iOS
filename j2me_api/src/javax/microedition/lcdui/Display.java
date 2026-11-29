@@ -284,6 +284,12 @@ public class Display {
                 break;
             }
 
+            // A focused owner may already have queued its first user input.
+            // Restore its logical screen before consuming that input; entry
+            // is still reconciled after draining the old release events.
+            if (current != null && current == sleepScreen && NativeBridge.angelSleepRequested() == 0)
+                toggleSleep();
+
             // 1. Poll native input events and post to EventQueue
             int[] nativeEvent;
             while ((nativeEvent = NativeBridge.pollInputEvent()) != null) {
