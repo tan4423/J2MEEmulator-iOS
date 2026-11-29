@@ -919,11 +919,14 @@ typedef struct JarBoxCpuThread {
     struct JarBoxCpuThread *next;
     JarBoxSession *owner;
     thread_t port;
+    pthread_t pthread;
     uint64_t baseline_ns, latest_ns;
     int kind, ready;
 #if defined(TREO_ENERGY_QOS) && TREO_ENERGY_QOS
     JarBoxEnergyWorker energy;
     unsigned energy_init_pending, energy_init_retry_checks;
+    // Only this worker writes; the status visitor reads atomically.
+    unsigned energy_diag;
     uint64_t energy_init_after_ns;
 #endif
 } JarBoxCpuThread;
@@ -931,6 +934,10 @@ static pthread_mutex_t bridge_cpu_lock=PTHREAD_MUTEX_INITIALIZER;
 static _Thread_local JarBoxCpuThread bridge_cpu_thread;
 #if defined(TREO_ENERGY_QOS) && TREO_ENERGY_QOS
 #define ENERGY_NOTE(s,f) __atomic_fetch_add(&(s)->f,1,__ATOMIC_RELAXED)
+enum { ENERGY_DIAG_PENDING=0, ENERGY_DIAG_READY=1, ENERGY_DIAG_ERROR=2, ENERGY_DIAG_EXCLUDED=3 };
+static void energy_diag_set(JarBoxCpuThread *t,unsigned state) {
+    __atomic_store_n(&t->energy_diag,state,__ATOMIC_RELEASE);
+}
 static int energy_get(int *cls,int *relative) {
     qos_class_t q=QOS_CLASS_UNSPECIFIED;
     int rc=pthread_get_qos_class_np(pthread_self(),&q,relative);
@@ -983,12 +990,16 @@ void jvm_bridge_energy_checkpoint(JarBoxSession *s) {
     unsigned flags=jbe_checkpoint(&t->energy,requested,QOS_CLASS_UTILITY,energy_get,energy_set);
     if (flags & (JBE_ERROR|JBE_RESTORE_ERROR))
         jbe_note_retry(&t->energy,bridge_memory_clock(),(flags&JBE_RESTORE_ERROR)!=0);
-    if (flags) energy_record(t,flags,before);
+    if (flags) {
+        energy_diag_set(t,t->energy.disabled || (flags&(JBE_ERROR|JBE_RESTORE_ERROR)) ?
+            ENERGY_DIAG_ERROR : ENERGY_DIAG_READY);
+        energy_record(t,flags,before);
+    }
 }
 static int energy_setup(JarBoxCpuThread *t) {
     JarBoxTreoState *s=&t->owner->treo_state;
     int cls=0,relative=0;
-    if (energy_get(&cls,&relative)) { ENERGY_NOTE(s,energy_errors); return -1; }
+    if (energy_get(&cls,&relative)) { ENERGY_NOTE(s,energy_errors); energy_diag_set(t,ENERGY_DIAG_ERROR); return -1; }
     // A legacy pthread with unspecified QoS cannot restore that class via
     // the public setter. Establish a documented DEFAULT baseline once on
     // our dedicated threads; never do this to a shared GCD worker.
@@ -999,15 +1010,16 @@ static int energy_setup(JarBoxCpuThread *t) {
     if (cls==QOS_CLASS_UNSPECIFIED || cls==QOS_CLASS_UTILITY || cls==QOS_CLASS_BACKGROUND) {
         if (energy_set(QOS_CLASS_DEFAULT,0) || energy_get(&cls,&relative) ||
             cls!=QOS_CLASS_DEFAULT || relative!=0) {
-            ENERGY_NOTE(s,energy_errors); return -1;
+            ENERGY_NOTE(s,energy_errors); energy_diag_set(t,ENERGY_DIAG_ERROR); return -1;
         }
         ENERGY_NOTE(s,energy_normalized);
     }
     if (cls!=QOS_CLASS_DEFAULT && cls!=QOS_CLASS_USER_INITIATED) {
-        ENERGY_NOTE(s,energy_skipped); return 0;
+        ENERGY_NOTE(s,energy_skipped); energy_diag_set(t,ENERGY_DIAG_EXCLUDED); return 0;
     }
     t->energy=(JarBoxEnergyWorker){.baseline=cls,.relative=relative,.eligible=1};
     ENERGY_NOTE(s,energy_eligible);
+    energy_diag_set(t,ENERGY_DIAG_READY);
     return 1;
 }
 static void energy_begin(JarBoxCpuThread *t) {
@@ -1016,7 +1028,7 @@ static void energy_begin(JarBoxCpuThread *t) {
     // and UIKit/main remain excluded.
     if (pthread_main_np() || (t->kind!=JARBOX_CPU_JAVA && t->kind!=JARBOX_CPU_GC &&
         !(t->kind==JARBOX_CPU_RUNNER && g_bridge_dedicated_runner))) {
-        ENERGY_NOTE(s,energy_skipped); return;
+        ENERGY_NOTE(s,energy_skipped); energy_diag_set(t,ENERGY_DIAG_EXCLUDED); return;
     }
     if (energy_setup(t)<0) {
         t->energy_init_pending=1;
@@ -1070,7 +1082,7 @@ void jvm_bridge_cpu_worker_begin(JarBoxSession *s,int kind) {
         pthread_mutex_unlock(&bridge_cpu_lock);
         return;
     }
-    t->owner=s; t->kind=kind; t->port=mach_thread_self();
+    t->owner=s; t->kind=kind; t->port=mach_thread_self(); t->pthread=pthread_self();
     t->ready=bridge_cpu_read_thread(t->port,&t->baseline_ns);
     t->latest_ns=t->baseline_ns;
     if (!t->ready) ++s->cpu_sample_errors;
@@ -1518,6 +1530,56 @@ int jvm_bridge_treo_snapshot_for_token(uint64_t token, JarBoxTreoSnapshot *out) 
     if (!out) return 0;
     memset(out, 0, sizeof(*out));
     return jvm_bridge_visit_running_vm_for_token(token, bridge_treo_snapshot, out);
+}
+
+// Only the bounded, visible Status UI calls this visitor. The registry
+// lock pins pthread identities until readback finishes; never set another
+// thread's QoS, signal a waiter or walk its Java stack here.
+static void bridge_energy_status_snapshot(MiniJVM *vm, void *arg) {
+    JarBoxTreoSnapshot *out=arg;
+    bridge_treo_snapshot(vm,arg);
+#if defined(__APPLE__) && __JVM_OS_IOS__ && defined(TREO_ENERGY_QOS) && TREO_ENERGY_QOS
+    out->energy_java_utility=out->energy_gc_utility=out->energy_runner_utility=0;
+    out->energy_java_live=out->energy_gc_live=out->energy_runner_live=0;
+    pthread_mutex_lock(&bridge_cpu_lock);
+    for (JarBoxCpuThread *t=vm->session->cpu_threads;t;t=t->next) {
+        uint64_t *live=t->kind==JARBOX_CPU_JAVA ? &out->energy_java_live :
+            t->kind==JARBOX_CPU_GC ? &out->energy_gc_live : &out->energy_runner_live;
+        uint64_t *low=t->kind==JARBOX_CPU_JAVA ? &out->energy_java_utility :
+            t->kind==JARBOX_CPU_GC ? &out->energy_gc_utility : &out->energy_runner_utility;
+        ++*live;
+        qos_class_t cls=QOS_CLASS_UNSPECIFIED;
+        int relative=0;
+        unsigned diag=__atomic_load_n(&t->energy_diag,__ATOMIC_ACQUIRE);
+        int rc=pthread_get_qos_class_np(t->pthread,&cls,&relative);
+        thread_basic_info_data_t info;
+        mach_msg_type_number_t count=THREAD_BASIC_INFO_COUNT;
+        int sampled=MACH_PORT_VALID(t->port) &&
+            thread_info(t->port,THREAD_BASIC_INFO,(thread_info_t)&info,&count)==KERN_SUCCESS &&
+            count>=THREAD_BASIC_INFO_COUNT;
+        int waiting=sampled && (info.run_state==TH_STATE_WAITING ||
+            info.run_state==TH_STATE_UNINTERRUPTIBLE);
+        if (waiting) ++out->energy_waiting_total;
+        if (!sampled) ++out->energy_wait_unknown;
+        // Mutually exclusive buckets, so all worker counts add up.
+        // An idle snapshot is not proof of zero CPU over time.
+        if (rc || cls==QOS_CLASS_UNSPECIFIED) ++out->energy_unknown;
+        else if (cls==QOS_CLASS_UTILITY) ++*low;
+        else if (cls==QOS_CLASS_BACKGROUND) ++out->energy_background;
+        else if (diag==ENERGY_DIAG_ERROR) ++out->energy_error_live;
+        else if (diag==ENERGY_DIAG_EXCLUDED) ++out->energy_excluded;
+        else if (!out->sleep_requested) ++out->energy_normal;
+        else if (waiting) ++out->energy_idle;
+        else if (!sampled) ++out->energy_unknown;
+        else ++out->energy_pending;
+    }
+    pthread_mutex_unlock(&bridge_cpu_lock);
+#endif
+}
+int jvm_bridge_energy_status_for_token(uint64_t token, JarBoxTreoSnapshot *out) {
+    if (!out) return 0;
+    memset(out,0,sizeof(*out));
+    return jvm_bridge_visit_running_vm_for_token(token,bridge_energy_status_snapshot,out);
 }
 
 static void bridge_status_heap_snapshot(MiniJVM *vm, void *arg) {

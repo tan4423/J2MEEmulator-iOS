@@ -57,7 +57,18 @@ class LiveStatusTest(unittest.TestCase):
         body = method(source, "@objc private func refreshEnergyStatus()")
         for field in ("sleep_requested", "sleep_active", "energy_java_utility", "energy_gc_utility", "energy_runner_utility"):
             self.assertIn(field, body)
-        self.assertIn("jvm_bridge_treo_snapshot_for_token(row.token, &state)", body)
+        self.assertIn("jvm_bridge_energy_status_for_token(row.token, &state)", body)
+        for field in ("energy_idle", "energy_pending", "energy_error_live", "energy_unknown", "energy_waiting_total"):
+            self.assertIn(field, body)
+        bridge = BRIDGE.read_text(encoding="utf-8")
+        visitor = bridge.split("static void bridge_energy_status_snapshot(",1)[1].split("\n}",1)[0]
+        self.assertIn("pthread_get_qos_class_np(t->pthread",visitor)
+        self.assertIn("TH_STATE_WAITING",visitor)
+        self.assertIn("TH_STATE_UNINTERRUPTIBLE",visitor)
+        self.assertIn("__atomic_load_n(&t->energy_diag",visitor)
+        self.assertLess(visitor.index("pthread_mutex_lock(&bridge_cpu_lock)"),visitor.index("pthread_get_qos_class_np"))
+        self.assertNotIn("pthread_set_qos",visitor)
+        self.assertNotIn("jthread_wakeup",visitor)
         self.assertNotIn("Timer(", body)
         self.assertNotIn("treo_process_cpu_seconds()", body)
         self.assertIn("refreshEnergyStatus()", method(source, "private func refreshStatus()"))
