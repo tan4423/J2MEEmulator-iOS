@@ -7,6 +7,7 @@
 typedef struct {
     int baseline, relative;
     unsigned eligible, changed, verified, disabled, retry;
+    uint64_t retry_after_ns;
 } JarBoxEnergyWorker;
 enum { JBE_APPLIED=1, JBE_RESTORED=2, JBE_ERROR=4, JBE_RESTORE_ERROR=8 };
 typedef int (*JarBoxEnergyGet)(int *, int *);
@@ -18,12 +19,30 @@ static inline int jbe_should_request(int park_intent, int pressure, int stopping
     return park_intent && !pressure && !stopping;
 }
 
+/* Only failed workers consult a monotonic clock. Retry at an existing
+ * worker checkpoint, not a timer. A missing clock falls back to a bounded
+ * checkpoint countdown; no permanent disable on a transient OS error. */
+static inline void jbe_note_retry(JarBoxEnergyWorker *w, uint64_t now, int restoring) {
+    w->retry_after_ns=now ? now + (restoring ? UINT64_C(1000000000) : UINT64_C(5000000000)) : 0;
+    w->retry=16;
+}
+static inline int jbe_retry_ready(JarBoxEnergyWorker *w, int requested, uint64_t now) {
+    if (!w->disabled) return 1;
+    if (!w->changed && !requested) return 0;
+    if (now && w->retry_after_ns && now<w->retry_after_ns) return 0;
+    if (!now && w->retry) { --w->retry; return 0; }
+    w->retry=0;
+    if (!w->changed) w->disabled=0;
+    return 1;
+}
+
 static inline unsigned jbe_restore(JarBoxEnergyWorker *w, JarBoxEnergyGet get, JarBoxEnergySet set) {
     int actual=0, relative=0;
     if (!w->changed) return 0;
     if (set(w->baseline,w->relative) || get(&actual,&relative) ||
         actual!=w->baseline || relative!=w->relative) {
         w->disabled=1;
+        w->verified=0; /* observed class no longer certain */
         w->retry=16; /* retry at natural checkpoints, never spin */
         return JBE_RESTORE_ERROR;
     }

@@ -1394,6 +1394,11 @@ s32 check_suspend_and_pause(Runtime *runtime) {
         threadInfo->is_suspend = 0;
         //jvm_printf(".");
         vm_share_unlock(jvm);
+#if defined(TREO_ENERGY_QOS) && TREO_ENERGY_QOS && __JVM_OS_IOS__
+        // A CPU-bound Java worker may never sleep or block. Use actual GC
+        // safepoints as an additional checkpoint, not every bytecode.
+        jvm_bridge_energy_checkpoint(jvm->session);
+#endif
     }
     return 0;
 }

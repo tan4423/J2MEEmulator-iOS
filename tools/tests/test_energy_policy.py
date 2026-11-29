@@ -50,11 +50,27 @@ int main(void){
     wrong=0;a=(JarBoxEnergyWorker){.baseline=USER,.relative=-2,.eligible=1};
     assert(jbe_checkpoint(&a,1,UTILITY,get,set)==JBE_APPLIED);
     fail=1;assert(jbe_checkpoint(&a,0,UTILITY,get,set)==JBE_RESTORE_ERROR);
-    assert(a.changed&&a.verified&&a.disabled);
+    assert(a.changed&&!a.verified&&a.disabled);
     old=sets;fail=0;for(int i=0;i<16;i++)assert(!jbe_checkpoint(&a,0,UTILITY,get,set));
     assert(sets==old);
     assert(jbe_checkpoint(&a,0,UTILITY,get,set)==JBE_RESTORED);
     assert(!a.changed&&!a.verified&&cls==USER&&rel==-2);
+    // A refused QoS request must not permanently disable an overnight tab.
+    b=(JarBoxEnergyWorker){.baseline=DEFAULT,.eligible=1};cls=DEFAULT;rel=0;fail=1;
+    assert(jbe_checkpoint(&b,1,UTILITY,get,set)==JBE_ERROR);
+    jbe_note_retry(&b,100,0);
+    old=sets;fail=0;
+    assert(!jbe_retry_ready(&b,1,UINT64_C(5000000099)));
+    assert(!jbe_retry_ready(&b,0,UINT64_C(5000000100)));
+    assert(sets==old);
+    assert(jbe_retry_ready(&b,1,UINT64_C(5000000100)));
+    assert(jbe_checkpoint(&b,1,UTILITY,get,set)==JBE_APPLIED);
+    fail=1;assert(jbe_checkpoint(&b,0,UTILITY,get,set)==JBE_RESTORE_ERROR);
+    jbe_note_retry(&b,200,1);fail=0;
+    assert(!jbe_retry_ready(&b,0,UINT64_C(1000000199)));
+    assert(jbe_retry_ready(&b,0,UINT64_C(1000000200)));
+    assert(jbe_checkpoint(&b,0,UTILITY,get,set)==JBE_RESTORED);
+    assert(!b.verified&&cls==DEFAULT);
     return 0;
 }
 '''

@@ -922,6 +922,8 @@ typedef struct JarBoxCpuThread {
     int kind, ready;
 #if defined(TREO_ENERGY_QOS) && TREO_ENERGY_QOS
     JarBoxEnergyWorker energy;
+    unsigned energy_init_pending;
+    uint64_t energy_init_after_ns;
 #endif
 } JarBoxCpuThread;
 static pthread_mutex_t bridge_cpu_lock=PTHREAD_MUTEX_INITIALIZER;
@@ -953,28 +955,38 @@ static void energy_record(JarBoxCpuThread *t,unsigned flags,int before) {
     if (flags&JBE_RESTORE_ERROR) ENERGY_NOTE(s,energy_restore_errors);
     energy_active_delta(t,before);
 }
+static int energy_setup(JarBoxCpuThread *t);
 void jvm_bridge_energy_checkpoint(JarBoxSession *s) {
     JarBoxCpuThread *t=&bridge_cpu_thread;
-    if (!s || t->owner!=s || !t->energy.eligible) return;
+    if (!s || t->owner!=s) return;
+    if (t->energy_init_pending) {
+        if (jarbox_session_phase(s)>=JARBOX_SESSION_STOPPING) return;
+        uint64_t now=bridge_memory_clock();
+        if (now && now<t->energy_init_after_ns) return;
+        t->energy_init_pending=0;
+        if (energy_setup(t)<0) {
+            t->energy_init_pending=1;
+            t->energy_init_after_ns=now+UINT64_C(5000000000);
+        }
+    }
+    if (!t->energy.eligible) return;
     JarBoxTreoState *st=&s->treo_state;
     int requested=jbe_should_request(
         __atomic_load_n(&st->angel_sleep_requested,__ATOMIC_ACQUIRE),
         __atomic_load_n(&st->angel_sleep_pressure,__ATOMIC_ACQUIRE),
         jarbox_session_phase(s)>=JARBOX_SESSION_STOPPING);
+    if (t->energy.disabled &&
+        !jbe_retry_ready(&t->energy,requested,bridge_memory_clock())) return;
     int before=t->energy.verified;
     unsigned flags=jbe_checkpoint(&t->energy,requested,QOS_CLASS_UTILITY,energy_get,energy_set);
+    if (flags & (JBE_ERROR|JBE_RESTORE_ERROR))
+        jbe_note_retry(&t->energy,bridge_memory_clock(),(flags&JBE_RESTORE_ERROR)!=0);
     if (flags) energy_record(t,flags,before);
 }
-static void energy_begin(JarBoxCpuThread *t) {
+static int energy_setup(JarBoxCpuThread *t) {
     JarBoxTreoState *s=&t->owner->treo_state;
-    // Only dedicated JVM threads can change QoS. Legacy GCD runners
-    // and UIKit/main remain excluded.
-    if (pthread_main_np() || (t->kind!=JARBOX_CPU_JAVA && t->kind!=JARBOX_CPU_GC &&
-        !(t->kind==JARBOX_CPU_RUNNER && g_bridge_dedicated_runner))) {
-        ENERGY_NOTE(s,energy_skipped); return;
-    }
     int cls=0,relative=0;
-    if (energy_get(&cls,&relative)) { ENERGY_NOTE(s,energy_errors); return; }
+    if (energy_get(&cls,&relative)) { ENERGY_NOTE(s,energy_errors); return -1; }
     // A legacy pthread with unspecified QoS cannot restore that class via
     // the public setter. Establish a documented DEFAULT baseline once on
     // our dedicated threads; never do this to a shared GCD worker.
@@ -985,15 +997,30 @@ static void energy_begin(JarBoxCpuThread *t) {
     if (cls==QOS_CLASS_UNSPECIFIED || cls==QOS_CLASS_UTILITY || cls==QOS_CLASS_BACKGROUND) {
         if (energy_set(QOS_CLASS_DEFAULT,0) || energy_get(&cls,&relative) ||
             cls!=QOS_CLASS_DEFAULT || relative!=0) {
-            ENERGY_NOTE(s,energy_errors); return;
+            ENERGY_NOTE(s,energy_errors); return -1;
         }
         ENERGY_NOTE(s,energy_normalized);
     }
     if (cls!=QOS_CLASS_DEFAULT && cls!=QOS_CLASS_USER_INITIATED) {
-        ENERGY_NOTE(s,energy_skipped); return;
+        ENERGY_NOTE(s,energy_skipped); return 0;
     }
     t->energy=(JarBoxEnergyWorker){.baseline=cls,.relative=relative,.eligible=1};
     ENERGY_NOTE(s,energy_eligible);
+    return 1;
+}
+static void energy_begin(JarBoxCpuThread *t) {
+    JarBoxTreoState *s=&t->owner->treo_state;
+    // Only dedicated JVM threads can change QoS. Legacy GCD runners
+    // and UIKit/main remain excluded.
+    if (pthread_main_np() || (t->kind!=JARBOX_CPU_JAVA && t->kind!=JARBOX_CPU_GC &&
+        !(t->kind==JARBOX_CPU_RUNNER && g_bridge_dedicated_runner))) {
+        ENERGY_NOTE(s,energy_skipped); return;
+    }
+    if (energy_setup(t)<0) {
+        t->energy_init_pending=1;
+        t->energy_init_after_ns=bridge_memory_clock()+UINT64_C(5000000000);
+        return;
+    }
     jvm_bridge_energy_checkpoint(t->owner);
 }
 static void energy_end(JarBoxCpuThread *t) {
