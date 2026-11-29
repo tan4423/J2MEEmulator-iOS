@@ -20,197 +20,181 @@ package javax.microedition.lcdui.event;
 import javax.microedition.util.LinkedList;
 
 /**
- * The event queue. A really complicated thing.
+ * One monitor protects queue contents, worker identity and stop predicate.
+ * No polling; callbacks run outside the queue monitor.
  */
 public class EventQueue implements Runnable {
-	private static boolean immediate;
+    private static volatile boolean immediate;
+    private final LinkedList<Event> queue = new LinkedList<>();
+    private final Object callbackLock = new Object();
+    private boolean enabled;
+    private boolean stopped;
+    private Thread thread;
+    // Set only while holding callbackLock, observed under queue.
+    private Thread callbackThread;
 
-	private final LinkedList<Event> queue = new LinkedList<>();
-	private final Object waiter = new Object();
-	private final Object interlock = new Object();
-	private final Object callbackLock = new Object();
+    public static void setImmediate(boolean value) { immediate = value; }
+    public static boolean isImmediate() { return immediate; }
 
-	private boolean enabled;
-	private Thread thread;
-	private boolean running;
-	private boolean continuerun;
+    public void postEvent(Event event) {
+        if (immediate) {
+            synchronized (callbackLock) {
+                runCallback(event, false, true);
+            }
+            return;
+        }
+        synchronized (queue) {
+            // Before the first start, MIDlet startup may enqueue callSerially.
+            // After stop, reject late producers until explicitly restarted.
+            if (stopped) { event.recycle(); return; }
+            if (queue.isEmpty() || event.placeableAfter(queue.getLast())) {
+                event.enterQueue();
+                queue.addLast(event);
+                queue.notifyAll();
+            } else {
+                event.recycle();
+            }
+        }
+    }
 
-	/**
-	 * Enable immediate processing mode.
-	 * <p>
-	 * In this mode event are processed as soon as they arrive,
-	 * without queue (violates serialization principle).
-	 * <p>
-	 * You can try to turn on this mode if every frame counts,
-	 * but the midlet behavior will be unpredictable.
-	 *
-	 * @param value true if the immediate processing mode shoud be enabled
-	 */
-	public static void setImmediate(boolean value) {
-		immediate = value;
-	}
+    public boolean isEmpty() {
+        synchronized (queue) { return queue.isEmpty(); }
+    }
 
-	public static boolean isImmediate() {
-		return immediate;
-	}
+    private void clearLocked() {
+        Event event;
+        while ((event = queue.removeFirst()) != null) {
+            try { event.leaveQueue(); } finally { event.recycle(); }
+        }
+    }
 
-	/**
-	 * Add event to the queue.
-	 * <p>
-	 * If the immediate processing mode is enabled,
-	 * the event is processed here,
-	 * in this case there is no queue at all
-	 * <p>
-	 * If an event has been added to the queue,
-	 * its enterQueue() method is called.
-	 *
-	 * @param event the added event
-	 */
-	public void postEvent(Event event) {
+    public void clear() {
+        synchronized (queue) { clearLocked(); }
+    }
 
-		if (immediate) { // the immediate processing mode is enabled
-			event.enterQueue();
-			synchronized (callbackLock) {
-				event.run(); // process event on the spot
-			}
-			return;      // and nothing to do here
-		}
+    public void startProcessing() {
+        synchronized (queue) {
+            // Do not revive an old worker while its stop is draining.
+            if (thread != null || callbackThread != null) return;
+            enabled = true;
+            stopped = false;
+            Thread next = new Thread(this, "MIDletEventQueue");
+            thread = next;
+            try {
+                next.start();
+            } catch (RuntimeException ex) {
+                thread = null;
+                enabled = false;
+                stopped = true;
+                clearLocked();
+                queue.notifyAll();
+                throw ex;
+            } catch (Error ex) {
+                thread = null;
+                enabled = false;
+                stopped = true;
+                clearLocked();
+                queue.notifyAll();
+                throw ex;
+            }
+        }
+    }
 
-		boolean empty;
+    public void stopProcessing() {
+        synchronized (queue) {
+            enabled = false;
+            stopped = true;
+            Thread retiring = thread;
+            queue.notifyAll();
+            clearLocked();
+            // A game callback may stop its own queue. Never wait on itself,
+            // or on a worker waiting for the callback lock it currently owns.
+            Thread caller = Thread.currentThread();
+            if (caller == retiring || caller == callbackThread) return;
+            while ((retiring != null && thread == retiring) || callbackThread != null) {
+                try {
+                    queue.wait();
+                } catch (InterruptedException ex) {
+                    // Native teardown still owns the worker lifetime barrier.
+                    // Keep its identity published; do not fake completion.
+                    return;
+                }
+            }
+        }
+    }
 
-		synchronized (queue) {   // all operations with the queue must be synchronized (on itself)
-			empty = queue.isEmpty();
+    // Caller holds callbackLock. Claim callback ownership and check stop
+    // atomically, even when an event was dequeued just before stop.
+    private void runCallback(Event event, boolean paintOnly, boolean immediateAdmission) {
+        Thread previous;
+        synchronized (queue) {
+            if (stopped) {
+                if (!paintOnly) {
+                    try { if (!immediateAdmission) event.leaveQueue(); } finally { event.recycle(); }
+                }
+                return;
+            }
+            if (immediateAdmission) event.enterQueue();
+            previous = callbackThread;
+            callbackThread = Thread.currentThread();
+        }
+        try {
+            if (paintOnly) event.process();
+            else event.run();
+        } finally {
+            synchronized (queue) {
+                callbackThread = previous;
+                queue.notifyAll();
+            }
+        }
+    }
 
-			if (empty || event.placeableAfter(queue.getLast())) {
-				/*
-				 * If the queue itself is empty, then this already implies that either
-				 * exactly one event remains and it is now being processed,
-				 * or there is not a single event left at all.
-				 *
-				 * In both cases, a new event should be added to the queue,
-				 * regardless of event.placeableAfter() value.
-				 */
+    @Override
+    public void run() {
+        final Thread worker = Thread.currentThread();
+        synchronized (queue) {
+            if (thread != worker) return;
+        }
+        try {
+            for (;;) {
+                Event event;
+                synchronized (queue) {
+                    while (enabled && queue.isEmpty()) {
+                        try {
+                            queue.wait();
+                        } catch (InterruptedException ex) {
+                            // Interrupt is a shutdown signal here, not a
+                            // reason to re-enter an indefinite wait.
+                            enabled = false;
+                            stopped = true;
+                            break;
+                        }
+                    }
+                    if (!enabled) return;
+                    event = queue.removeFirst();
+                }
+                synchronized (callbackLock) {
+                    runCallback(event, false, false);
+                }
+            }
+        } finally {
+            synchronized (queue) {
+                if (thread == worker) {
+                    enabled = false;
+                    stopped = true;
+                    try { clearLocked(); } finally {
+                        thread = null;
+                        queue.notifyAll();
+                    }
+                }
+            }
+        }
+    }
 
-				queue.addLast(event);
-				event.enterQueue();
-			} else {
-				// it is more correct, but additional checks are required
-				// queue.setLast(event).recycle(); // remove the previous event and add the new one.
-				event.recycle(); // more reliable // leave the previous event, recycle the new one.
-			}
-		}
-
-		if (empty) {
-			/*
-			 * on the other hand, if the queue was non-empty,
-			 * there is at least one more iteration for the events,
-			 * and this is not necessary
-			 */
-
-			synchronized (waiter) {
-				if (running) {
-					continuerun = true;
-				} else {
-					waiter.notifyAll();
-				}
-			}
-		}
-	}
-
-	/**
-	 * Check if there is anything in the queue.
-	 *
-	 * @return true, if the queue is empty
-	 */
-	public boolean isEmpty() {
-		return queue.isEmpty();
-	}
-
-	/**
-	 * Clear the queue.
-	 */
-	public void clear() {
-		synchronized (queue) {
-			queue.clear();
-		}
-	}
-
-	/**
-	 * Start the event loop.
-	 * Repeated calls to this method are ignored.
-	 */
-	public void startProcessing() {
-		enabled = true;
-
-		if (thread == null) {
-			thread = new Thread(this, "MIDletEventQueue");
-			thread.start();
-		}
-	}
-
-	/**
-	 * Stop the event loop.
-	 * This method is blocked until the loop is completely stopped.
-	 */
-	public void stopProcessing() {
-		enabled = false;
-
-		synchronized (waiter) {
-			waiter.notifyAll();
-		}
-
-		synchronized (interlock) {
-			thread = null;
-		}
-	}
-
-	/**
-	 * Here is the main event loop.
-	 */
-	@Override
-	public void run() {
-		synchronized (interlock) {
-			running = true;
-
-			while (enabled) {
-
-				Event event;
-				synchronized (queue) {
-					event = queue.removeFirst();
-				}
-
-				if (event != null) {
-					synchronized (callbackLock) {
-						event.run();
-					}
-				} else {
-					synchronized (waiter) {
-						if (continuerun) {
-							continuerun = false;
-						} else {
-							running = false;
-
-							try {
-								waiter.wait();
-							} catch (InterruptedException ie) {
-								ie.printStackTrace();
-							}
-
-							running = true;
-						}
-					}
-				}
-			}
-		}
-	}
-
-	public void serviceRepaints(Event paintEvent) {
-		if (immediate) {
-			return;
-		}
-
-		synchronized (callbackLock) {
-			paintEvent.process();
-		}
-	}
+    public void serviceRepaints(Event paintEvent) {
+        if (immediate) return;
+        synchronized (callbackLock) {
+            runCallback(paintEvent, true, false);
+        }
+    }
 }

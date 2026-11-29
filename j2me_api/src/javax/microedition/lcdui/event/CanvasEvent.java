@@ -169,12 +169,12 @@ public class CanvasEvent extends Event {
 
 	@Override
 	public void enterQueue() {
-		enqueued[eventType]++;
+		synchronized (enqueued) { enqueued[eventType]++; }
 	}
 
 	@Override
 	public void leaveQueue() {
-		enqueued[eventType]--;
+		synchronized (enqueued) { enqueued[eventType]--; }
 	}
 
 	@Override
@@ -183,7 +183,7 @@ public class CanvasEvent extends Event {
 			switch (eventType) {
 				case KEY_REPEATED:
 				case POINTER_DRAGGED:
-					return enqueued[eventType] < 2;
+					synchronized (enqueued) { return enqueued[eventType] < 2; }
 			}
 		}
 		return true;

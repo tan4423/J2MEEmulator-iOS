@@ -35,15 +35,17 @@ public class RunnableEvent extends Event {
 
 	@Override
 	public void enterQueue() {
+		synchronized (RunnableEvent.class) {
 		if (++queued > 50 && EventQueue.isImmediate()) {
 			EventQueue.setImmediate(false);
 			System.out.println("[RunnableEvent] Immediate mode disabled due to stack overflow");
+		}
 		}
 	}
 
 	@Override
 	public void leaveQueue() {
-		queued--;
+		synchronized (RunnableEvent.class) { queued--; }
 	}
 
 	@Override

@@ -43,7 +43,9 @@ public class ArrayStack<E> {
 		}
 
 		//noinspection unchecked
-		return (E) data[index--];
+		E value = (E) data[index];
+		data[index--] = null;
+		return value;
 	}
 
 	public synchronized void clear() {
