@@ -338,7 +338,8 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
             let valid = before.trace_ok != 0 && after.trace_ok != 0 && p.start_ns != 0
             let cpu = jarbox_cpu_window(before.cpu, after.cpu, before.mode)
             let h = cpu.health
-            let status = h.profile == 2 && h.world_ticks > 0 ? "world_updates_observed" :
+            let status = cpu.valid == 0 ? "health_window_unavailable" :
+                h.profile == 2 && h.world_ticks > 0 ? "world_updates_observed" :
                 h.profile == 2 ? "no_world_updates_observed" :
                 h.profile >= 1 && h.profile <= 4 && h.character_updates > 0 ? "character_updates_observed" :
                 "semantic_tick_unavailable"
@@ -350,7 +351,7 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
             let rate: (UInt64) -> String = { n in duration > 0 ? String(format: "%.2f",Double(n)/duration) : "unavailable" }
             let semantic = h.profile == 2 && cpu.valid != 0
             let supported = h.profile >= 1 && h.profile <= 4 && cpu.valid != 0
-            lines.append("health:profile=\(h.profile),world_ticks=\(semantic ? String(h.world_ticks) : "unavailable"),world_ticks_s=\(semantic ? rate(h.world_ticks) : "unavailable"),screen_updates_s=\(semantic ? rate(h.screen_updates) : "unavailable"),auto_strategy_calls=\(semantic ? String(h.auto_calls) : "unavailable"),auto_strategy_calls_s=\(semantic ? rate(h.auto_calls) : "unavailable"),character_updates=\(supported ? String(h.character_updates) : "unavailable"),queue_calls=\(supported ? String(h.queue_calls) : "unavailable"),rx_ops=\(h.rx_ops),tx_ops=\(h.tx_ops),rx_bytes=\(h.rx_bytes),tx_bytes=\(h.tx_bytes)")
+            lines.append("health:profile=\(h.profile),world_ticks=\(semantic ? String(h.world_ticks) : "unavailable"),world_ticks_s=\(semantic ? rate(h.world_ticks) : "unavailable"),screen_updates_s=\(semantic ? rate(h.screen_updates) : "unavailable"),auto_strategy_calls=\(semantic ? String(h.auto_calls) : "unavailable"),auto_strategy_calls_s=\(semantic ? rate(h.auto_calls) : "unavailable"),character_updates=\(supported ? String(h.character_updates) : "unavailable"),queue_calls=\(supported ? String(h.queue_calls) : "unavailable"),rx_ops=\(h.rx_ops),tx_ops=\(h.tx_ops),rx_bytes=\(h.rx_bytes),tx_bytes=\(h.tx_bytes),rx_end_or_error=\(h.rx_end_or_error),tx_error=\(h.tx_error),connects_ok=\(h.connects_ok),connects_failed=\(h.connects_failed)")
             let worldValid = semantic && before.world_trace_ok != 0 && after.world_trace_ok != 0
             let autoValid = semantic && before.auto_trace_ok != 0 && after.auto_trace_ok != 0
             let w = after.world_progress, a = after.auto_progress

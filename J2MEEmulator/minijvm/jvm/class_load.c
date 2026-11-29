@@ -1941,7 +1941,8 @@ void _class_optimize(JClass *clazz) {
         ptr->descriptor = class_get_utf8_string(clazz, ptr->descriptor_index);
         ptr->_this_class = clazz;
 #if __JVM_OS_IOS__
-        ptr->game_health_role = jbh_role(utf8_cstr(clazz->name),utf8_cstr(ptr->name),utf8_cstr(ptr->descriptor));
+        if (clazz->name && ptr->name && ptr->descriptor)
+            ptr->game_health_role = jbh_role(utf8_cstr(clazz->name),utf8_cstr(ptr->name),utf8_cstr(ptr->descriptor));
 #endif
         if (!ptr->paraType) {//First execution
             // eg:  (Ljava/lang/Object;IBLjava/lang/String;[[[ILjava/lang/Object;)Ljava/lang/String;Z

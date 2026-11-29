@@ -6,6 +6,9 @@
 #include "jarbox_decoded_int.h"
 #include "jarbox_array_index.h"
 #include "jarbox_java_integer.h"
+#if __JVM_OS_IOS__
+#include <time.h>
+#endif
 
 #if defined(JARBOX_HOST_GLYPH_LOOP_TEST) || (defined(JARBOX_RECONSTRUCT_EXPERIMENT) && JARBOX_RECONSTRUCT_EXPERIMENT)
 #include "jarbox_glyph_vm.h"
@@ -2865,13 +2868,15 @@ static inline void jbh_completed(Runtime *r,unsigned role) {
 }
 static inline void jbh_after_call(Runtime *r,MethodInfo *caller,int ret) {
     unsigned tag=caller->game_health_role;
-    if(ret || !(tag&15u) || !r->jvm->session) return;
+    if(ret || !(tag&15u) || !r->jvm->session || r->thrd_info->is_stop) return;
     unsigned kind=tag&15u;
     if(kind!=JBH_AUTO_CALLER && kind!=JBH_SCREEN_CALLER)return;
     CodeAttribute *ca=caller->converted_code;
-    if(!ca || !ca->code || r->pc<ca->code || r->pc>=ca->code+ca->code_length)return;
+    if(!ca || !ca->code)return;
+    uintptr_t pc=(uintptr_t)r->pc, base=(uintptr_t)ca->code;
+    if(pc<base || pc-base>=ca->code_length)return;
     jbh_completed(r,jbh_call_role(&r->jvm->session->treo_state.game_health,tag,
-        (unsigned)(r->pc-ca->code)));
+        (unsigned)(pc-base)));
 }
 #define JBH_AFTER_CALL(r,m,ret) do { if ((m)->game_health_role) jbh_after_call((r),(m),(ret)); } while(0)
 #else

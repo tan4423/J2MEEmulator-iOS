@@ -28,11 +28,13 @@ int main(void) {
     for(int i=0;i<250;i++)jbh_note(&a,JBH_WORLD);
     for(int i=0;i<100;i++)jbh_note(&a,JBH_AUTO_CALLER);
     jbh_io(&a,1,50); jbh_io(&a,1,0);jbh_io(&a,0,20);jbh_io(&a,0,-1);
+    jbh_connect(&a,0);jbh_connect(&a,-1);
     JarBoxCpuPoint q={.wall_ns=10000000100ULL,.health=jbh_snapshot(&a)};
     jarbox_cpu_history_transition(&hist,1,q);
     assert(hist.last_visible.health.world_ticks==250 && hist.last_visible.health.auto_calls==100);
     assert(hist.last_visible.health.rx_ops==1 && hist.last_visible.health.rx_bytes==50);
     assert(hist.last_visible.health.tx_ops==1 && hist.last_visible.health.tx_bytes==20);
+    assert(hist.last_visible.health.tx_error==1 && hist.last_visible.health.connects_ok==1 && hist.last_visible.health.connects_failed==1);
     assert(!jbh_snapshot(&b).world_ticks);
     jbh_note(&a,JBH_WORLD);
     JarBoxCpuPoint r={.wall_ns=11000000100ULL,.health=jbh_snapshot(&a)};
