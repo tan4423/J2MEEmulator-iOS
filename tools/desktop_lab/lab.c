@@ -35,6 +35,21 @@ static Surface surfaces[MAX_SURF];
 static unsigned next_slot=1;
 static uint64_t generation=1;
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER, graph_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t display_cond;
+static int display_cond_ready;
+static uint32_t display_generation; // protected by lock
+static _Atomic uint64_t display_waits, display_signals;
+static void display_signal_locked(void){
+    ++display_generation;
+    if(display_cond_ready)pthread_cond_signal(&display_cond);
+}
+static void display_wait_init(void){
+    pthread_condattr_t attr;
+    if(pthread_condattr_init(&attr)!=0)return;
+    if(pthread_condattr_setclock(&attr,CLOCK_MONOTONIC)==0 &&
+       pthread_cond_init(&display_cond,&attr)==0)display_cond_ready=1;
+    pthread_condattr_destroy(&attr);
+}
 static _Atomic int stop_requested, finished, failed;
 static _Atomic int sleep_gc_active, sleep_gc_period;
 static _Atomic uint64_t sleep_gc_budget_hits;
@@ -477,11 +492,37 @@ FN(reportLaunchError){/* Do not persist exception strings that may contain crede
 FN(zero){PI(0);OK;}
 FN(zero_long){PJ(0);OK;}
 FN(noop){OK;}
+FN(displayWaitEnabled){PI(display_cond_ready&&atomic_load(&sleep_gc_active));OK;}
+FN(displayWaitVersion){LOCK;uint32_t seq=display_generation;UNLOCK;PI((s32)seq);OK;}
+FN(displayWake){LOCK;display_signal_locked();UNLOCK;OK;}
+FN(displayWaitIfUnchanged){
+    uint32_t seq=(uint32_t)I(0);int ms=I(1);
+    if(ms<1)ms=1;if(ms>250)ms=250;
+    if(!display_cond_ready){PI(0);OK;}
+    struct timespec deadline;
+    if(clock_gettime(CLOCK_MONOTONIC,&deadline)!=0){PI(0);OK;}
+    deadline.tv_nsec+=(long)ms*1000000L;
+    deadline.tv_sec+=deadline.tv_nsec/1000000000L;deadline.tv_nsec%=1000000000L;
+    int signalled=0;
+    // Do not block the collector, and release native lock before GC reentry.
+    r->jnienv->jthread_block_enter(r);
+    LOCK;
+    if(atomic_load(&sleep_gc_active)&&!atomic_load(&stop_requested)&&rd==wr&&display_generation==seq){
+        atomic_fetch_add_explicit(&display_waits,1,memory_order_relaxed);
+        pthread_cond_timedwait(&display_cond,&lock,&deadline);
+    }
+    signalled=display_generation!=seq||rd!=wr;
+    if(signalled)atomic_fetch_add_explicit(&display_signals,1,memory_order_relaxed);
+    UNLOCK;
+    r->jnienv->jthread_block_exit(r);
+    PI(signalled);OK;
+}
 FN(angelSleepGcSet){
     int enabled=I(0)!=0;
     JarBoxTreoState *st=&r->jvm->session->treo_state;
     __atomic_store_n(&st->angel_sleep_gc,enabled,__ATOMIC_RELEASE);
     atomic_store(&sleep_gc_active,enabled);
+    LOCK;display_signal_locked();UNLOCK;
     if(!enabled){
         __atomic_store_n(&st->angel_sleep_gc_period,r->jvm->garbage_collect_period_ms,__ATOMIC_RELEASE);
         atomic_store(&sleep_gc_period,r->jvm->garbage_collect_period_ms);
@@ -542,7 +583,7 @@ static java_native_method methods[]={
  N(ninjaCorePaint,"(Ljava/lang/Object;)Z",labCorePaint),N(ninjaCorePaintResult,"(I)V",labCoreResult),
  N(afkImageCacheEnabled,"()Z",zero),N(imageCacheNote,"(II)V",noop),N(afkCanvasResult,"(I)V",noop),
  N(afkBypassPaint,"()Z",zero),N(beginAfkPaint,"(JZ)J",labBeginPaint),N(endAfkPaint,"(J)V",labEndPaint),
- N(displayWaitEnabled,"()Z",zero),N(displayWaitVersion,"()I",zero),N(displayWaitIfUnchanged,"(II)I",zero),N(displayWake,"()V",noop),N(jarSparsePaintDue,"()Z",zero),
+ N(displayWaitEnabled,"()Z",displayWaitEnabled),N(displayWaitVersion,"()I",displayWaitVersion),N(displayWaitIfUnchanged,"(II)I",displayWaitIfUnchanged),N(displayWake,"()V",displayWake),N(jarSparsePaintDue,"()Z",zero),
  N(lockScreen,"()V",noop),N(unlockScreen,"()V",noop),N(screenRevision,"()I",screenRevision),
  N(formBegin,"(Ljava/lang/String;I)V",formBegin),N(formAddCommand,"(Ljava/lang/String;III)V",formAddCommand),
  N(formAddStringItem,"(Ljava/lang/String;Ljava/lang/String;I)V",formAddStringItem),
@@ -628,12 +669,12 @@ static void *run_vm(void *unused){
     jvm_destroy(vm);jarbox_native_heap_unregister_key(key);
 done:atomic_store(&finished,1);return NULL;
 }
-static void enqueue(Event e){LOCK;if(wr-rd>=MAX_EVENTS){event_overflow++;unsupported("input queue overflow");}else events[wr++%MAX_EVENTS]=e;UNLOCK;}
+static void enqueue(Event e){LOCK;if(wr-rd>=MAX_EVENTS){event_overflow++;unsupported("input queue overflow");}else {events[wr++%MAX_EVENTS]=e;display_signal_locked();}UNLOCK;}
 static int queue_sleep_toggle(int physical){
     int ok=0;LOCK;
     if(!physical&&show_canvas&&atomic_load(&frames)&&rd==wr&&
        !atomic_load(&sink_requested)&&!atomic_load(&stop_requested)){
-        events[wr++%MAX_EVENTS]=(Event){20,0,0,0};ok=1;
+        events[wr++%MAX_EVENTS]=(Event){20,0,0,0};display_signal_locked();ok=1;
     }
     UNLOCK;return ok;
 }
@@ -723,10 +764,12 @@ int main(int argc,char**argv){
     SDL_Texture *tex=ren?SDL_CreateTexture(ren,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_STREAMING,width,height):NULL;
     if(!tex){fprintf(stderr,"%s\n",SDL_GetError());return 2;}
     SDL_RenderSetLogicalSize(ren,width,height);
+    display_wait_init();
     smoke_install_crash_handler();pthread_t th;
     ctl_open();
     sample();if(pthread_create(&th,NULL,run_vm,NULL)){ctl_close();return 2;}
     uint64_t last=ns(CLOCK_MONOTONIC),last_graph=last,last_control=last,last_paint_report=last;
+    uint64_t last_report_paints=0;
     int pointer_down=0;int pressed[512]={0};
     while(!atomic_load(&finished)){
         SDL_Event e;
@@ -777,7 +820,13 @@ int main(int argc,char**argv){
         LOCK;int draw=dirty;if(draw){SDL_UpdateTexture(tex,NULL,frame,width*4);dirty=0;}UNLOCK;
         if(draw){SDL_RenderClear(ren);SDL_RenderCopy(ren,tex,NULL,NULL);SDL_RenderPresent(ren);}
         uint64_t now=ns(CLOCK_MONOTONIC);if(now-last>=1000000000ull){sample();flush_effects();last=now;}
-        if(now-last_paint_report>=5000000000ull){fprintf(stderr,"LAB_PAINT_WINDOW mono_ns=%llu\n%s\n",(unsigned long long)now,treo_vm_paint_sample_report());treo_vm_paint_sample_reset();last_paint_report=now;}
+        if(now-last_paint_report>=5000000000ull){
+            uint64_t count=atomic_load(&paints);
+            if(!atomic_load(&sleep_gc_active)||count!=last_report_paints){
+                fprintf(stderr,"LAB_PAINT_WINDOW mono_ns=%llu\n%s\n",(unsigned long long)now,treo_vm_paint_sample_report());treo_vm_paint_sample_reset();last_report_paints=count;
+            }
+            last_paint_report=now;
+        }
         if(trace_graph&&atomic_load_explicit(&jarbox_lab_trace_enabled,memory_order_relaxed)&&now-last_graph>=5000000000ull){if(!write_graph())unsupported("graph export");last_graph=now;}
         if(atomic_load(&jarbox_lab_hot_enabled)&&(!atomic_load(&sleep_gc_active)||now>=hot_deadline))lab_hot_finish();
         SDL_Delay(atomic_load(&sleep_gc_active)?32:8);

@@ -112,6 +112,9 @@ with socket.socket() as listener:
                         c=cmd("status")
                         assert c["sleep_gc_active"]==1 and c["sleep_gc_period_ms"]==5000,(b,c)
                         assert 0<=c["gc_cycles"]-b["gc_cycles"]<=1,(b,c)
+                        assert c["display_waits"]>b["display_waits"],(b,c)
+                        assert c["display_waits"]-b["display_waits"]<=16,(b,c)
+                        print("LAB_SLEEP_DISPLAY_WAIT_PASS")
                         print("LAB_SLEEP_GC_PERIOD_PASS")
                         assert cmd("profile counters")["state"]=="ok"
                         assert cmd("hotspot start")["state"]=="ok"
@@ -135,6 +138,7 @@ with socket.socket() as listener:
                             assert time.monotonic()<deadline,(c,d)
                             time.sleep(.05)
                         assert d["sleep_gc_active"]==0 and d["sleep_gc_period_ms"]==500,d
+                        assert d["display_signals"]>b["display_signals"],(b,d)
                         print("LAB_SLEEP_ABA_PASS")
                         # The timed hidden Alert must restore the game Canvas.
                         # Second Sleep defers a manual Form and wakes to that

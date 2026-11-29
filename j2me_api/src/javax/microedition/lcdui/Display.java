@@ -78,6 +78,17 @@ public class Display {
         }
     }
 
+    private int displayWaitTimeout() {
+        synchronized (screenChange) {
+            if (current != null && current == sleepScreen && sleepAlertDeadline != 0) {
+                long left = sleepAlertDeadline - System.nanoTime();
+                if (left <= 0) return 1;
+                return (int)Math.min(250L, (left + 999999L) / 1000000L);
+            }
+            return 250;
+        }
+    }
+
     private void tickSleepAlert() {
         synchronized (screenChange) {
             if (current == sleepScreen && current != null) expireSleepAlert();
@@ -125,6 +136,7 @@ public class Display {
             if (!conditional && (d == null || d == sleepScreen)) return;
             if (!conditional && current != null && current == sleepScreen) {
                 deferSleepScreen(d);
+                NativeBridge.displayWake(); // new deadline/target may need earlier service
                 return;
             }
             if (conditional && !enterSleep) {
@@ -363,7 +375,7 @@ public class Display {
                         && refreshAfterAfk == 0
                         && !(current instanceof Canvas && ((Canvas) current).repaintPending)) {
                     // 250ms watchdog for lifecycle paths without a wake signal.
-                    NativeBridge.displayWaitIfUnchanged(wakeGeneration, 250);
+                    NativeBridge.displayWaitIfUnchanged(wakeGeneration, displayWaitTimeout());
                 } else if (current != null && current == sleepScreen) {
                     // No game repaint wakeups while hidden. Keep a bounded
                     // watchdog for toggle/stop/Alert timeout, without touching game ticks.

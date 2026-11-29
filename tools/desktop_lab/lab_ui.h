@@ -20,7 +20,7 @@ static int ui_copy(char *dst,const char *src){
 }
 static void ui_event_locked(Event e){
     if(wr-rd>=MAX_EVENTS){event_overflow++;unsupported("input queue overflow");}
-    else events[wr++%MAX_EVENTS]=e;
+    else {events[wr++%MAX_EVENTS]=e;display_signal_locked();}
 }
 static void ui_line(cairo_t *c,int y,const char *s){
     cairo_move_to(c,5,y);cairo_show_text(c,s?s:"");
