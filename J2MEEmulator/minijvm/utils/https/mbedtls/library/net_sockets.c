@@ -868,6 +868,41 @@ int mbedtls_net_send( void *ctx, const unsigned char *buf, size_t len )
     return( ret );
 }
 
+/* JARBOX_SEND_SLICE_BEGIN */
+#if defined(__APPLE__) || defined(__linux__)
+static int jarbox_net_send_ready(int fd,const unsigned char *buf,size_t len) {
+    int flags=MSG_DONTWAIT;
+#ifdef MSG_NOSIGNAL
+    flags|=MSG_NOSIGNAL;
+#endif
+    int n=(int)send(fd,buf,len,flags);
+    if(n>=0)return n;
+    if(errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR)return MBEDTLS_ERR_SSL_WANT_WRITE;
+    if(errno==EBADF || errno==ENOTSOCK)return MBEDTLS_ERR_NET_INVALID_CONTEXT;
+    if(errno==ECONNRESET || errno==EPIPE)return MBEDTLS_ERR_NET_CONN_RESET;
+    return MBEDTLS_ERR_NET_SEND_FAILED;
+}
+#endif
+int jarbox_net_send_slice(void *ctx,const unsigned char *buf,size_t len,uint32_t timeout) {
+#if defined(__APPLE__) || defined(__linux__)
+    int fd=((mbedtls_net_context *)ctx)->fd;
+    if(fd<0)return MBEDTLS_ERR_NET_INVALID_CONTEXT;
+    if(!len)return 0;
+    int n=jarbox_net_send_ready(fd,buf,len);
+    if(n!=MBEDTLS_ERR_SSL_WANT_WRITE || !timeout)return n;
+    struct pollfd p={fd,POLLOUT,0};
+    int rc=poll(&p,1,timeout>INT_MAX?INT_MAX:(int)timeout);
+    if(!rc || (rc<0 && errno==EINTR))return MBEDTLS_ERR_SSL_WANT_WRITE;
+    if(rc<0)return MBEDTLS_ERR_NET_SEND_FAILED;
+    if(p.revents&POLLNVAL)return MBEDTLS_ERR_NET_INVALID_CONTEXT;
+    return jarbox_net_send_ready(fd,buf,len);
+#else
+    (void)timeout;
+    return mbedtls_net_send(ctx,buf,len);
+#endif
+}
+/* JARBOX_SEND_SLICE_END */
+
 /*
  * Gracefully close the connection
  */

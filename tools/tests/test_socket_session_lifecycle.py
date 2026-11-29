@@ -154,10 +154,13 @@ class SocketSessionLifecycleTest(unittest.TestCase):
         java=(ROOT/"J2MEEmulator/RuntimePatches/java/net/Socket.java").read_text()
         native=(CORE/"jni_io.c").read_text()
         for name,desc in (("jarboxConnect0","([B[B[BII)I"),("jarboxShutdown0","([BI)I"),
-                          ("jarboxRead0","([B[BII)I")):
+                          ("jarboxRead0","([B[BII)I"),("jarboxReadByte0","([B)I"),("jarboxWriteByte0","([BI)I")):
             self.assertIn("native int "+name,java)
             self.assertIn('{"java/net/Socket", "'+name+'", "'+desc+'"',native)
         self.assertIn("while (sent < len)",java)
+        self.assertIn("int n = jarboxReadByte0(handle);",java)
+        self.assertIn("jarboxWriteByte0(handle, b) != 1",java)
+        self.assertNotIn("byte[] one",java)
         self.assertIn("public boolean isConnected() { return isConnected; }",java)
         self.assertIn("public boolean isClosed() { return fd == null; }",java)
         self.assertIn("public boolean isInputShutdown() { return inputShutdown; }",java)

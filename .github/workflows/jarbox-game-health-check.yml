@@ -11,6 +11,8 @@ on:
       - 'J2MEEmulator/NativeBridge/jvm_bridge.c'
       - 'tools/tests/test_energy_policy.py'
       - 'tools/tests/test_socket_transport_contract.py'
+      - 'tools/tests/test_socket_session_lifecycle.py'
+      - 'J2MEEmulator/RuntimePatches/java/net/Socket.java'
       - '.github/workflows/jarbox-game-health-check.yml'
   workflow_dispatch:
 permissions:

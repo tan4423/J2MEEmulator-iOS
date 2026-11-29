@@ -23,7 +23,7 @@ typedef struct { int fd; } NetCtx;
 typedef struct { NetCtx contex; s32 rcv_time_out; int non_block; } VmSock;
 typedef struct { int is_interrupt; } Thread;
 typedef struct { int game_health; } Treo;
-typedef struct { Treo treo_state; } Session;
+typedef struct { Treo treo_state; unsigned network_stopping; } Session;
 typedef struct { Session *session; } VM;
 typedef struct { Thread *thrd_info; VM *jvm; } Runtime;
 static VM vm;
@@ -55,7 +55,7 @@ static int next(u8 *p, int wait) {
 }
 static int mbedtls_net_recv(NetCtx *ctx, u8 *p, int nbytes) {(void)ctx;(void)nbytes;return next(p,0);}
 static int mbedtls_net_recv_timeout(NetCtx *ctx, u8 *p, int nbytes, int wait) {(void)ctx;(void)nbytes;return next(p,wait);}
-static int mbedtls_net_send(NetCtx *ctx, const u8 *p, int nbytes) {(void)ctx;(void)p;(void)nbytes;return next(0,0);}
+static int jarbox_net_send_slice(NetCtx *ctx,const u8 *p,int nbytes,int wait){(void)ctx;(void)p;(void)nbytes;return next(0,wait);}
 static void reset(int a,int b,int c,int d,int size) {
     steps[0]=a;steps[1]=b;steps[2]=c;steps[3]=d;
     n=size;pos=now=maxwait=interrupt_after=th.is_interrupt=0;
@@ -92,6 +92,12 @@ int main(void) {
     CHECK(sock_send(&s,b,1,&rt)==0 && pos==1);
     s.non_block=0;reset(2,0,0,0,1);
     CHECK(sock_send(&s,b,8,&rt)==2 && pos==1);
+    reset(MBEDTLS_ERR_SSL_WANT_WRITE,1,0,0,2);interrupt_after=1;
+    CHECK(sock_send(&s,b,1,&rt)==-1 && pos==1 && maxwait==100);
+    Session owner={0};vm.session=&owner;owner.network_stopping=1;
+    reset(1,0,0,0,1);
+    CHECK(sock_send(&s,b,1,&rt)==-1 && pos==0);
+    vm.session=0;
     http_read_ms=25;
     reset(MBEDTLS_ERR_SSL_TIMEOUT,0,0,0,1);
     CHECK(sock_recv(&s,b,1,&rt)==-1 && now==25 && http_failure==2);
@@ -124,6 +130,8 @@ typedef struct { int fd; } mbedtls_net_context;
 #define MBEDTLS_ERR_SSL_WANT_READ -3
 #define MBEDTLS_ERR_NET_RECV_FAILED -4
 #define MBEDTLS_ERR_NET_CONN_RESET -5
+#define MBEDTLS_ERR_SSL_WANT_WRITE -6
+#define MBEDTLS_ERR_NET_SEND_FAILED -7
 
 """
 POLL_MAIN = r"""
@@ -219,6 +227,41 @@ int main(void) {
         a = source.index("#if defined(__APPLE__) || defined(__linux__)\nstatic int jarbox_net_recv_ready(")
         b = source.index("\n/*",a)
         self.compile_run(POLL_STUB+source[a:b]+POLL_MAIN)
+
+    def test_send_backpressure_and_partial_counts_real_socket(self):
+        source = NET.read_text()
+        a = source.index("/* JARBOX_SEND_SLICE_BEGIN */")
+        b = source.index("/* JARBOX_SEND_SLICE_END */",a)
+        main = r"""
+int main(void){
+    int pair[2];unsigned char data[4096]={0};
+    if(socketpair(AF_UNIX,SOCK_STREAM,0,pair))return 1;
+    mbedtls_net_context ctx={pair[0]};
+    int size=4096;
+    if(setsockopt(pair[0],SOL_SOCKET,SO_SNDBUF,&size,sizeof(size)))return 2;
+    int total=0,n;
+    while(total<1024*1024){
+        n=jarbox_net_send_slice(&ctx,data,sizeof(data),0);
+        if(n==MBEDTLS_ERR_SSL_WANT_WRITE)break;
+        if(n<=0||n>(int)sizeof(data))return 3;
+        total+=n;
+    }
+    if(total<=0||total>=1024*1024)return 4;
+    if(jarbox_net_send_slice(&ctx,data,1,2)!=MBEDTLS_ERR_SSL_WANT_WRITE)return 5;
+    int got=0;
+    while(got<total){
+        n=(int)read(pair[1],data,total-got>(int)sizeof(data)?sizeof(data):(size_t)(total-got));
+        if(n<=0)return 6;
+        got+=n;
+    }
+    data[0]=173;
+    if(jarbox_net_send_slice(&ctx,data,1,100)!=1)return 7;
+    if(read(pair[1],data,1)!=1||data[0]!=173)return 8;
+    if(fcntl(pair[0],F_GETFL)&O_NONBLOCK)return 9;
+    close(pair[0]);close(pair[1]);return 0;
+}
+"""
+        self.compile_run(POLL_STUB+source[a:b]+main)
 
     def test_missing_symbols_and_popup_trace_are_not_four_pc_only(self):
         source = VM.read_text()

@@ -22,6 +22,8 @@ public class Socket extends SocketImpl {
     private static native int jarboxConnect0(byte[] handle, byte[] host, byte[] port, int protocol, int timeout);
     private static native int jarboxShutdown0(byte[] handle, int direction);
     private static native int jarboxRead0(byte[] handle, byte[] data, int offset, int length);
+    private static native int jarboxReadByte0(byte[] handle);
+    private static native int jarboxWriteByte0(byte[] handle, int value);
 
     protected Socket(byte[] sockfd) throws IOException {
         fd = sockfd;
@@ -52,8 +54,9 @@ public class Socket extends SocketImpl {
     public boolean isOutputShutdown() { return outputShutdown; }
 
     private byte[] requireConnected() throws IOException {
-        if (fd == null || !isConnected) throw new IOException("socket not connected");
-        return fd;
+        byte[] handle = fd;
+        if (handle == null || !isConnected) throw new IOException("socket not connected");
+        return handle;
     }
 
     private static void checkRange(byte[] b, int off, int len) {
@@ -67,12 +70,13 @@ public class Socket extends SocketImpl {
         if (inputShutdown) throw new IOException("socket input shutdown");
         if (inputStream != null) return inputStream;
         inputStream = new InputStream() {
-            private final byte[] one = new byte[1];
             @Override public int read() throws IOException {
-                synchronized (one) {
-                    int n = read(one, 0, 1);
-                    return n < 0 ? -1 : one[0] & 255;
-                }
+                byte[] handle = requireConnected();
+                if (inputShutdown) return -1;
+                int n = jarboxReadByte0(handle);
+                if (n == -2) throw new SocketTimeoutException("read timeout");
+                if (n < -1 || n > 255) throw new IOException("socket read error");
+                return n;
             }
             @Override public int read(byte[] b, int offset, int len) throws IOException {
                 checkRange(b, offset, len);
@@ -99,8 +103,9 @@ public class Socket extends SocketImpl {
         if (outputStream != null) return outputStream;
         outputStream = new OutputStream() {
             @Override public void write(int b) throws IOException {
-                byte[] one = {(byte)b};
-                write(one, 0, 1);
+                byte[] handle = requireConnected();
+                if (outputShutdown) throw new IOException("socket output shutdown");
+                if (jarboxWriteByte0(handle, b) != 1) throw new IOException("socket write error");
             }
             @Override public void write(byte[] b, int offset, int len) throws IOException {
                 checkRange(b, offset, len);

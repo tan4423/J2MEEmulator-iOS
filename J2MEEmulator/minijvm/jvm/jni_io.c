@@ -652,11 +652,14 @@ static s32 sock_recv(VmSock *vmsock, u8 *buf, s32 count, Runtime *runtime) {
 static s32 sock_send(VmSock *vmsock, const u8 *buf, s32 count, Runtime *runtime) {
     if (count == 0) return 0;
     if (count < 0 || jarbox_net_http_status()) return -1;
-    while (!runtime->thrd_info->is_interrupt) {
-        s32 ret = mbedtls_net_send(&vmsock->contex, buf, count);
+    while (!runtime->thrd_info->is_interrupt &&
+           !(runtime->jvm->session && __atomic_load_n(&runtime->jvm->session->network_stopping,__ATOMIC_ACQUIRE))) {
+        s32 ret = jarbox_net_send_slice(&vmsock->contex, buf, count, vmsock->non_block?0:100);
         if (ret == MBEDTLS_ERR_SSL_WANT_WRITE) {
             if (vmsock->non_block) return 0;
+#if !defined(__APPLE__) && !defined(__linux__)
             thrd_yield();
+#endif
             continue;
         }
         // Preserve actual partial counts for native callers that loop.
@@ -690,7 +693,7 @@ s32 org_mini_net_SocketNative_readBuf(Runtime *runtime, JClass *clazz) {
     s32 offset = localvar_getInt(runtime->localvar, 2);
     s32 count = localvar_getInt(runtime->localvar, 3);
     s32 ret = -1;
-    if (vmarr && vmarr->arr_length >= (s32)sizeof(VmSock) && jbyte_arr &&
+    if (jarbox_net_byte_array(vmarr,sizeof(VmSock)) && jarbox_net_byte_array(jbyte_arr,0) &&
         jarbox_socket_range_valid(jbyte_arr->arr_length, offset, count)) {
         VmSock *vmsock = (VmSock *) vmarr->arr_body;
 
@@ -720,7 +723,7 @@ s32 org_mini_net_SocketNative_readByte(Runtime *runtime, JClass *clazz) {
     Instance *vmarr = localvar_getRefer(runtime->localvar, 0);
     s32 ret = -1;
     u8 b = 0;
-    if (vmarr && vmarr->arr_length >= (s32)sizeof(VmSock)) {
+    if (jarbox_net_byte_array(vmarr,sizeof(VmSock))) {
         VmSock *vmsock = (VmSock *) vmarr->arr_body;
 #if defined(__APPLE__)
         int first_read = jarbox_socket_note_read_begin(vmsock, 1, 1);
@@ -752,7 +755,7 @@ s32 org_mini_net_SocketNative_writeBuf(Runtime *runtime, JClass *clazz) {
     s32 offset = localvar_getInt(runtime->localvar, 2);
     s32 count = localvar_getInt(runtime->localvar, 3);
     s32 ret = -1;
-    if (vmarr && vmarr->arr_length >= (s32)sizeof(VmSock) && jbyte_arr &&
+    if (jarbox_net_byte_array(vmarr,sizeof(VmSock)) && jarbox_net_byte_array(jbyte_arr,0) &&
         jarbox_socket_range_valid(jbyte_arr->arr_length, offset, count)) {
         VmSock *vmsock = (VmSock *) vmarr->arr_body;
         if(count>0) JBN_WORKER(runtime);
@@ -776,7 +779,7 @@ s32 org_mini_net_SocketNative_writeByte(Runtime *runtime, JClass *clazz) {
     s32 val = localvar_getInt(runtime->localvar, 1);
     u8 b = (u8) val;
     s32 ret = -1;
-    if (vmarr && vmarr->arr_length >= (s32)sizeof(VmSock)) {
+    if (jarbox_net_byte_array(vmarr,sizeof(VmSock))) {
         VmSock *vmsock = (VmSock *) vmarr->arr_body;
         JBN_WORKER(runtime);
         jthread_block_enter(runtime);
@@ -802,7 +805,7 @@ static s32 jarbox_java_socket_read_stream(Runtime *runtime, JClass *clazz) {
     s32 off = localvar_getInt(runtime->localvar, 2);
     s32 count = localvar_getInt(runtime->localvar, 3);
     s32 result = -3;
-    if (handle && handle->arr_length >= (s32)sizeof(VmSock) && data &&
+    if (jarbox_net_byte_array(handle,sizeof(VmSock)) && jarbox_net_byte_array(data,0) &&
         jarbox_socket_range_valid(data->arr_length, off, count)) {
         VmSock *sock = (VmSock *)handle->arr_body;
 #if defined(__APPLE__)
@@ -824,13 +827,38 @@ static s32 jarbox_java_socket_read_stream(Runtime *runtime, JClass *clazz) {
     return 0;
 }
 
+/* Scalar read uses native stack storage, preserving strict stream results. */
+static s32 jarbox_java_socket_read_byte(Runtime *runtime, JClass *clazz) {
+    Instance *handle=localvar_getRefer(runtime->localvar,0);
+    s32 result=-3;
+    u8 byte=0;
+    if(jarbox_net_byte_array(handle,sizeof(VmSock))) {
+        VmSock *sock=(VmSock *)handle->arr_body;
+#if defined(__APPLE__)
+        int first_read=jarbox_socket_note_read_begin(sock,1,1);
+#endif
+        JBN_WORKER(runtime);
+        jthread_block_enter(runtime);
+        result=sock_recv_impl(sock,&byte,1,runtime,1);
+#if defined(__APPLE__)
+        jarbox_socket_note_read_return(first_read,result);
+#endif
+        jthread_block_exit(runtime);
+#if defined(__APPLE__)
+        jarbox_socket_note_io(sock,1,1,result,1);
+#endif
+        result=jarbox_socket_byte_result(result,byte);
+    }
+    push_int(runtime->stack,result);
+    return 0;
+}
 s32 org_mini_net_SocketNative_available0(Runtime *runtime, JClass *clazz) {
     // java.net.SocketInputStream.available() must report bytes already queued
     // by the OS. Returning 0 unconditionally hides server replies from
     // MIDlets which use available() before consuming initial server lists.
     Instance *vmarr = localvar_getRefer(runtime->localvar, 0);
     s32 available = 0;
-    if (vmarr && vmarr->arr_length >= (s32)sizeof(VmSock)) {
+    if (jarbox_net_byte_array(vmarr,sizeof(VmSock))) {
         VmSock *sock = (VmSock *)vmarr->arr_body;
         if(sock->contex.fd>=0) JBN_WORKER(runtime);
         available = jarbox_socket_bytes_available(sock->contex.fd);
@@ -852,7 +880,7 @@ s32 org_mini_net_SocketNative_available0(Runtime *runtime, JClass *clazz) {
 
 s32 org_mini_net_SocketNative_close0(Runtime *runtime, JClass *clazz) {
     Instance *vmarr = localvar_getRefer(runtime->localvar, 0);
-    if (!vmarr || vmarr->arr_length < (s32)sizeof(VmSock)) return 0;
+    if (!jarbox_net_byte_array(vmarr,sizeof(VmSock))) return 0;
     VmSock *vmsock = (VmSock *) vmarr->arr_body;
     mbedtls_net_context *ctx = &vmsock->contex;
 #if defined(__APPLE__)
@@ -917,7 +945,7 @@ s32 org_mini_net_SocketNative_getSockAddr(Runtime *runtime, JClass *clazz) {
     Instance *vmarr = localvar_getRefer(runtime->localvar, 0);
     s32 mode = localvar_getInt(runtime->localvar, 1);
     Instance *result = NULL;
-    if (vmarr && vmarr->arr_length >= (s32)sizeof(VmSock) && (mode == 0 || mode == 1)) {
+    if (jarbox_net_byte_array(vmarr,sizeof(VmSock)) && (mode == 0 || mode == 1)) {
         VmSock *sock = (VmSock *)vmarr->arr_body;
         struct sockaddr_storage addr = {0};
         socklen_t size = sizeof(addr);
@@ -2213,6 +2241,8 @@ static java_native_method METHODS_IO_TABLE[] = {
         {"java/net/Socket", "jarboxConnect0", "([B[B[BII)I", jarbox_java_socket_connect_timeout},
         {"java/net/Socket", "jarboxShutdown0", "([BI)I", jarbox_java_socket_shutdown},
         {"java/net/Socket", "jarboxRead0", "([B[BII)I", jarbox_java_socket_read_stream},
+        {"java/net/Socket", "jarboxReadByte0", "([B)I", jarbox_java_socket_read_byte},
+        {"java/net/Socket", "jarboxWriteByte0", "([BI)I", org_mini_net_SocketNative_writeByte},
         {"org/mini/net/SocketNative", "open0",                "()[B",                             org_mini_net_SocketNative_open0},
         {"org/mini/net/SocketNative", "bind0",                "([B[B[BI)I",                       org_mini_net_SocketNative_bind0},
         {"org/mini/net/SocketNative", "connect0",             "([B[B[BI)I",                       org_mini_net_SocketNative_connect0},
