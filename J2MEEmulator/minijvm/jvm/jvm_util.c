@@ -1214,6 +1214,10 @@ s32 jthread_suspend(Runtime *runtime) {
 }
 
 void jthread_block_enter(Runtime *runtime) {
+#if defined(TREO_ENERGY_QOS) && TREO_ENERGY_QOS && __JVM_OS_IOS__
+    // Apply pending QoS before entering an existing potentially long wait.
+    jvm_bridge_energy_checkpoint(runtime->jvm->session);
+#endif
     runtime->thrd_info->is_blocking = 1;
 }
 
@@ -1329,9 +1333,6 @@ s32 jthread_wakeup(Runtime *runtime) {
 
 s32 jthread_sleep(Runtime *runtime, s64 ms) {
     static const s64 PERIOD = 500;
-#if defined(TREO_ENERGY_QOS) && TREO_ENERGY_QOS && __JVM_OS_IOS__
-    jvm_bridge_energy_checkpoint(runtime->jvm->session);
-#endif
     jthread_block_enter(runtime);
     u8 thread_status = runtime->thrd_info->thread_status;
     runtime->thrd_info->thread_status = THREAD_STATUS_SLEEPING;
@@ -1358,6 +1359,10 @@ s32 jthread_sleep(Runtime *runtime, s64 ms) {
             if (runtime->thrd_info->is_interrupt || runtime->thrd_info->is_stop) {
                 break;
             }
+#if defined(TREO_ENERGY_QOS) && TREO_ENERGY_QOS && __JVM_OS_IOS__
+            // Reuse the existing cancellation slice; no additional wakeup.
+            jvm_bridge_energy_checkpoint(runtime->jvm->session);
+#endif
         }
     }
 #if defined(TREO_IOS_GAME_JIT) && __JVM_OS_IOS__ && defined(TREO_VM_EVENT_SLEEP_EXPERIMENT) && TREO_VM_EVENT_SLEEP_EXPERIMENT

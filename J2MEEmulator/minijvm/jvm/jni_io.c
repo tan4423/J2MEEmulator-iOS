@@ -12,6 +12,9 @@
 #include "socket_compat.h"
 #include "jarbox_net_lifecycle.h"
 #include "../utils/miniz_wrapper.h"
+#if defined(TREO_ENERGY_QOS) && TREO_ENERGY_QOS && __JVM_OS_IOS__
+#include "../../NativeBridge/jvm_bridge.h"
+#endif
 
 #if defined(__APPLE__)
 extern void jvm_bridge_note_net_trace(const char *detail);
@@ -585,6 +588,11 @@ static s32 sock_recv_impl(VmSock *vmsock, u8 *buf, s32 count, Runtime *runtime, 
         if (ret == MBEDTLS_ERR_SSL_TIMEOUT) {
             if (vmsock->non_block) return -2;
             if (timeout > 0 && remaining <= 0) return -2;
+#if defined(TREO_ENERGY_QOS) && TREO_ENERGY_QOS && __JVM_OS_IOS__
+            // The native receive loop already wakes in bounded slices.
+            // A silent socket must not defer QoS until the next packet.
+            jvm_bridge_energy_checkpoint(runtime->jvm->session);
+#endif
             continue;
         }
         if (ret == MBEDTLS_ERR_SSL_WANT_READ) {

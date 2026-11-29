@@ -177,6 +177,16 @@ int main(void){
         self.assertNotIn("QOS_CLASS_BACKGROUND,0",b)
         u=(VM/"jvm_util.c").read_text()
         self.assertIn("jvm_bridge_energy_checkpoint(runtime->jvm->session);",u)
+        block=u.split("void jthread_block_enter(Runtime *runtime) {",1)[1].split("\n}",1)[0]
+        self.assertLess(block.index("jvm_bridge_energy_checkpoint"),block.index("is_blocking = 1"))
+        sleep=u.split("s32 jthread_sleep(Runtime *runtime, s64 ms) {",1)[1].split("\n}",1)[0]
+        self.assertIn("threadSleep(remain < PERIOD ? remain : PERIOD);",sleep)
+        self.assertIn("jvm_bridge_energy_checkpoint(runtime->jvm->session);",sleep)
+        io=(VM/"jni_io.c").read_text()
+        receive=io.split("static s32 sock_recv_impl(",1)[1].split("\n}",1)[0]
+        self.assertIn("s32 wait = 100;",receive)
+        self.assertIn("jvm_bridge_energy_checkpoint(runtime->jvm->session);",receive)
+        self.assertNotIn("threadSleep(",receive)
         g=(VM/"garbage.c").read_text()
         self.assertIn("jvm_bridge_energy_checkpoint(jvm->session);",g)
         self.assertIn("core_residency=unknown",(ROOT/"J2MEEmulator/UI/GameViewController.swift").read_text())
