@@ -88,6 +88,9 @@ public class Display {
         Displayable old;
         synchronized (screenChange) {
             if (conditional && current != expected) return;
+            // A game can obtain the temporary Displayable via getCurrent().
+            // Do not let setCurrent(getCurrent()) erase the restore target.
+            if (!conditional && d == sleepScreen) return;
             if (enterSleep) sleepSaved = (Canvas) expected;
             else sleepSaved = null; // Game-driven UI transition cancels sleep; no stale restore.
             NativeBridge.lockScreen();

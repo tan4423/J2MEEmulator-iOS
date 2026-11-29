@@ -53,7 +53,7 @@ public final class LabFixture extends MIDlet {
     final class SleepProbe extends Canvas implements Runnable {
         private volatile boolean stop;
         private volatile int hiddenUpdates, hiddenNetwork, hiddenRms, gamePaints;
-        private int shows;
+        private volatile int shows;
         protected void showNotify() {
             if (++shows == 1) new Thread(this).start();
             else {
@@ -83,6 +83,10 @@ public final class LabFixture extends MIDlet {
                     repaint();serviceRepaints();
                     if(!isShown()) {
                         hiddenUpdates++;
+                        if(hiddenUpdates==2) {
+                            Display display=Display.getDisplay(LabFixture.this);
+                            display.setCurrent(display.getCurrent());
+                        }
                         if(hiddenUpdates%8==0) {
                             out.writeInt(0x12345678);out.flush();
                             if(in.readInt()!=0x13572468)throw new RuntimeException("sleep TCP");
