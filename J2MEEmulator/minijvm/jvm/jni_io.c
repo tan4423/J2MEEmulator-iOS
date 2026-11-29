@@ -515,6 +515,9 @@ static s32 jarbox_socket_connect(Runtime *runtime, s32 timeout_ms, int strict) {
         }
 #if defined(__APPLE__)
         const int connect_errno = ret == 0 ? 0 : errno;
+#endif
+#if defined(__APPLE__) || defined(__linux__)
+        // Same low-latency default on iOS and the real desktop lab.
         // Configure low-latency mode before returning to Java. The leased
         // descriptor cannot be recycled while setsockopt is running.
         if(ret==0 && proto==MBEDTLS_NET_PROTO_TCP) {
@@ -523,7 +526,11 @@ static s32 jarbox_socket_connect(Runtime *runtime, s32 timeout_ms, int strict) {
                 int enabled=1;
                 int result=setsockopt(lease.fd,IPPROTO_TCP,TCP_NODELAY,&enabled,sizeof(enabled));
                 jarbox_net_release(&lease);
+#if defined(__APPLE__)
                 fprintf(stderr,"[J2ME NET] TCP_NODELAY %s\n",result==0?"enabled":"not applied");
+#else
+                (void)result;
+#endif
             }
         }
 #endif

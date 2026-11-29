@@ -17,7 +17,6 @@ import javax.microedition.lcdui.NativeBridge;
  */
 final class MicroCompatibleSocketConnection implements SocketConnection {
     private final Socket socket;
-    private boolean tcpNoDelay = true;
     private volatile boolean closed;
     private SmallPacketInput input;
 
@@ -138,8 +137,8 @@ final class MicroCompatibleSocketConnection implements SocketConnection {
     public void setSocketOption(byte option, int value) throws IOException {
         switch (option) {
             case DELAY:
-                tcpNoDelay = value != 0;
-                socket.setTcpNoDelay(tcpNoDelay);
+                // MIDP DELAY=0 disables Nagle; consult the real socket.
+                socket.setTcpNoDelay(value == 0);
                 return;
             case LINGER:
                 socket.setSoLinger(value != 0, value);
@@ -162,7 +161,7 @@ final class MicroCompatibleSocketConnection implements SocketConnection {
 
     public int getSocketOption(byte option) throws IOException {
         switch (option) {
-            case DELAY: return tcpNoDelay ? 1 : 0;
+            case DELAY: return socket.getTcpNoDelay() ? 0 : 1;
             case LINGER: return socket.getSoLinger();
             case KEEPALIVE: return socket.getKeepAlive() ? 1 : 0;
             case RCVBUF: return socket.getReceiveBufferSize();

@@ -137,6 +137,28 @@ workflows:
           for entry in java/net/Socket.class 'java/net/Socket$1.class' 'java/net/Socket$2.class'; do
             cmp "$socket_old/$entry" "$socket_new/$entry"
           done
+          # The boot jar owns the GCF Connector and Protocol; API-jar
+          # duplicates never replace parent-first boot classes. Patch the
+          # actual boot socket implementation and primitive stream encoder.
+          net_boot_old="$RUNNER_TEMP/net-boot-old"
+          net_boot_new="$RUNNER_TEMP/net-boot-new"
+          mkdir -p "$net_boot_old" "$net_boot_new"
+          net_boot_entries=(java/io/DataOutputStream.class org/mini/net/socket/Protocol.class org/mini/net/socket/PrivateInputStream.class org/mini/net/socket/PrivateOutputStream.class)
+          (cd "$net_boot_old" && jar xf "$jars/minijvm_rt.jar" "${net_boot_entries[@]}")
+          echo "b39b13ebd1994fd97c301b99ff3e535996897dd4188e90667fb7553569dbe313  $net_boot_old/java/io/DataOutputStream.class" | shasum -a 256 -c
+          echo "ccc3400b1de40730da59a50ee6622baf3fd003f3f243ed14d9a3d9a7d835ca17  $net_boot_old/org/mini/net/socket/Protocol.class" | shasum -a 256 -c
+          javac -source 8 -target 8 -bootclasspath "$jars/minijvm_rt.jar:$jars/j2me_api.jar" -sourcepath '' \
+            -d "$net_boot_new" J2MEEmulator/RuntimePatches/java/io/DataOutputStream.java J2MEEmulator/RuntimePatches/org/mini/net/socket/Protocol.java
+          for entry in "${net_boot_entries[@]}"; do
+            javap -s "$net_boot_old/$entry" | sed '/^Compiled from /d; /^}/d; /^$/d; s/ synchronized / /g' | sort > "$RUNNER_TEMP/net-old-api"
+            javap -s "$net_boot_new/$entry" | sed '/^Compiled from /d; /^}/d; /^$/d; s/ synchronized / /g' | sort > "$RUNNER_TEMP/net-new-api"
+            comm -23 "$RUNNER_TEMP/net-old-api" "$RUNNER_TEMP/net-new-api" > "$RUNNER_TEMP/net-missing-api"
+            if [ -s "$RUNNER_TEMP/net-missing-api" ]; then cat "$RUNNER_TEMP/net-missing-api"; exit 1; fi
+          done
+          jar uf "$jars/minijvm_rt.jar" -C "$net_boot_new" .
+          (cd "$net_boot_old" && jar xf "$jars/minijvm_rt.jar" "${net_boot_entries[@]}")
+          for entry in "${net_boot_entries[@]}"; do cmp "$net_boot_old/$entry" "$net_boot_new/$entry"; done
+          echo "[JarBoxNET][BUILD] actual_boot_protocol=patched primitive_write=immediate_bulk"
           # Verify the classes that will be packaged, NOT the host JDK
           # (javap by class name otherwise resolves java.base first).
           core_verify="$RUNNER_TEMP/java8-core-verify"
