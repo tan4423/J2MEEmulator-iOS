@@ -84,6 +84,7 @@ static void ctl_poll(int physical){
         const char *state="refused";
         if(!strcmp(req,"status"))state="ok";
         else if(!strcmp(req,"snapshot"))state=ctl_snapshot()?"ok":"snapshot_failed";
+        else if(!strcmp(req,"sleep toggle"))state=queue_sleep_toggle(physical)?"queued":"refused";
         else if(!strcmp(req,"stop")){atomic_store(&stop_requested,1);state="stopping";}
         else if(!strcmp(req,"profile counters")||!strcmp(req,"profile graph")){
             if(trace_graph){atomic_store(&jarbox_lab_trace_enabled,!strcmp(req,"profile graph"));state="ok";}

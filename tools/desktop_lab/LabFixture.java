@@ -41,13 +41,72 @@ public final class LabFixture extends MIDlet {
             public void commandAction(Command c,Displayable d){
                 if(c!=done||!(controlled?"gm37":"ab").equals(text.getString()))throw new RuntimeException("desktop text/command roundtrip");
                 System.out.println("LAB_FIXTURE_UI_PASS");
-                Display.getDisplay(LabFixture.this).setCurrent(new Probe());
+                if ("1".equals(System.getProperty("jarbox.lab.test.sleep")))
+                    Display.getDisplay(LabFixture.this).setCurrent(new SleepProbe());
+                else Display.getDisplay(LabFixture.this).setCurrent(new Probe());
             }
         });
         Display.getDisplay(this).setCurrent(text);
     }
     protected void pauseApp() {}
     protected void destroyApp(boolean unconditional) {}
+    final class SleepProbe extends Canvas implements Runnable {
+        private volatile boolean stop;
+        private volatile int hiddenUpdates, hiddenNetwork, hiddenRms, gamePaints;
+        private int shows;
+        protected void showNotify() {
+            if (++shows == 1) new Thread(this).start();
+            else {
+                if (hiddenUpdates < 10 || hiddenNetwork < 1 || hiddenRms < 1)
+                    throw new RuntimeException("sleep liveness failed");
+                System.out.println("LAB_SLEEP_LIVENESS_PASS");
+            }
+        }
+        protected void pointerReleased(int x,int y) { if(shows > 1) stop=true; }
+        protected void paint(Graphics g) {
+            gamePaints++;
+            g.setColor(0x123456);g.fillRect(0,0,getWidth(),getHeight());
+        }
+        public void run() {
+            javax.microedition.io.SocketConnection socket=null;
+            javax.microedition.rms.RecordStore store=null;
+            try {
+                socket=(javax.microedition.io.SocketConnection)javax.microedition.io.Connector.open(
+                    "socket://127.0.0.1:"+System.getProperty("jarbox.lab.test.port"));
+                java.io.DataOutputStream out=socket.openDataOutputStream();
+                java.io.DataInputStream in=socket.openDataInputStream();
+                store=javax.microedition.rms.RecordStore.openRecordStore("SleepProbe",true);
+                int id=store.addRecord(new byte[]{0},0,1);
+                int ticks=0;
+                while(!stop && ticks<700) {
+                    ticks++;
+                    repaint();serviceRepaints();
+                    if(!isShown()) {
+                        hiddenUpdates++;
+                        if(hiddenUpdates%8==0) {
+                            out.writeInt(0x12345678);out.flush();
+                            if(in.readInt()!=0x13572468)throw new RuntimeException("sleep TCP");
+                            hiddenNetwork++;
+                            byte[] value={(byte)hiddenNetwork};
+                            store.setRecord(id,value,0,1);
+                            if(store.getRecord(id)[0]!=value[0])throw new RuntimeException("sleep RMS");
+                            hiddenRms++;
+                        }
+                    }
+                    Thread.sleep(35);
+                }
+                if(!stop||shows<2||gamePaints<2)throw new RuntimeException("sleep wake missing");
+                store.closeRecordStore();store=null;
+                socket.close();socket=null;
+                System.out.println("LAB_SLEEP_WAKE_PASS");
+            }catch(Exception e){throw new RuntimeException(e.toString());}
+            finally {
+                if(store!=null)try{store.closeRecordStore();}catch(Exception ignored){}
+                if(socket!=null)try{socket.close();}catch(Exception ignored){}
+                notifyDestroyed();
+            }
+        }
+    }
     final class Probe extends Canvas {
         private int s6;
         private boolean touched;

@@ -2,13 +2,14 @@
 import os, pathlib, socket, subprocess, sys, threading, time, json, tempfile, uuid
 root=pathlib.Path(sys.argv[1]).resolve()
 mode=sys.argv[2] if len(sys.argv)>2 else "graph"
-assert mode in ("graph","plain","logic","dispatch","control","sink","map","lookup")
+assert mode in ("graph","plain","logic","dispatch","control","sink","map","lookup","sleep")
 dispatch_test=mode=="dispatch"
 if dispatch_test:mode="plain"
+sleep_test=mode=="sleep"
 map_test=mode=="map"
 lookup_test=mode=="lookup"
 sink=mode in ("sink","map","lookup")
-control=mode in ("control","sink","map","lookup")
+control=mode in ("control","sink","map","lookup","sleep")
 if control:mode="graph"
 save=root/"fixture"/("save-"+("dispatch" if dispatch_test else mode))
 save.mkdir(exist_ok=True)
@@ -31,6 +32,18 @@ with socket.socket() as listener:
                 conn.settimeout(10)
                 assert recv_exact(conn,4)==bytes.fromhex("12345678")
                 conn.sendall(bytes.fromhex("13572468"))
+            if sleep_test:
+                with listener.accept()[0] as conn:
+                    conn.settimeout(15)
+                    count=0
+                    while True:
+                        first=conn.recv(4)
+                        if not first:break
+                        data=first+recv_exact(conn,4-len(first))
+                        assert data==bytes.fromhex("12345678")
+                        conn.sendall(bytes.fromhex("13572468"))
+                        count+=1
+                    assert count>=1
         except Exception as exc: errors.append(str(exc))
     worker=threading.Thread(target=serve,daemon=True)
     worker.start()
@@ -45,6 +58,7 @@ with socket.socket() as listener:
             args[4]=private/"save";args[4].mkdir()
             args[5]=private/"trace.csv"
             env.update(JARBOX_LAB_CONTROL="1",JARBOX_LAB_TEST_CONTROL="1")
+            if sleep_test:env["JARBOX_LAB_TEST_SLEEP"]="1"
             if sink:env["JARBOX_LAB_TEST_SINK"]="1"
             if map_test or lookup_test:
                 env["JARBOX_LAB_TEST_MAP"]="1"
@@ -82,6 +96,25 @@ with socket.socket() as listener:
                     assert cmd("status")["graph_enabled"]==1
                     assert cmd("snapshot")["state"]=="ok"
                     assert (private/"control-frame.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+                    if sleep_test:
+                        # Let both normal paint and the game loop progress first.
+                        time.sleep(.5)
+                        a=cmd("status")
+                        assert cmd("sink off")["state"]=="ok"
+                        assert cmd("sleep toggle")["state"]=="queued"
+                        time.sleep(.7)
+                        b=cmd("status")
+                        time.sleep(2)
+                        c=cmd("status")
+                        assert c["paints"]==b["paints"] and c["frames"]==b["frames"],(a,b,c)
+                        assert cmd("sleep toggle")["state"]=="queued"
+                        deadline=time.monotonic()+8
+                        while True:
+                            d=cmd("status")
+                            if d["paints"]>c["paints"] and d["frames"]>c["frames"]:break
+                            assert time.monotonic()<deadline,(c,d)
+                            time.sleep(.05)
+                        print("LAB_SLEEP_ABA_PASS")
                     if lookup_test:
                         # A/B/A the q3 fast path while keeping the level-1 sink constant.
                         # The synthetic Class_hii fixture has the same 17-byte q3/m3

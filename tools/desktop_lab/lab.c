@@ -581,6 +581,7 @@ static void *run_vm(void *unused){
             sys_properties_set_c(vm,"jarbox.lab.test.port",getenv("JARBOX_LAB_TEST_PORT"));
         if(fixture_ui&&getenv("JARBOX_LAB_TEST_CONTROL"))sys_properties_set_c(vm,"jarbox.lab.test.control","1");
         if(sink_fixture)sys_properties_set_c(vm,"jarbox.lab.test.sink","1");
+        if(fixture_ui&&getenv("JARBOX_LAB_TEST_SLEEP"))sys_properties_set_c(vm,"jarbox.lab.test.sleep","1");
         if(map_fixture)sys_properties_set_c(vm,"jarbox.lab.test.map","1");
         (void)jarbox_session_enter_foreground(vm->session);
         pthread_mutex_lock(&vm_lock);active_vm=vm;pthread_mutex_unlock(&vm_lock);
@@ -598,6 +599,14 @@ static void *run_vm(void *unused){
 done:atomic_store(&finished,1);return NULL;
 }
 static void enqueue(Event e){LOCK;if(wr-rd>=MAX_EVENTS){event_overflow++;unsupported("input queue overflow");}else events[wr++%MAX_EVENTS]=e;UNLOCK;}
+static int queue_sleep_toggle(int physical){
+    int ok=0;LOCK;
+    if(!physical&&show_canvas&&atomic_load(&frames)&&rd==wr&&
+       !atomic_load(&sink_requested)&&!atomic_load(&stop_requested)){
+        events[wr++%MAX_EVENTS]=(Event){20,0,0,0};ok=1;
+    }
+    UNLOCK;return ok;
+}
 static int keycode(SDL_Keycode k){
     switch(k){case SDLK_UP:return -1;case SDLK_DOWN:return -2;case SDLK_LEFT:return -3;case SDLK_RIGHT:return -4;case SDLK_RETURN:return -5;case SDLK_F1:return -6;case SDLK_F2:return -7;case SDLK_ASTERISK:return 42;case SDLK_HASH:return 35;default:return k>=SDLK_0&&k<=SDLK_9?k:0;}
 }
@@ -693,6 +702,14 @@ int main(int argc,char**argv){
                 if(pointer_down){enqueue((Event){2,0,0,0});pointer_down=0;}
             }
             if(ui_handle_event(&e))continue;
+            if((e.type==SDL_KEYDOWN||e.type==SDL_KEYUP)&&e.key.keysym.sym==SDLK_h){
+                if(e.type==SDL_KEYDOWN&&!e.key.repeat){
+                    int physical=pointer_down;
+                    for(int i=0;i<512&&!physical;i++)physical=pressed[i]!=0;
+                    (void)queue_sleep_toggle(physical);
+                }
+                continue;
+            }
             if(e.type==SDL_KEYDOWN||e.type==SDL_KEYUP){
                 int k=keycode(e.key.keysym.sym),sc=e.key.keysym.scancode;
                 if(k){if(sc>=0&&sc<512)pressed[sc]=e.type==SDL_KEYUP?0:k;

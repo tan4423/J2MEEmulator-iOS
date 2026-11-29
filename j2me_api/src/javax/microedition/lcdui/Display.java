@@ -19,6 +19,37 @@ public class Display {
         return display != null && display.current == canvas;
     }
     private volatile Displayable current;
+    // Explicit emulator-owned hidden screen. Never selected automatically.
+    private volatile Canvas sleepSaved;
+    private volatile Canvas sleepScreen;
+    private static final int SLEEP_TOGGLE_EVENT = 20;
+
+    static boolean isSleepHidden(Canvas canvas) {
+        Display display = instance;
+        return display != null && display.sleepSaved == canvas && display.current == display.sleepScreen;
+    }
+
+    private static final class SleepScreen extends Canvas {
+        protected void paint(Graphics g) {
+            g.setColor(0);
+            g.fillRect(0, 0, getWidth(), getHeight());
+            g.setColor(0xffffff);
+            g.drawString("JarBox Sleep", getWidth()/2, getHeight()/2, Graphics.HCENTER | Graphics.TOP);
+            g.drawString("H: wake", getWidth()/2, getHeight()/2 + 22, Graphics.HCENTER | Graphics.TOP);
+        }
+    }
+
+    private void toggleSleep() {
+        Displayable before = current;
+        if (before == sleepScreen && before != null) {
+            Canvas saved = sleepSaved;
+            if (saved != null) setCurrentInternal(saved, before, false, true);
+        } else if (before instanceof Canvas && ((Canvas)before).sleepEligible()) {
+            // Allocate only on explicit request; keep ordinary MIDlet startup unchanged.
+            if (sleepScreen == null) sleepScreen = new SleepScreen();
+            setCurrentInternal(sleepScreen, before, true, true);
+        }
+    }
     private final Object screenChange = new Object();
     private volatile boolean running;
     private static final EventQueue eventQueue = new EventQueue();
@@ -49,9 +80,16 @@ public class Display {
     }
 
     public void setCurrent(Displayable d) {
+        setCurrentInternal(d, null, false, false);
+    }
+
+    private void setCurrentInternal(Displayable d, Displayable expected, boolean enterSleep, boolean conditional) {
         if (d == null) return;
         Displayable old;
         synchronized (screenChange) {
+            if (conditional && current != expected) return;
+            if (enterSleep) sleepSaved = (Canvas) expected;
+            else sleepSaved = null; // Game-driven UI transition cancels sleep; no stale restore.
             NativeBridge.lockScreen();
             try {
                 old = current;
@@ -94,6 +132,7 @@ public class Display {
             ((Canvas) old).destroyContext();
         }
         NativeBridge.displayWake();
+        if (conditional) System.out.println(enterSleep ? "JARBOX_SLEEP_ENTER" : "JARBOX_SLEEP_EXIT");
     }
 
     public void setCurrent(Alert alert, Displayable nextDisplayable) {
@@ -170,11 +209,16 @@ public class Display {
             int[] nativeEvent;
             while ((nativeEvent = NativeBridge.pollInputEvent()) != null) {
                 int type = nativeEvent[0];
+                if (type == SLEEP_TOGGLE_EVENT) {
+                    toggleSleep();
+                    continue;
+                }
                 Displayable target;
                 synchronized (screenChange) {
                     if (type >= 10 && nativeEvent[1] != NativeBridge.screenRevision()) continue;
                     target = current;
                 }
+                if (target == sleepScreen && target != null) continue;
                 if (type <= 2 && target instanceof Canvas) {
                     // Pointer event → post CanvasEvent
                     Canvas c = (Canvas) target;
@@ -257,7 +301,7 @@ public class Display {
                         && !(current instanceof Canvas && ((Canvas) current).repaintPending)) {
                     // 250ms watchdog for lifecycle paths without a wake signal.
                     NativeBridge.displayWaitIfUnchanged(wakeGeneration, 250);
-                } else if (NativeBridge.afkSuspended()) {
+                } else if ((current != null && current == sleepScreen) || NativeBridge.afkSuspended()) {
                     // Same nominal cadence, fewer loader thread wakeups.
                     if (!MIDlet.isDestroyRequested()) Thread.sleep(16);
                 } else {
@@ -278,6 +322,8 @@ public class Display {
             ((Canvas) current).destroyContext();
         }
         current = null;
+        sleepSaved = null;
+        sleepScreen = null;
         currentMIDlet = null;
         instance = null; // Reset for next MIDlet launch
         System.out.println("[Display] Event loop stopped");

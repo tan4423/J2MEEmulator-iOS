@@ -104,6 +104,7 @@ public abstract class Canvas extends Displayable {
 
     public void repaint(int x, int y, int w, int h) {
         limitFps(); // preserve configured frame pacing
+        if (Display.isSleepHidden(this)) return;
         if (ninjaDeepSkip(0)) return;
         if (!Display.isCurrentCanvas(this)) return;
         if (!repaintPending) {
@@ -135,6 +136,7 @@ public abstract class Canvas extends Displayable {
      * to ensure serialized access (matching J2ME-Loader behavior).
      */
     public void serviceRepaints() {
+        if (Display.isSleepHidden(this)) return;
         if (ninjaDeepSkip(1)) return;
         if (repaintPending && Display.isCurrentCanvas(this)) {
             doPaint();
@@ -148,6 +150,13 @@ public abstract class Canvas extends Displayable {
 
     public void setFullScreenMode(boolean mode) {
         this.fullScreen = mode;
+    }
+
+    // Explicit-buffer games need a separate compatibility proof.
+    boolean sleepEligible() {
+        synchronized (paintLock) {
+            return !treoUsesExplicitBuffer && !(this instanceof javax.microedition.lcdui.game.GameCanvas);
+        }
     }
 
     // --- Internal rendering ---

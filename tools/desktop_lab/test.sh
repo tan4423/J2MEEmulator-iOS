@@ -81,6 +81,12 @@ grep -Fx 'LAB_VECTOR_ABA_PASS' "$OUT/fixture/run-map.log"
 test "$(grep -Fc 'LAB_VECTOR_ORACLE_PASS' "$OUT/fixture/run-map.log")" -eq 3
 test "$(grep -Fc 'LAB_MAP_ORACLE_PASS' "$OUT/fixture/run-map.log")" -eq 3
 
+# Explicit user-selected hidden Canvas, not Mode8 or sink.
+python3 "$ROOT/tools/desktop_lab/test_transport.py" "$OUT" sleep 2>&1 | tee "$OUT/fixture/run-sleep.log"
+for marker in JARBOX_SLEEP_ENTER JARBOX_SLEEP_EXIT LAB_SLEEP_LIVENESS_PASS LAB_SLEEP_WAKE_PASS LAB_SLEEP_ABA_PASS; do
+  grep -Fx "$marker" "$OUT/fixture/run-sleep.log"
+done
+
 # Exact q3 fast-path oracle in MiniJVM, with level-1 headless sink held constant.
 python3 "$ROOT/tools/desktop_lab/test_transport.py" "$OUT" lookup 2>&1 | tee "$OUT/fixture/run-lookup.log"
 grep -F 'LAB_ARRAY_LOOKUP_ABA_PASS' "$OUT/fixture/run-lookup.log"
