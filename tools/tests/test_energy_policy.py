@@ -118,6 +118,47 @@ class EnergyPolicyTest(unittest.TestCase):
         import platform
         if platform.system()!="Darwin":self.skipTest("Darwin QoS API required")
         self.run_fixture(DARWIN)
+    def test_scene_focus_and_late_start_model(self):
+        b=(ROOT/"J2MEEmulator/NativeBridge/jvm_bridge.c").read_text()
+        a=b.index("static void bridge_reconcile_sleep_locked(")
+        z=b.index("\n}",b.index("void jvm_bridge_set_scene_active(",a))+2
+        prelude=r'''
+#include <stdint.h>
+#include <stdatomic.h>
+#include <pthread.h>
+#include <assert.h>
+static pthread_mutex_t g_bridge_focus_transition_lock=PTHREAD_MUTEX_INITIALIZER;
+static atomic_int g_bridge_scene_active;
+static uint64_t g_bridge_focus;
+static int ready[4],sleeping[4],calls;
+static uint64_t jarbox_focus_visible(uint64_t *f){return *f;}
+static int jvm_bridge_is_2d_running_for_token(uint64_t t){return t<4&&ready[t];}
+static int jvm_bridge_scene_is_active(void){return atomic_load(&g_bridge_scene_active);}
+static int treo_park_begin_for_token(uint64_t t,int ignored){(void)ignored;sleeping[t]=1;++calls;return 1;}
+static int treo_park_end_for_token(uint64_t t){sleeping[t]=0;++calls;return 1;}
+'''
+        main=r'''
+int main(void){
+    ready[1]=ready[2]=1;
+    for(int i=0;i<1000;++i){
+        g_bridge_focus=1;jvm_bridge_set_scene_active(1);
+        bridge_reconcile_sleep_locked(2);
+        assert(!sleeping[1]&&sleeping[2]);
+        g_bridge_focus=2;bridge_reconcile_sleep_locked(1);bridge_reconcile_sleep_locked(2);
+        assert(sleeping[1]&&!sleeping[2]);
+        jvm_bridge_set_scene_active(0);
+        assert(sleeping[1]&&sleeping[2]);
+        g_bridge_focus=3;ready[3]=0;
+        int old=calls;jvm_bridge_set_scene_active(0);assert(calls==old);
+        ready[3]=1;bridge_reconcile_sleep_locked(3);assert(sleeping[3]);
+        jvm_bridge_set_scene_active(1);assert(!sleeping[3]&&sleeping[1]&&sleeping[2]);
+        g_bridge_focus=0;bridge_reconcile_sleep_locked(3);assert(sleeping[3]);
+        jvm_bridge_set_scene_active(1);assert(sleeping[1]&&sleeping[2]&&sleeping[3]);
+    }
+    return 0;
+}
+'''
+        self.run_fixture(prelude+b[a:z]+main)
     def test_scoped_wiring(self):
         b=(ROOT/"J2MEEmulator/NativeBridge/jvm_bridge.c").read_text()
         f=b.split("void jvm_bridge_energy_checkpoint(JarBoxSession *s) {",1)[1].split("\n}",1)[0]

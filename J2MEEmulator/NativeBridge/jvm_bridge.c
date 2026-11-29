@@ -922,7 +922,7 @@ typedef struct JarBoxCpuThread {
     int kind, ready;
 #if defined(TREO_ENERGY_QOS) && TREO_ENERGY_QOS
     JarBoxEnergyWorker energy;
-    unsigned energy_init_pending;
+    unsigned energy_init_pending, energy_init_retry_checks;
     uint64_t energy_init_after_ns;
 #endif
 } JarBoxCpuThread;
@@ -963,9 +963,11 @@ void jvm_bridge_energy_checkpoint(JarBoxSession *s) {
         if (jarbox_session_phase(s)>=JARBOX_SESSION_STOPPING) return;
         uint64_t now=bridge_memory_clock();
         if (now && now<t->energy_init_after_ns) return;
+        if (!now && t->energy_init_retry_checks) { --t->energy_init_retry_checks; return; }
         t->energy_init_pending=0;
         if (energy_setup(t)<0) {
             t->energy_init_pending=1;
+            t->energy_init_retry_checks=16;
             t->energy_init_after_ns=now+UINT64_C(5000000000);
         }
     }
@@ -1018,6 +1020,7 @@ static void energy_begin(JarBoxCpuThread *t) {
     }
     if (energy_setup(t)<0) {
         t->energy_init_pending=1;
+        t->energy_init_retry_checks=16;
         t->energy_init_after_ns=bridge_memory_clock()+UINT64_C(5000000000);
         return;
     }
@@ -1850,8 +1853,11 @@ static int bridge_run_slot(JarBoxVMContext *slot, const char *midlet_jar_path) {
     const int cancelled = atomic_load_explicit(&slot->stop_requested, memory_order_acquire);
     if (!cancelled) {
         atomic_store_explicit(&slot->phase, BRIDGE_RUNNING, memory_order_release);
-        if (slot->jvm && slot->jvm->session)
+        if (slot->jvm && slot->jvm->session) {
             (void)jarbox_session_enter_foreground(slot->jvm->session);
+            if (jarbox_focus_visible(&g_bridge_focus)!=atomic_load_explicit(&slot->token,memory_order_acquire))
+                (void)jarbox_session_park(slot->jvm->session);
+        }
     }
     pthread_mutex_unlock(&g_bridge_lifecycle_lock);
     if (!cancelled)
