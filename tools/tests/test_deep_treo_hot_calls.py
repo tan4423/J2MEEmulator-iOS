@@ -86,6 +86,9 @@ class DeepTreoHotCallTest(unittest.TestCase):
         bridge=(ROOT/"J2MEEmulator/NativeBridge/jvm_bridge.c").read_text()
         self.assertIn("jvm_bridge_visit_running_vm_for_token(token, bridge_treo_snapshot, out)",bridge)
         swift=(ROOT/"J2MEEmulator/UI/GameViewController.swift").read_text()
-        self.assertIn("jvm_bridge_treo_snapshot_for_token(gameSessionToken, &treo)",swift)
+        self.assertIn("jvm_bridge_energy_status_for_token(gameSessionToken, &treo)",swift)
+        self.assertIn("jvm_bridge_visit_running_vm_for_token(token,bridge_energy_status_snapshot,out)",bridge)
+        visitor=bridge.split("static void bridge_energy_status_snapshot(",1)[1].split("\n}",1)[0]
+        self.assertIn("bridge_treo_snapshot(vm,arg);",visitor)
 if __name__=="__main__":
     unittest.main()
