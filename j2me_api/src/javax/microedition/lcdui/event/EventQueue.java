@@ -30,6 +30,7 @@ public class EventQueue implements Runnable {
     private boolean enabled;
     private boolean stopped;
     private Thread thread;
+    private long generation;
     // Set only while holding callbackLock, observed under queue.
     private Thread callbackThread;
 
@@ -38,8 +39,13 @@ public class EventQueue implements Runnable {
 
     public void postEvent(Event event) {
         if (immediate) {
+            final long submitted;
+            synchronized (queue) {
+                if (stopped) { event.recycle(); return; }
+                submitted = generation;
+            }
             synchronized (callbackLock) {
-                runCallback(event, false, true);
+                runCallback(event, false, true, submitted);
             }
             return;
         }
@@ -104,13 +110,14 @@ public class EventQueue implements Runnable {
         synchronized (queue) {
             enabled = false;
             stopped = true;
+            ++generation;
             Thread retiring = thread;
             queue.notifyAll();
             clearLocked();
             // A game callback may stop its own queue. Never wait on itself,
             // or on a worker waiting for the callback lock it currently owns.
             Thread caller = Thread.currentThread();
-            if (caller == retiring || caller == callbackThread) return;
+            if (caller != null && (caller == retiring || caller == callbackThread)) return;
             while ((retiring != null && thread == retiring) || callbackThread != null) {
                 try {
                     queue.wait();
@@ -125,10 +132,10 @@ public class EventQueue implements Runnable {
 
     // Caller holds callbackLock. Claim callback ownership and check stop
     // atomically, even when an event was dequeued just before stop.
-    private void runCallback(Event event, boolean paintOnly, boolean immediateAdmission) {
+    private void runCallback(Event event, boolean paintOnly, boolean immediateAdmission, long submitted) {
         Thread previous;
         synchronized (queue) {
-            if (stopped) {
+            if (stopped || submitted != generation) {
                 if (!paintOnly) {
                     try { if (!immediateAdmission) event.leaveQueue(); } finally { event.recycle(); }
                 }
@@ -158,6 +165,7 @@ public class EventQueue implements Runnable {
         try {
             for (;;) {
                 Event event;
+                long submitted;
                 synchronized (queue) {
                     while (enabled && queue.isEmpty()) {
                         try {
@@ -172,9 +180,10 @@ public class EventQueue implements Runnable {
                     }
                     if (!enabled) return;
                     event = queue.removeFirst();
+                    submitted = generation;
                 }
                 synchronized (callbackLock) {
-                    runCallback(event, false, false);
+                    runCallback(event, false, false, submitted);
                 }
             }
         } finally {
@@ -182,6 +191,7 @@ public class EventQueue implements Runnable {
                 if (thread == worker) {
                     enabled = false;
                     stopped = true;
+                    ++generation;
                     try { clearLocked(); } finally {
                         thread = null;
                         queue.notifyAll();
@@ -193,8 +203,13 @@ public class EventQueue implements Runnable {
 
     public void serviceRepaints(Event paintEvent) {
         if (immediate) return;
+        final long submitted;
+        synchronized (queue) {
+            if (stopped) return;
+            submitted = generation;
+        }
         synchronized (callbackLock) {
-            runCallback(paintEvent, true, false);
+            runCallback(paintEvent, true, false, submitted);
         }
     }
 }

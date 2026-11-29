@@ -53,6 +53,16 @@ public class QueueStress {
         await(self);q.stopProcessing();
         check(entered.get()==left.get(),"unbalanced event lifecycle");
         check(recycled.get()==entered.get()+300,"recycle count");
+        EventQueue.setImmediate(true);
+        q.startProcessing();
+        q.postEvent(new Probe(q::stopProcessing));
+        q.stopProcessing();
+        EventQueue.setImmediate(false);
+        q.startProcessing();
+        CountDownLatch resumed=new CountDownLatch(1);
+        q.postEvent(new Probe(resumed::countDown));await(resumed);
+        q.stopProcessing();
+        check(entered.get()==left.get(),"immediate event lifecycle");
         EventQueue a=new EventQueue(),b=new EventQueue();
         a.startProcessing(); b.startProcessing();
         a.stopProcessing();
