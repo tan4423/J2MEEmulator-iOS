@@ -102,6 +102,7 @@ static int wsa_init_done = 0;
 
 #include <stdint.h>
 #include "../../../../jvm/jarbox_net_lifecycle.h"
+#include "../../../../jvm/jarbox_apple_send.h"
 
 /* JARBOX_NET_LIFECYCLE_BEGIN: production POSIX registry; fixture compiles this block. */
 #if defined(__APPLE__) || defined(__linux__)
@@ -196,6 +197,14 @@ static int jarbox_net_owner_stopped(JarBoxSession *owner) {
 }
 static int jarbox_net_register(int fd) {
     if (fd < 0 || !jarbox_net_scope.owner) return fd;
+#if defined(__APPLE__)
+    if(jarbox_apple_prepare_send(fd)!=0) {
+        int saved=errno;
+        close(fd);
+        errno=saved;
+        return -1;
+    }
+#endif
     JarBoxNetFd *entry = malloc(sizeof(*entry));
     pthread_mutex_lock(&jarbox_net_lock);
     if (!entry || jarbox_net_owner_stopped(jarbox_net_scope.owner)) {
@@ -921,6 +930,10 @@ int mbedtls_net_send( void *ctx, const unsigned char *buf, size_t len )
 
     if( ret < 0 )
     {
+#if defined(__APPLE__)
+        if(errno==EAGAIN || errno==EWOULDBLOCK)
+            return MBEDTLS_ERR_SSL_WANT_WRITE;
+#endif
         if( net_would_block( ctx ) != 0 )
             return( MBEDTLS_ERR_SSL_WANT_WRITE );
 
@@ -962,8 +975,14 @@ int jarbox_net_send_slice(void *ctx,const unsigned char *buf,size_t len,uint32_t
     int fd=((mbedtls_net_context *)ctx)->fd;
     if(fd<0)return MBEDTLS_ERR_NET_INVALID_CONTEXT;
     if(!len)return 0;
+#if defined(__APPLE__)
+    // A ready descriptor is sent immediately. On Darwin a blocking
+    // send may still wait after poll (e.g. competing writer); the
+    // owned descriptor's SO_SNDTIMEO is the bounded safety net.
+#else
     int n=jarbox_net_send_ready(fd,buf,len);
     if(n!=MBEDTLS_ERR_SSL_WANT_WRITE || !timeout)return n;
+#endif
     struct pollfd p={fd,POLLOUT,0};
     int rc=poll(&p,1,timeout>INT_MAX?INT_MAX:(int)timeout);
     if(!rc || (rc<0 && errno==EINTR))return MBEDTLS_ERR_SSL_WANT_WRITE;

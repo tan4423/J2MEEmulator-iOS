@@ -26,6 +26,7 @@ PRE=r"""
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include "jarbox_net_lifecycle.h"
+#include "jarbox_apple_send.h"
 typedef struct {int fd;} mbedtls_net_context;
 """
 MAIN=r"""
