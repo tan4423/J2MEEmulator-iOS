@@ -39,20 +39,17 @@ struct JarBoxPowerEvidence {
     }
 }
 
-// Bounded disk journal, serialized by the recorder's utility queue.
+// Two full app runs, no size rotation within either run. Serial queue only.
 nonisolated final class JarBoxFlightStore {
     let directory: URL
-    let limit: Int
     private let fm = FileManager.default
     private var current: URL { directory.appendingPathComponent("current.log") }
     private var previous: URL { directory.appendingPathComponent("previous.log") }
-    init(directory: URL, limit: Int = 512 * 1024) {
-        self.directory = directory
-        self.limit = limit
-    }
-    func append(_ line: String, durable: Bool) throws {
-        let data = Data((line + "\n").utf8)
-        guard data.count <= limit else { throw CocoaError(.fileWriteOutOfSpace) }
+    init(directory: URL) { self.directory = directory }
+
+    // A killed/suspended process cannot reliably execute termination callbacks.
+    // On next launch atomically replace the old previous run with the old current.
+    func beginRun() throws {
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
         #if os(iOS)
         var folder = directory
@@ -60,11 +57,16 @@ nonisolated final class JarBoxFlightStore {
         values.isExcludedFromBackup = true
         try? folder.setResourceValues(values)
         #endif
-        let size = (try? fm.attributesOfItem(atPath: current.path)[.size] as? NSNumber)?.intValue ?? 0
-        if size > limit - data.count {
-            if fm.fileExists(atPath: previous.path) { try fm.removeItem(at: previous) }
-            try fm.moveItem(at: current, to: previous)
+        if fm.fileExists(atPath: current.path) {
+            let result = current.path.withCString { src in
+                previous.path.withCString { dst in rename(src, dst) }
+            }
+            guard result == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
         }
+    }
+    func append(_ line: String, durable: Bool) throws {
+        let data = Data((line + "\n").utf8)
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
         if !fm.fileExists(atPath: current.path) {
             #if os(iOS)
             let attributes: [FileAttributeKey: Any] = [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
@@ -81,15 +83,35 @@ nonisolated final class JarBoxFlightStore {
         try file.write(contentsOf: data)
         if durable { try file.synchronize() }
     }
-    func report(run: String? = nil) -> String {
-        let all = [previous, current].compactMap { url -> String? in
-            guard let data = try? Data(contentsOf: url), data.count <= limit else { return nil }
-            return String(decoding: data, as: UTF8.self)
-        }.joined()
-        guard let run else { return all }
-        let prefix = "run=\(run) "
-        let lines = all.split(separator: "\n").filter { $0.hasPrefix(prefix) }
-        return lines.isEmpty ? "" : lines.joined(separator: "\n") + "\n"
+    // Export on the same queue as append. Stream the two runs in bounded chunks.
+    func exportFile(prefix: String, includePrevious: Bool) throws -> URL {
+        let url = fm.temporaryDirectory.appendingPathComponent("JarBox-Flight-\(UUID().uuidString).txt")
+        guard fm.createFile(atPath: url.path, contents: nil) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        do {
+            let output = try FileHandle(forWritingTo: url)
+            defer { try? output.close() }
+            try output.write(contentsOf: Data(prefix.utf8))
+            let sources = includePrevious ? [("PREVIOUS APP RUN", previous), ("CURRENT APP RUN", current)] : [("CURRENT APP RUN", current)]
+            for (label, source) in sources {
+                try output.write(contentsOf: Data(("\n\n--- " + label + " ---\n").utf8))
+                guard fm.fileExists(atPath: source.path) else {
+                    try output.write(contentsOf: Data("unavailable\n".utf8))
+                    continue
+                }
+                let input = try FileHandle(forReadingFrom: source)
+                defer { try? input.close() }
+                while let chunk = try input.read(upToCount: 256 * 1024), !chunk.isEmpty {
+                    try output.write(contentsOf: chunk)
+                }
+            }
+            try output.synchronize()
+            return url
+        } catch {
+            try? fm.removeItem(at: url)
+            throw error
+        }
     }
     // Only these journal files. Never remove the parent directory or game data.
     func clear() throws {
@@ -134,6 +156,7 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
     private var build = "unknown"
     private var perf = "unknown"
     private var booted = false
+    private var storeReady = false
     private init() {
         let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
@@ -142,6 +165,7 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
     private func write(_ content: String, durable: Bool = true) {
         sequence &+= 1
         let line = "run=\(run) build=\(build) perf=\(perf) seq=\(sequence) epoch=\(Date().timeIntervalSince1970) " + content
+        guard storeReady else { writeFailures += 1; return }
         do { try store.append(line, durable: durable) }
         catch { writeFailures += 1 }
     }
@@ -154,29 +178,38 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
         queue.async {
             guard !self.booted else { return }
             self.booted = true
-            // Start a fresh log at each process launch, not each foreground.
-            // Rotation within this run still caps disk use at two files.
-            do { try self.store.clear() } catch { self.writeFailures += 1 }
+            // Preserve the whole last app run; never rotate during a run.
+            do { try self.store.beginRun(); self.storeReady = true }
+            catch { self.writeFailures += 1 }
             self.sequence = 0
             self.build = build
             self.perf = Bundle.main.object(forInfoDictionaryKey: "JarBoxPerfProfile") as? String ?? "unknown"
-            self.write("event=boot schema=1 device=\(model) ios=\(os) ram=\(ProcessInfo.processInfo.physicalMemory)")
+            self.write("event=boot schema=2 device=\(model) ios=\(os) ram=\(ProcessInfo.processInfo.physicalMemory)")
         }
     }
-    func export(extra: String, fullHistory: Bool = false, completion: @escaping @Sendable (String) -> Void) {
+    func combatSample(token: UInt64, line: String) {
+        queue.async {
+            self.write("event=combat_sample token=\(token) " + line, durable: false)
+        }
+    }
+    func export(extra: String, fullHistory: Bool = true, completion: @escaping @Sendable (URL?) -> Void) {
         queue.async {
             self.write("event=manual_export")
-            let scope = fullHistory ? "retained_history" : "current_run"
-            let header = "JarBox Flight Recorder v1\nexport_scope=\(scope) run=\(self.run)\nwrite_failures_this_run=\(self.writeFailures)\nphase: 1 STARTING, 2 RUNNING, 3 CLEANUP; CPU one core=100%; counters cumulative; gaps may be suspension\n\n"
-            let journal = self.store.report(run: fullHistory ? nil : self.run)
-            // The separate background report may belong to another process/build.
-            completion(extra + "\n\n--- Lifecycle journal ---\n" + header + journal)
+            let scope = fullHistory ? "previous_and_current" : "current_run"
+            let header = "JarBox Flight Recorder v2\nexport_scope=\(scope) run=\(self.run)\nwrite_failures_this_run=\(self.writeFailures) store_ready=\(self.storeReady ? 1 : 0)\ncombat=all observed canonical player samples; per token; gaps may be suspension\n"
+            do {
+                completion(try self.store.exportFile(prefix: extra + "\n\n" + header, includePrevious: fullHistory))
+            } catch {
+                self.writeFailures += 1
+                completion(nil)
+            }
         }
     }
     func clearHistory(completion: @escaping @Sendable (Bool) -> Void) {
         queue.async {
             do {
                 try self.store.clear()
+                self.storeReady = true
                 self.write("event=history_cleared")
                 completion(true)
             } catch {
@@ -185,6 +218,13 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
             }
         }
     }
+}
+
+// Copy the stack-backed native sample before returning to the game worker.
+@_cdecl("jarbox_flight_combat_sample")
+nonisolated func jarbox_flight_combat_sample(_ token: UInt64, _ line: UnsafePointer<CChar>?) {
+    guard token != 0, let line else { return }
+    JarBoxFlightRecorder.shared.combatSample(token: token, line: String(cString: line))
 }
 
 // Main-actor, process-wide diagnostic. No timer, background task or audio
@@ -633,15 +673,27 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
         let paired = abReport.isEmpty ? "" : "\n\n" + abReport
         return background + paired + "\n\nRecent lifecycle events (best effort):\n" + incidents.joined(separator: "\n")
     }
-    // Single user-facing log: live owner snapshots + bounded lifecycle journal
+    // Single user-facing log: live owner snapshots + full current/previous journal
     // + last scene transition evidence. No continuous sample timer.
     static func showLog(from controller: UIViewController, current: String) {
         guard controller.presentedViewController == nil else { return }
         let extra = current + "\n" + environmentLine("current") + "\n\n" + report()
-        JarBoxFlightRecorder.shared.export(extra: extra, fullHistory: false) { [weak controller] text in
+        JarBoxFlightRecorder.shared.export(extra: extra, fullHistory: true) { [weak controller] url in
             DispatchQueue.main.async {
-                guard let controller, controller.presentedViewController == nil else { return }
-                let activity = UIActivityViewController(activityItems: [text], applicationActivities: nil)
+                guard let controller, controller.presentedViewController == nil else {
+                    if let url { try? FileManager.default.removeItem(at: url) }
+                    return
+                }
+                guard let url else {
+                    let alert = UIAlertController(title: "Log export failed", message: "Unable to write the session report. Check available storage.", preferredStyle: .alert)
+                    alert.addAction(UIAlertAction(title: "OK", style: .default))
+                    controller.present(alert, animated: true)
+                    return
+                }
+                let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+                activity.completionWithItemsHandler = { _, _, _, _ in
+                    try? FileManager.default.removeItem(at: url)
+                }
                 activity.popoverPresentationController?.sourceView = controller.view
                 activity.popoverPresentationController?.sourceRect = CGRect(x: controller.view.bounds.midX, y: controller.view.bounds.midY, width: 1, height: 1)
                 controller.present(activity, animated: true)

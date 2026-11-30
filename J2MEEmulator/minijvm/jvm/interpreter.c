@@ -2917,6 +2917,13 @@ static void jbc_player_sample(Runtime *r,MethodInfo *method) {
     JBC_LOAD(fs_stamp,combat_fs.last);JBC_LOAD(bang_stamp,combat_bang.last);
 #undef JBC_LOAD
     jbc_record_locked(&s->combat_recorder,row);
+    /* The ring is only a live summary. Send every aggregate sample to the
+     * existing flight journal queue, with the immutable owner token. */
+    extern void jarbox_flight_combat_sample(uint64_t token,const char *line);
+    char line[1536]={0};size_t used=0;
+    jbc_row_text(line,sizeof(line),&used,"combat_sample",&row);
+    if(used && line[used-1]=='\n')line[used-1]=0;
+    jarbox_flight_combat_sample(r->jvm->session->token,line);
 }
 static inline void jbh_completed(Runtime *r,unsigned role) {
     if (!role || !r->jvm->session) return;
