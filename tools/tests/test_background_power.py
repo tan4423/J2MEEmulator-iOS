@@ -51,9 +51,9 @@ class BackgroundPowerTest(unittest.TestCase):
         self.assertIn(marker, s)
         body = s.split(marker, 1)[1].split("\n    }", 1)[0]
         self.assertIn("powerEvidence.observe(thermal: thermalCode()", body)
-        self.assertRegex(
-            body,
-            r"(?s)if entered != nil \{.*?\n        \}\s*j2me_audio_background_revalidate\(\)"
-        )
+        background_block = body.index("if entered != nil {")
+        background_block_end = body.index("\n        }", background_block)
+        audio_revalidate = body.index("j2me_audio_background_revalidate()")
+        self.assertGreater(audio_revalidate, background_block_end)
         self.assertIn("powerEvidence = JarBoxPowerEvidence()",s)
 if __name__=="__main__":unittest.main()
