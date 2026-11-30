@@ -133,7 +133,10 @@ int main(void) {
                      "void j2me_audio_background_revalidate(void) {"):
             body=audio.split(name,1)[1].split("\n}",1)[0]
             self.assertIn("NSProcessInfoThermalStateCritical",body)
-            self.assertIn("BG_AUDIO_THERMAL_CRITICAL",body)
+            if name == "static BOOL background_play_locked(void) {":
+                self.assertIn("BG_AUDIO_THERMAL_CRITICAL",body)
+            else:
+                self.assertIn("background_play_locked()",body)
         plist=plistlib.loads((ROOT/"J2MEEmulator/SupportingFiles/Info.plist").read_bytes())
         self.assertEqual(plist["UIBackgroundModes"],["audio"])
         scene=(ROOT/"J2MEEmulator/SceneDelegate.swift").read_text()
