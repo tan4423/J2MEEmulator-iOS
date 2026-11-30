@@ -3,94 +3,67 @@ package javax.microedition.media;
 import javax.microedition.lcdui.Display;
 
 /**
- * Silent compatibility player: zero-duration finite playback completes once
- * on the owner-local event queue. Infinite playback lasts until stopped.
+ * Silent compatibility backend. BasePlayer owns the standard J2ME lifecycle;
+ * only finite playback completion is synthesized on the existing event queue.
  * No media buffers, decoders, native handles, timers or extra threads.
  */
 public class SilentPlayer extends BasePlayer {
     private long generation;
     private boolean infinite;
 
-    public synchronized void realize() throws MediaException { super.realize(); }
-    public synchronized void prefetch() throws MediaException { super.prefetch(); }
-
     public synchronized void setLoopCount(int count) {
         super.setLoopCount(count);
         infinite = count == -1;
     }
 
-    public void start() throws MediaException {
-        final long ticket;
-        final boolean finite;
-        synchronized (this) {
-            prefetch();
-            if (state != PREFETCHED) return;
-            state = STARTED;
-            ticket = ++generation;
-            finite = !infinite;
-        }
-        try {
-            postEvent(PlayerListener.STARTED, Long.valueOf(0));
-        } finally {
-            if (finite) {
-                boolean current;
-                synchronized (this) { current = state == STARTED && generation == ticket; }
-                if (current) Display.postMediaCompletion(new Runnable() {
-                    public void run() { finish(ticket); }
-                });
-            }
+    public synchronized void start() throws MediaException {
+        long before = generation;
+        boolean alreadyStarted = state == STARTED;
+        super.start();
+        // STARTED listeners may stop/close/restart this player reentrantly.
+        // Only the still-current start is allowed to schedule completion.
+        if (!alreadyStarted && state == STARTED && generation == before && !infinite) {
+            final long ticket = ++generation;
+            Display.postMediaCompletion(new Runnable() {
+                public void run() { finish(ticket); }
+            });
         }
     }
 
     private void finish(long ticket) {
+        final long completionGeneration;
         synchronized (this) {
             if (state != STARTED || generation != ticket) return;
-            state = PREFETCHED;
-            ++generation;
+            completionGeneration = ++generation;
         }
-        postEvent(PlayerListener.END_OF_MEDIA, Long.valueOf(0));
-    }
 
-    public void complete() {
-        // No native completion is admitted; only the captured ticket ends playback.
-    }
-
-    public void stop() throws MediaException {
-        synchronized (this) {
-            if (state != STARTED) return;
-            ++generation;
-            state = PREFETCHED;
-        }
-        postEvent(PlayerListener.STOPPED, Long.valueOf(0));
-    }
-
-    public void deallocate() {
-        boolean stopped;
-        synchronized (this) {
-            stopped = state == STARTED;
-            if (!stopped && state != PREFETCHED) return;
-            ++generation;
-            state = REALIZED;
-        }
-        if (stopped) postEvent(PlayerListener.STOPPED, Long.valueOf(0));
-    }
-
-    public void close() {
-        boolean stopped;
-        synchronized (this) {
-            if (state == CLOSED) return;
-            stopped = state == STARTED;
-            ++generation;
-            state = CLOSED;
-        }
+        // Match BasePlayer's normal completion ordering: STOPPED, then
+        // END_OF_MEDIA. A listener that restarts/closes the player invalidates
+        // the old completion, preventing an event from leaking into new play.
         try {
-            if (stopped) postEvent(PlayerListener.STOPPED, Long.valueOf(0));
-        } finally {
-            postEvent(PlayerListener.CLOSED, null);
+            super.stop();
+        } catch (MediaException ignored) {
+            return;
         }
+
+        synchronized (this) {
+            if (generation != completionGeneration || state != PREFETCHED) return;
+        }
+        postEvent(PlayerListener.END_OF_MEDIA, Long.valueOf(TIME_UNKNOWN));
     }
 
-    protected long doGetDuration() { return 0; }
-    protected long doGetMediaTime() { return 0; }
-    protected long doSetMediaTime(long now) throws MediaException { return 0; }
+    public synchronized void stop() throws MediaException {
+        ++generation;
+        super.stop();
+    }
+
+    public synchronized void deallocate() {
+        ++generation;
+        super.deallocate();
+    }
+
+    public synchronized void close() {
+        ++generation;
+        super.close();
+    }
 }

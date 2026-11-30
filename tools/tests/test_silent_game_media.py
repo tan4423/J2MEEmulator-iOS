@@ -44,12 +44,12 @@ public class SilentMediaHarness {
         check(p.getState() == Player.STARTED && events.size() == 1);
         Display.drain();
         check(p.getState() == Player.PREFETCHED);
-        check(events.equals(Arrays.asList("started", "endOfMedia")));
-        check(p.getDuration() == 0 && p.getMediaTime() == 0);
+        check(events.equals(Arrays.asList("started", "stopped", "endOfMedia")));
+        check(p.getDuration() == Player.TIME_UNKNOWN && p.getMediaTime() == Player.TIME_UNKNOWN);
 
         events.clear();
         p.start(); p.stop(); p.start(); Display.drain();
-        check(events.equals(Arrays.asList("started", "stopped", "started", "endOfMedia")));
+        check(events.equals(Arrays.asList("started", "stopped", "started", "stopped", "endOfMedia")));
         events.clear();
         p.setLoopCount(-1); p.start(); Display.drain();
         check(p.getState() == Player.STARTED && events.equals(Arrays.asList("started")));
