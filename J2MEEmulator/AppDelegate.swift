@@ -14,17 +14,21 @@ import UserNotifications
     static let detailsAction = "jarbox.running.details"
     static var pendingDetails = false
     private static var lastSummary: String?
+    private static var generation: UInt64 = 0
 
     static func install(delegate: UNUserNotificationCenterDelegate) {
         let center = UNUserNotificationCenter.current()
         center.delegate = delegate
         let details = UNNotificationAction(identifier: detailsAction, title: "Chi tiết", options: [.foreground])
         center.setNotificationCategories([UNNotificationCategory(identifier: category, actions: [details], intentIdentifiers: [])])
-        center.requestAuthorization(options: [.alert]) { _, _ in }
+        center.requestAuthorization(options: [.alert]) { granted, error in
+            JarBoxFlightRecorder.shared.nativeSample("event=notification_authorization granted=\(granted ? 1 : 0) error=\(error == nil ? 0 : 1)")
+        }
         clear()
     }
 
     static func clear() {
+        generation &+= 1
         lastSummary = nil
         let center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(withIdentifiers: [identifier])
@@ -38,18 +42,36 @@ import UserNotifications
 
     static func publish(library: AppsListViewController) {
         let counts = library.backgroundRunningSummary()
-        let summary = counts.tabs > 0 ? "Game đang chạy · \(counts.games) game · \(counts.tabs) tab" : "Không có game đang chạy"
+        guard counts.tabs > 0 else { clear(); return }
+        let summary = "Game đang chạy · \(counts.games) game · \(counts.tabs) tab"
         guard summary != lastSummary else { return }
+        generation &+= 1
+        let requestGeneration = generation
         lastSummary = summary
         let center = UNUserNotificationCenter.current()
+        // Settings are evidence only; don't delay scheduling for this callback.
+        center.getNotificationSettings { settings in
+            JarBoxFlightRecorder.shared.nativeSample("event=notification_settings authorization=\(settings.authorizationStatus.rawValue) alert=\(settings.alertSetting.rawValue) lock_screen=\(settings.lockScreenSetting.rawValue) notification_center=\(settings.notificationCenterSetting.rawValue)")
+        }
         center.removePendingNotificationRequests(withIdentifiers: [identifier])
         center.removeDeliveredNotifications(withIdentifiers: [identifier])
         let content = UNMutableNotificationContent()
         content.title = "JarBox"
         content.body = summary
         content.categoryIdentifier = category
-        center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil)) { error in
-            if let error { NSLog("[JarBoxStatus] notification: %@", error.localizedDescription) }
+        content.interruptionLevel = .active
+        // Deliver after the transition. The OS owns this one-shot request.
+        // This is a status snapshot, not a background execution grant.
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)
+        center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)) { error in
+            let failed = error != nil
+            JarBoxFlightRecorder.shared.nativeSample("event=notification_scheduled ok=\(failed ? 0 : 1) games=\(counts.games) tabs=\(counts.tabs)")
+            if failed {
+                Task { @MainActor in
+                    guard generation == requestGeneration else { return }
+                    lastSummary = nil
+                }
+            }
         }
     }
 }
@@ -62,6 +84,16 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         JarBoxStatusNotification.install(delegate: self)
         return true
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        let status = notification.request.identifier == "jarbox.running.status"
+        Task { @MainActor in
+            // A scene returning active cancels pending status notifications.
+            completionHandler(status && UIApplication.shared.applicationState == .active ? [] : [.banner, .list])
+        }
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,

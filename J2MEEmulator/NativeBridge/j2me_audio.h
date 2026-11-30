@@ -29,6 +29,7 @@ int j2me_audio_background_start(void);
 void j2me_audio_background_set_volume(int percent);
 void j2me_audio_background_stop(void);
 void j2me_audio_background_revalidate(void);
+void j2me_audio_background_gc_checkpoint(void);
 JarBoxBackgroundAudioSnapshot j2me_audio_background_snapshot(void);
 
 /// Global emergency cleanup only; not used by ordinary game shutdown.

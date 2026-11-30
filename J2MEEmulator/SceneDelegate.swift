@@ -192,6 +192,11 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
             self.write("event=report_begin kind=\(kind)\n" + report + "\nevent=report_end kind=\(kind)")
         }
     }
+    func nativeSample(_ line: String) {
+        queue.async {
+            self.write(line, durable: false)
+        }
+    }
     func combatSample(token: UInt64, line: String) {
         queue.async {
             self.write("event=combat_sample token=\(token) " + line, durable: false)
@@ -230,6 +235,17 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
 nonisolated func jarbox_flight_combat_sample(_ token: UInt64, _ line: UnsafePointer<CChar>?) {
     guard token != 0, let line else { return }
     JarBoxFlightRecorder.shared.combatSample(token: token, line: String(cString: line))
+}
+
+@_cdecl("jarbox_flight_health_sample")
+nonisolated func jarbox_flight_health_sample(_ token: UInt64, _ line: UnsafePointer<CChar>?) {
+    guard token != 0, let line else { return }
+    JarBoxFlightRecorder.shared.nativeSample("event=health_gc_sample token=\(token) " + String(cString: line))
+}
+@_cdecl("jarbox_flight_audio_sample")
+nonisolated func jarbox_flight_audio_sample(_ line: UnsafePointer<CChar>?) {
+    guard let line else { return }
+    JarBoxFlightRecorder.shared.nativeSample(String(cString: line))
 }
 
 // Main-actor, process-wide diagnostic. No timer, background task or audio

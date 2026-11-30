@@ -13,6 +13,8 @@
 #include "jvm.h"
 #include "jvm_util.h"
 #include <stdio.h>
+#include <stdint.h>
+#include <time.h>
 
 // ============================================================
 // Audio session setup
@@ -47,6 +49,9 @@ static uint64_t g_background_routes, g_background_resets, g_background_failures;
 static uint64_t g_background_volume_changes;
 static int g_background_volume_percent=35;
 static BOOL g_background_volume_loaded;
+/* Shared process-wide cadence; GC workers only submit, never access AVFoundation. */
+static uint64_t g_audio_probe_next_ns;
+static unsigned g_audio_probe_pending;
 static NSString * const kBackgroundVolumeKey=@"jarbox.background.audio.volume.percent.v1";
 
 @class JarBoxBackgroundAudioDelegate;
@@ -452,6 +457,49 @@ void j2me_audio_background_revalidate(void) {
         // not periodic health polling.
         (void)background_retry_now_locked();
     }
+}
+/* Opportunistic check on an existing completed GC cycle. No extra thread,
+ * timer, wake request or attempt to override OS suspension/interruption.
+ * Only recover a silent player loss that follows previously successful play.
+ * Failed/exhausted startup keeps the bounded retry policy. */
+void j2me_audio_background_gc_checkpoint(void) {
+    if(jvm_bridge_scene_is_active()!=0)return;
+    uint64_t now=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+    uint64_t next=__atomic_load_n(&g_audio_probe_next_ns,__ATOMIC_RELAXED);
+    if(now<next || !__atomic_compare_exchange_n(&g_audio_probe_next_ns,&next,
+        now+UINT64_C(30000000000),0,__ATOMIC_RELAXED,__ATOMIC_RELAXED))return;
+    unsigned expected=0;
+    if(!__atomic_compare_exchange_n(&g_audio_probe_pending,&expected,1,0,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED))return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @synchronized ([AVAudioSession class]) {
+            if(jvm_bridge_scene_is_active()==0 && g_background_requested) {
+                BOOL playingBefore=g_background_player.isPlaying;
+                int reasonBefore=g_background_reason;
+                BOOL attempted=NO;
+                if(!playingBefore && reasonBefore==BG_AUDIO_PLAYING &&
+                   !g_background_retry_pending && !g_audio_interrupted && !g_audio_services_lost &&
+                   !g_background_route_suppressed && !g_background_thermal_suppressed &&
+                   jvm_bridge_background_audio_policy()==2 &&
+                   [NSProcessInfo processInfo].thermalState!=NSProcessInfoThermalStateCritical) {
+                    attempted=YES;
+                    g_audio_session_ready=NO;
+                    background_release_player_locked(BG_AUDIO_FAILED);
+                    (void)background_retry_now_locked();
+                }
+                extern void jarbox_flight_audio_sample(const char *line);
+                char line[512];
+                snprintf(line,sizeof(line),
+                    "event=audio_probe monotonic_ms=%llu requested=%d before_playing=%d before_reason=%d attempted=%d playing=%d reason=%d interrupted=%d retry_pending=%d retry_attempts=%u failures=%llu starts=%llu stops=%llu",
+                    (unsigned long long)(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)/UINT64_C(1000000)),
+                    (int)g_background_requested,(int)playingBefore,reasonBefore,(int)attempted,
+                    (int)g_background_player.isPlaying,g_background_reason,(int)g_audio_interrupted,
+                    (int)g_background_retry_pending,g_background_retry_attempts,
+                    (unsigned long long)g_background_failures,(unsigned long long)g_background_starts,(unsigned long long)g_background_stops);
+                jarbox_flight_audio_sample(line);
+            }
+        }
+        __atomic_store_n(&g_audio_probe_pending,0,__ATOMIC_RELEASE);
+    });
 }
 JarBoxBackgroundAudioSnapshot j2me_audio_background_snapshot(void) {
     JarBoxBackgroundAudioSnapshot out={0};

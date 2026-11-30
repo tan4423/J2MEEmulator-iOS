@@ -776,6 +776,26 @@ s32 _gc_thread_run(void *para) {
             if (gcResult < 0)
                 __atomic_fetch_add(&metrics->gc_worker_aborts, 1, __ATOMIC_RELAXED);
             treo_diag_gc_cycle_end();
+            /* GC already runs for every owner, even while login/world is absent.
+             * This is diagnostic sampling only; do not change its cadence. */
+            extern void j2me_audio_background_gc_checkpoint(void);
+            extern void jarbox_flight_health_sample(uint64_t token,const char *line);
+            j2me_audio_background_gc_checkpoint();
+            uint64_t health_now=jbh_now_ns();
+            if(health_now && health_now>=metrics->health_gc_sample_next_ns) {
+                metrics->health_gc_sample_next_ns=health_now+UINT64_C(30000000000);
+                JarBoxGameHealth *h=&metrics->game_health;
+                char health_line[768];
+#define JGC_U(field) (unsigned long long)__atomic_load_n(&h->field,__ATOMIC_RELAXED)
+                snprintf(health_line,sizeof(health_line),
+                    "monotonic_ms=%llu profile=%u world=%llu auto=%llu ready=%llu blocked=%llu service=%llu rx=%llu tx=%llu rx_terminal=%llu tx_terminal=%llu conn_ok=%llu conn_fail=%llu map_stamp=%llu loading_on=%llu loading_off=%llu",
+                    (unsigned long long)(health_now/UINT64_C(1000000)),h->profile,
+                    JGC_U(world_ticks),JGC_U(auto_calls),JGC_U(auto_gate_ready.count),JGC_U(auto_gate_blocked.count),
+                    JGC_U(combat_service_return.count),JGC_U(rx_ops),JGC_U(tx_ops),JGC_U(rx_terminal.count),JGC_U(tx_terminal.count),
+                    JGC_U(connects_ok),JGC_U(connects_failed),JGC_U(map_id.last),JGC_U(map_loading_on.last),JGC_U(map_loading_off.last));
+#undef JGC_U
+                jarbox_flight_health_sample(jvm->session->token,health_line);
+            }
 #if defined(TREO_GC_PHASE_DIAG) && TREO_GC_PHASE_DIAG && defined(TREO_IOS_GAME_JIT) && __JVM_OS_IOS__
             jarbox_gc_phase_publish(&metrics->gc_phase,&phaseCycle,gcResult<0);
 #endif

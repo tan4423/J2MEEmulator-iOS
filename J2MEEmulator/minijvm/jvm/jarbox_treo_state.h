@@ -66,6 +66,7 @@ typedef struct JarBoxTreoState {
     JarBoxBackgroundTrace background_trace;
     JarBoxGameHealth game_health;
     JarBoxCombatRecorder combat_recorder;
+    uint64_t health_gc_sample_next_ns; // only GC owner writes
     JarBoxBackgroundTrace health_world_trace, health_auto_trace;
     uint64_t int_leaf_fast_calls; // batched count, all modes, per JVM
     uint64_t array_lookup_mode1_calls; // mode-1 candidate successes, batch 64
