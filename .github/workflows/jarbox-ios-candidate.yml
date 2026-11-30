@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 543ae61a14d47384ac92d95b150e52936c9c80ab
+          ref: 9d9ae556e9b7074fb464a8bb4724919fd474cb14
           persist-credentials: false
       - uses: actions/setup-java@v4
         with:
@@ -39,7 +39,7 @@ jobs:
         run: python3 tools/run_ios_candidate_ci.py --configuration "$CONFIGURATION"
       - uses: actions/upload-artifact@v4
         with:
-          name: jarbox-ios-${{ env.CONFIGURATION }}-543ae61a14d47384ac92d95b150e52936c9c80ab
+          name: jarbox-ios-${{ env.CONFIGURATION }}-9d9ae556e9b7074fb464a8bb4724919fd474cb14
           path: |
             J2ME-Treo-jar-cpu-audit-unsigned.ipa
             JarBox-symbols.zip
