@@ -469,15 +469,16 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
         if entered != nil {
             powerEvidence.observe(thermal: thermalCode(), lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
         }
-        // No restart on power/thermal changes. Native revalidation stops
-        // optional playback at critical heat, without touching any JVM.
-        if thermalCode() == 3 { j2me_audio_background_revalidate() }
+        // Revalidate on both Low Power Mode and thermal transitions. Native
+        // policy preserves critical-thermal suppression and retries on recovery.
+        j2me_audio_background_revalidate()
     }
     private static func audioLine(_ name: String, _ a: JarBoxBackgroundAudioSnapshot) -> String {
         let state = "requested=\(a.requested),playing=\(a.playing),interrupted=\(a.interrupted),policy=\(a.policy),reason=\(a.reason)"
         let counts = "starts=\(a.starts),stops=\(a.stops),interruptions=\(a.interruptions),route_changes=\(a.route_changes),media_resets=\(a.media_resets),failures=\(a.failures)"
         let volume = "volume_percent=\(a.volume_percent),player_volume_percent=\(a.player_volume_percent),volume_changes=\(a.volume_changes)"
-        return "audio_\(name):" + state + "," + counts + "," + volume
+        let recovery = "retry_pending=\(a.retry_pending),retry_attempts=\(a.retry_attempts),retry_total=\(a.retry_total),suspended_deactivations=\(a.suspended_deactivations),resume_without_should_resume=\(a.resume_without_should_resume),route_suppressed=\(a.route_suppressed),thermal_suppressed=\(a.thermal_suppressed),session_ready=\(a.session_ready),session_category=\(a.session_category),last_error_stage=\(a.last_error_stage),last_error_code=\(a.last_error_code)"
+        return "audio_\(name):" + state + "," + counts + "," + recovery + "," + volume
     }
     private static var build: String {
         Bundle.main.object(forInfoDictionaryKey: "JarBoxBuildCommit") as? String ?? "unknown"
@@ -685,6 +686,9 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         j2me_render_set_2d_scene_active(0)
         activeGameViewController?.sceneSuspendGameInput()
         jvm_bridge_set_scene_active(0)
+        // An activation failure before the scene became inactive could not
+        // schedule a retry; reconcile now, before didEnterBackground.
+        j2me_audio_background_revalidate()
         updateSpringboardSceneActivity(false)
     }
 

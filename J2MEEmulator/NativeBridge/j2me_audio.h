@@ -19,7 +19,9 @@ void j2me_audio_stop_for_vm(MiniJVM *vm);
 typedef struct {
     int requested, playing, interrupted, policy, reason;
     int volume_percent, player_volume_percent; // player=-1 if absent
-    uint64_t volume_changes;
+    int retry_pending, retry_attempts, route_suppressed, thermal_suppressed;
+    int session_ready, session_category, last_error_stage, last_error_code;
+    uint64_t volume_changes, retry_total, suspended_deactivations, resume_without_should_resume;
     uint64_t starts, stops, interruptions, route_changes, media_resets, failures;
 } JarBoxBackgroundAudioSnapshot;
 int j2me_audio_background_start(void);
