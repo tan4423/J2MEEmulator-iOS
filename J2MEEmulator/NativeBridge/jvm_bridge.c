@@ -1214,6 +1214,29 @@ int jvm_bridge_health_snapshot_for_token(uint64_t token,JarBoxGameHealth *out) {
     (void)token;return 0;
 #endif
 }
+#if __JVM_OS_IOS__
+typedef struct { JarBoxCombatRecorder *copy; int ok; } BridgeCombatCopy;
+static void bridge_combat_copy(MiniJVM *vm,void *arg) {
+    BridgeCombatCopy *p=arg;
+    JarBoxTreoState *s=&vm->session->treo_state;
+    if(s->game_health.exact_nick && s->game_health.profile==2)
+        p->ok=jbc_copy(&s->combat_recorder,p->copy);
+}
+#endif
+int jvm_bridge_combat_report_for_token(uint64_t token,char *out,size_t cap) {
+    if(!out||!cap)return 0;
+    out[0]=0;
+#if __JVM_OS_IOS__
+    JarBoxCombatRecorder *copy=calloc(1,sizeof(*copy));
+    if(!copy)return 0;
+    BridgeCombatCopy p={copy,0};
+    int ok=jvm_bridge_visit_running_vm_for_token(token,bridge_combat_copy,&p) && p.ok;
+    if(ok)jbc_report(copy,out,cap);
+    free(copy);return ok;
+#else
+    (void)token;return 0;
+#endif
+}
 const char *jvm_bridge_flight_hot_text(const JarBoxFlightSlot *slot) {
     return slot ? slot->hot_rows : "";
 }

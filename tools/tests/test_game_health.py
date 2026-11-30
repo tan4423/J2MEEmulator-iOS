@@ -10,6 +10,7 @@ C=r"""
 #include <assert.h>
 #include "jarbox_cpu_window.h"
 #include "jarbox_background_trace.h"
+#include "jarbox_combat_recorder.h"
 int main(void) {
     JarBoxGameHealth a={.profile=2},b={.profile=1};
     unsigned tick=jbh_role("Class_hac","a","()V");
@@ -100,6 +101,32 @@ int main(void) {
     jarbox_background_note_interval(&tr,220,0);
     assert(jarbox_background_end(&tr,230,&out));
     assert(out.samples==3 && out.max_gap_ns==100);
+    jbh_combat_call(&observed,JBH_COMBAT_AUTO_A,2266,1,-1,200);
+    jbh_combat_call(&observed,JBH_COMBAT_AUTO_N,2793,1,-1,201);
+    jbh_combat_call(&observed,JBH_COMBAT_AUTO_A,2209,1,0,202);
+    jbh_combat_call(&unknown,JBH_COMBAT_AUTO_A,2266,1,-1,203);
+    assert(observed.combat_auto_a.count==1 && observed.combat_auto_n.count==1);
+    assert(observed.combat_e4_blocked.count==1 && !unknown.combat_auto_a.count);
+    JarBoxCombatRecorder rec={0},copy={0};
+    JarBoxCombatRow row={.ms=10000,.world=100,.ready=10,.service=5,.valid=JBC_S6|JBC_FA,.refs=JBC_FA};
+    assert(jbc_begin(&rec,row.ms));jbc_record_locked(&rec,row);
+    assert(!jbc_begin(&rec,row.ms+100));
+    for(int k=1;k<=7;k++) {
+        row.ms+=10000;row.world+=100;row.ready+=10;
+        assert(jbc_begin(&rec,row.ms));jbc_record_locked(&rec,row);
+    }
+    assert(jbc_duration(&rec.active)==70000 && rec.longest.valid);
+    row.ms+=10000;row.service++;
+    assert(jbc_begin(&rec,row.ms));jbc_record_locked(&rec,row);
+    assert(!rec.active.valid && rec.incidents_total==1 && rec.longest.closed);
+    for(unsigned k=0;k<JBC_ROWS+3;k++) {
+        row.ms+=10000;row.service++;
+        assert(jbc_begin(&rec,row.ms));jbc_record_locked(&rec,row);
+    }
+    assert(jbc_copy(&rec,&copy) && copy.incidents_total==1 && copy.longest.closed);
+    char report[100000];jbc_report(&copy,report,sizeof(report));
+    assert(strstr(report,"JARBOX_COMBAT_RECORDER") && strstr(report,"quiet_ms=70000"));
+    assert(!strstr(report,"TRUNCATED"));
     return 0;
 }
 """

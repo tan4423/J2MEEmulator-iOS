@@ -1545,6 +1545,15 @@ class GameViewController: UIViewController {
         if jvm_bridge_health_snapshot_for_token(gameSessionToken, &health) != 0 {
             lines.append(JarBoxBackgroundDiagnostics.healthEvents(health, scope: "live_cumulative"))
         } else { lines.append("health_events_live=unavailable") }
+        if health.exact_nick != 0 {
+            var combat = [CChar](repeating: 0, count: 100_000)
+            let ok = combat.withUnsafeMutableBufferPointer { buffer in
+                jvm_bridge_combat_report_for_token(gameSessionToken, buffer.baseAddress, buffer.count)
+            }
+            if ok != 0 {
+                lines.append(combat.withUnsafeBufferPointer { String(cString: $0.baseAddress!) })
+            } else { lines.append("combat_recorder=unavailable_or_busy") }
+        }
         lines.append("CPU 100%=one logical core; process includes all tabs; counters cumulative.")
         return lines.joined(separator: "\n")
     }

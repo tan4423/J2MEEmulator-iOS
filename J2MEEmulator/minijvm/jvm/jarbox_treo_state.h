@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "jarbox_background_trace.h"
 #include "jarbox_game_health.h"
+#include "jarbox_combat_recorder.h"
 #include "jarbox_ninja_core_policy.h"
 #include "jarbox_hotspot.h"
 #include "jarbox_core_aba.h"
@@ -64,6 +65,7 @@ typedef struct JarBoxTreoState {
     JarBoxHotspot hotspot; // diagnostic table, per session; zero initialized
     JarBoxBackgroundTrace background_trace;
     JarBoxGameHealth game_health;
+    JarBoxCombatRecorder combat_recorder;
     JarBoxBackgroundTrace health_world_trace, health_auto_trace;
     uint64_t int_leaf_fast_calls; // batched count, all modes, per JVM
     uint64_t array_lookup_mode1_calls; // mode-1 candidate successes, batch 64

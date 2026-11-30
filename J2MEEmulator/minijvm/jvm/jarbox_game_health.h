@@ -6,7 +6,7 @@
 /* Observations only. Roles are class metadata, not authorization to alter
  * game code. Exact archive profile is checked per owner before counting. */
 enum { JBH_WORLD=1, JBH_AUTO_CALLER=2, JBH_SCREEN_CALLER=3,
-       JBH_CHARACTER=4, JBH_QUEUE=5, JBH_ROUTE=6, JBH_MAP_WAIT=7, JBH_STONE_SUBMIT=8, JBH_STONE_REPLY=9 };
+       JBH_CHARACTER=4, JBH_QUEUE=5, JBH_ROUTE=6, JBH_MAP_WAIT=7, JBH_STONE_SUBMIT=8, JBH_STONE_REPLY=9, JBH_COMBAT_SERVICE=10, JBH_COMBAT_AUTO_A=11, JBH_COMBAT_AUTO_N=12 };
 /* Fixed per-owner ledger: last packs monotonic ms and signed 16-bit value.
  * Counts and latest timestamps are independent atomic observations. */
 typedef struct { uint64_t count,last; } JarBoxHealthEvent;
@@ -33,7 +33,7 @@ static inline void jbh_latency(JarBoxLatencyHistogram *h,uint64_t end,uint64_t s
     while(i<JBH_LATENCY_BUCKETS-1&&elapsed>(uint64_t)limits[i]*1000)i++;
     __atomic_fetch_add(&h->bins[i],1,__ATOMIC_RELAXED);
 }
-#define JBH_EVENTS(X) X(stone_s0) X(stone_s1) X(stone_s2) X(stone_s3) X(stone_ready_flag) X(auto_mode) X(map_id) X(route_on) X(route_off) X(map_loading_on) X(map_loading_off) X(route_begin) X(route_ok) X(route_fail) X(route_exception) X(map_wait_begin) X(map_wait_end) X(stone_submit_begin) X(stone_submit_end) X(stone_reply_begin) X(stone_reply_ok) X(stone_reply_fail) X(stone_reply_exception) X(rx_timeout) X(rx_terminal) X(tx_terminal) X(connect_failure) X(rx_wait_long) X(rx_resume_ms) X(gc_gate_ms) X(auto_gate_ready) X(auto_gate_blocked) X(auto_gate_exception) X(auto_strategy_exception) X(skill_q_return) X(skill_q_exception)
+#define JBH_EVENTS(X) X(stone_s0) X(stone_s1) X(stone_s2) X(stone_s3) X(stone_ready_flag) X(auto_mode) X(map_id) X(route_on) X(route_off) X(map_loading_on) X(map_loading_off) X(route_begin) X(route_ok) X(route_fail) X(route_exception) X(map_wait_begin) X(map_wait_end) X(stone_submit_begin) X(stone_submit_end) X(stone_reply_begin) X(stone_reply_ok) X(stone_reply_fail) X(stone_reply_exception) X(rx_timeout) X(rx_terminal) X(tx_terminal) X(connect_failure) X(rx_wait_long) X(rx_resume_ms) X(gc_gate_ms) X(auto_gate_ready) X(auto_gate_blocked) X(auto_gate_exception) X(auto_strategy_exception) X(skill_q_return) X(skill_q_exception) X(combat_service_return) X(combat_service_exception) X(combat_auto_a) X(combat_auto_n) X(combat_direct_exception) X(combat_e4_ready) X(combat_e4_blocked) X(combat_e4_exception) X(combat_fs) X(combat_bang)
 typedef struct {
     unsigned profile, exact_nick;
     uint64_t world_ticks, screen_updates, auto_calls, character_updates, queue_calls;
@@ -67,9 +67,13 @@ static inline void jbh_delay(JarBoxHealthEvent *e,uint64_t end_ns,uint64_t start
     uint64_t ms=(end_ns-start_ns)/1000000;
     if(ms)jbh_mark(e,end_ns/1000000,(int)(ms>32767?32767:ms));
 }
-enum { JBH_F_STONE=1, JBH_F_STONE_FLAG, JBH_F_AUTO, JBH_F_MAP, JBH_F_ROUTE, JBH_F_LOADING };
+enum { JBH_F_STONE=1, JBH_F_STONE_FLAG, JBH_F_AUTO, JBH_F_MAP, JBH_F_ROUTE, JBH_F_LOADING, JBH_F_FS, JBH_F_BANG };
 static inline unsigned jbh_field_role(const char *cl,const char *n,const char *d) {
     if(!cl||!n||!d)return 0;
+    if(!strcmp(cl,"Class_hpa")&&!strcmp(d,"Z")) {
+        if(!strcmp(n,"a5"))return JBH_F_FS;
+        if(!strcmp(n,"c5"))return JBH_F_BANG;
+    }
     if(!strcmp(cl,"Class_hbd")) {
         if(!strcmp(n,"s")&&!strcmp(d,"I"))return JBH_F_STONE;
         if(!strcmp(n,"r")&&!strcmp(d,"Z"))return JBH_F_STONE_FLAG;
@@ -97,6 +101,8 @@ static inline void jbh_field_note(JarBoxGameHealth *h,unsigned role,int value,ui
         case JBH_F_MAP:e=&h->map_id;break;
         case JBH_F_ROUTE:e=value?&h->route_on:&h->route_off;data=pc;break;
         case JBH_F_LOADING:e=value?&h->map_loading_on:&h->map_loading_off;data=pc;break;
+        case JBH_F_FS:e=&h->combat_fs;break;
+        case JBH_F_BANG:e=&h->combat_bang;break;
     }
     if(e)jbh_mark(e,ms,data);
 }
@@ -119,7 +125,10 @@ static inline unsigned jbh_role(const char *cl,const char *name,const char *desc
         if (profile) role=JBH_QUEUE;
     }
     if(!role) {
-        if(!strcmp(cl,"Class_hii")&&!strcmp(name,"k4")&&!strcmp(desc,"(I)Z"))role=JBH_ROUTE;
+        if(!strcmp(cl,"Class_hgh")&&!strcmp(name,"a")&&!strcmp(desc,"(LClass_hjf;LClass_hjf;I)V"))role=JBH_COMBAT_SERVICE;
+        else if(!strcmp(cl,"Class_hf")&&!strcmp(name,"a")&&!strcmp(desc,"(IIZ)V"))role=JBH_COMBAT_AUTO_A;
+        else if(!strcmp(cl,"Class_hf")&&!strcmp(name,"n")&&!strcmp(desc,"()V"))role=JBH_COMBAT_AUTO_N;
+        else if(!strcmp(cl,"Class_hii")&&!strcmp(name,"k4")&&!strcmp(desc,"(I)Z"))role=JBH_ROUTE;
         else if(!strcmp(cl,"Class_hnf")&&!strcmp(name,"c")&&!strcmp(desc,"(I)V"))role=JBH_MAP_WAIT;
         else if(!strcmp(cl,"Class_hbd")&&!strcmp(name,"o")&&!strcmp(desc,"([LClass_hzb;)Z"))role=JBH_STONE_SUBMIT;
         else if(!strcmp(cl,"Class_hbd")&&!strcmp(name,"h")&&!strcmp(desc,"(LClass_bk;)Z"))role=JBH_STONE_REPLY;
@@ -155,6 +164,15 @@ static inline void jbh_nick_call_observe(JarBoxGameHealth *h,unsigned tag,unsign
         value=normal?0:-1;
     }
     if(event)jbh_mark(event,ms,value);
+}
+static inline void jbh_combat_call(JarBoxGameHealth *h,unsigned kind,unsigned pc,int normal,int result,uint64_t ms) {
+    if(!h->exact_nick || h->profile!=2)return;
+    JarBoxHealthEvent *e=NULL;
+    if((kind==JBH_COMBAT_AUTO_A&&pc==2266)||(kind==JBH_COMBAT_AUTO_N&&pc==2793))
+        e=normal?(kind==JBH_COMBAT_AUTO_A?&h->combat_auto_a:&h->combat_auto_n):&h->combat_direct_exception;
+    else if(kind==JBH_COMBAT_AUTO_A&&pc==2209)
+        e=!normal?&h->combat_e4_exception:result==0?&h->combat_e4_blocked:result==1?&h->combat_e4_ready:NULL;
+    if(e)jbh_mark(e,ms,normal?result:-1);
 }
 static inline void jbh_note(JarBoxGameHealth *h,unsigned role) {
     uint64_t *counter=NULL;

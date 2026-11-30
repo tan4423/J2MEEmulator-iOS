@@ -228,7 +228,12 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
             ("auto_gate_exception",h.auto_gate_exception),
             ("auto_strategy_exception",h.auto_strategy_exception),
             ("skill_q_return",h.skill_q_return),
-            ("skill_q_exception",h.skill_q_exception)]
+            ("skill_q_exception",h.skill_q_exception),
+            ("combat_service_return",h.combat_service_return),("combat_service_exception",h.combat_service_exception),
+            ("combat_auto_a",h.combat_auto_a),("combat_auto_n",h.combat_auto_n),
+            ("combat_direct_exception",h.combat_direct_exception),("combat_e4_ready",h.combat_e4_ready),
+            ("combat_e4_blocked",h.combat_e4_blocked),("combat_e4_exception",h.combat_e4_exception),
+            ("combat_fs",h.combat_fs),("combat_bang",h.combat_bang)]
         func render(_ pairs: [(String, JarBoxHealthEvent)]) -> String {
             pairs.map { name, e in
                 let last = e.last == 0 ? "unobserved" : "\(e.last >> 16):\(Int16(bitPattern: UInt16(truncatingIfNeeded: e.last)))"

@@ -2857,6 +2857,67 @@ static inline int jarbox_try_ref_leaf(MethodInfo *method, Runtime *caller) {
 #include "jarbox_desktop_headless.h"
 #endif
 #if __JVM_OS_IOS__
+/* Receiver is rooted on the running Java stack. Only sample canonical player;
+ * do not dereference nested mutable references or retain heap pointers. */
+static FieldInfo *jbc_field(JClass *cl,const char *name,const char *desc,int is_static) {
+    if(!cl || cl->status<CLASS_STATUS_PREPARED)return NULL;
+    for(int k=0;k<cl->fieldPool.field_used;k++) {
+        FieldInfo *f=&cl->fieldPool.field[k];
+        if(!!(f->access_flags&ACC_STATIC)==is_static && utf8_equals_c(f->name,name) &&
+           utf8_equals_c(f->descriptor,desc))return f;
+    }
+    return NULL;
+}
+static void jbc_player_sample(Runtime *r,MethodInfo *method) {
+    if(!r->jvm->session || r->thrd_info->is_stop ||
+       (method->game_health_role&15u)!=JBH_CHARACTER || method->is_static)return;
+    JarBoxTreoState *s=&r->jvm->session->treo_state;
+    JarBoxGameHealth *h=&s->game_health;
+    if(!h->exact_nick || h->profile!=2 || jbh_owned_role(h,method->game_health_role)!=JBH_CHARACTER)return;
+    uint64_t ms=jbh_now_ns()/UINT64_C(1000000);
+    if(!jbc_due(&s->combat_recorder,ms))return;
+    JClass *cl=method->_this_class;
+    Instance *actor=localvar_getRefer(r->localvar,0);
+    if(!actor || actor->mb.type!=MEM_TYPE_INS || actor->mb.clazz!=cl || !cl->field_static)return;
+    FieldInfo *canonical=jbc_field(cl,"a6","LClass_hda;",1);
+    if(!canonical || getFieldRefer(getStaticFieldPtr(canonical))!=actor)return;
+    if(!jbc_begin(&s->combat_recorder,ms))return;
+    JarBoxCombatRow row={.ms=ms,.mode=jarbox_treo_mode_get(s)};
+    FieldInfo *f;
+#define JBC_READ_INT(n,member,bit) do { \
+    f=jbc_field(cl,n,"I",0); \
+    if(f && f->offset_instance>=0 && cl->field_instance_len>=(s32)sizeof(s32) && \
+       f->offset_instance<=cl->field_instance_len-(s32)sizeof(s32)) { \
+        row.member=(s32)getFieldInt(getInstanceFieldPtr(actor,f));row.valid|=bit; \
+    } \
+} while(0)
+#define JBC_READ_REF(n,d,bit) do { \
+    f=jbc_field(cl,n,d,0); \
+    if(f && f->offset_instance>=0 && cl->field_instance_len>=(s32)sizeof(__refer) && \
+       f->offset_instance<=cl->field_instance_len-(s32)sizeof(__refer)) { \
+        row.valid|=bit;if(getFieldRefer(getInstanceFieldPtr(actor,f)))row.refs|=bit; \
+    } \
+} while(0)
+    JBC_READ_INT("s6",s6,JBC_S6);JBC_READ_INT("o",o,JBC_O);
+    JBC_READ_INT("aa",hp,JBC_HP);JBC_READ_INT("j",x,JBC_X);JBC_READ_INT("k",y,JBC_Y);
+    JBC_READ_REF("fa","LClass_hsh;",JBC_FA);JBC_READ_REF("ez","LClass_hd;",JBC_EZ);
+    JBC_READ_REF("cs","LClass_hze;",JBC_CS);JBC_READ_REF("cw","LClass_hda;",JBC_CW);
+    JBC_READ_REF("ca","LClass_hnh;",JBC_CA);
+#undef JBC_READ_INT
+#undef JBC_READ_REF
+#define JBC_LOAD(dst,src) row.dst=__atomic_load_n(&h->src,__ATOMIC_RELAXED)
+    JBC_LOAD(world,world_ticks);JBC_LOAD(auto_calls,auto_calls);
+    JBC_LOAD(ready,auto_gate_ready.count);JBC_LOAD(blocked,auto_gate_blocked.count);
+    JBC_LOAD(service,combat_service_return.count);JBC_LOAD(direct_a,combat_auto_a.count);
+    JBC_LOAD(direct_n,combat_auto_n.count);JBC_LOAD(q,skill_q_return.count);
+    JBC_LOAD(e4_blocked,combat_e4_blocked.count);JBC_LOAD(rx,rx_ops);JBC_LOAD(tx,tx_ops);
+    JBC_LOAD(terminal,rx_terminal.count);JBC_LOAD(tx_error,tx_terminal.count);
+    JBC_LOAD(conn_ok,connects_ok);JBC_LOAD(conn_fail,connects_failed);
+    JBC_LOAD(map_stamp,map_id.last);JBC_LOAD(loading_on,map_loading_on.last);JBC_LOAD(loading_off,map_loading_off.last);
+    JBC_LOAD(fs_stamp,combat_fs.last);JBC_LOAD(bang_stamp,combat_bang.last);
+#undef JBC_LOAD
+    jbc_record_locked(&s->combat_recorder,row);
+}
 static inline void jbh_completed(Runtime *r,unsigned role) {
     if (!role || !r->jvm->session) return;
     JarBoxTreoState *s=&r->jvm->session->treo_state;
@@ -2870,7 +2931,8 @@ static inline void jbh_after_call(Runtime *r,MethodInfo *caller,int ret) {
     unsigned tag=caller->game_health_role;
     if(!(tag&15u) || !r->jvm->session || r->thrd_info->is_stop) return;
     unsigned kind=tag&15u;
-    if(kind!=JBH_AUTO_CALLER && kind!=JBH_SCREEN_CALLER && kind!=JBH_CHARACTER)return;
+    if(kind!=JBH_AUTO_CALLER && kind!=JBH_SCREEN_CALLER && kind!=JBH_CHARACTER &&
+       kind!=JBH_COMBAT_AUTO_A && kind!=JBH_COMBAT_AUTO_N)return;
     CodeAttribute *ca=caller->converted_code;
     if(!ca || !ca->code)return;
     uintptr_t pc=(uintptr_t)r->pc, base=(uintptr_t)ca->code;
@@ -2884,6 +2946,13 @@ static inline void jbh_after_call(Runtime *r,MethodInfo *caller,int ret) {
             boolean_result=r->stack->sp[-1].ivalue;
         jbh_nick_call_observe(h,tag,site,ret==RUNTIME_STATUS_NORMAL,boolean_result,
                             clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)/UINT64_C(1000000));
+    }
+    if(h->exact_nick && ((kind==JBH_COMBAT_AUTO_A && (site==2209 || site==2266)) ||
+                        (kind==JBH_COMBAT_AUTO_N && site==2793))) {
+        int result=-1;
+        if(!ret && kind==JBH_COMBAT_AUTO_A && site==2209 && stack_size(r->stack)>0)
+            result=r->stack->sp[-1].ivalue;
+        jbh_combat_call(h,kind,site,!ret,result,jbh_now_ns()/UINT64_C(1000000));
     }
     if(!ret)jbh_completed(r,jbh_call_role(h,tag,site));
 }
@@ -3448,6 +3517,9 @@ s32 execute_method_impl(MethodInfo *method, Runtime *pruntime) {
             } else
 #endif
             localvar_init(runtime, ca->max_locals, method->para_slots);
+#if __JVM_OS_IOS__
+            if((method->game_health_role&15u)==JBH_CHARACTER)jbc_player_sample(runtime,method);
+#endif
 #if defined(TREO_IOS_GAME_JIT) && __JVM_OS_IOS__
             if (nso_init_probe) {
                 nso_init_receiver = localvar_getRefer(runtime->localvar, 0);
@@ -8088,6 +8160,7 @@ s32 execute_method_impl(MethodInfo *method, Runtime *pruntime) {
             case JBH_MAP_WAIT:e=&h->map_wait_end;data=normal?jbh_diag_arg:-1;break;
             case JBH_STONE_SUBMIT:e=&h->stone_submit_end;break;
             case JBH_STONE_REPLY:e=normal?(result==1?&h->stone_reply_ok:&h->stone_reply_fail):&h->stone_reply_exception;break;
+            case JBH_COMBAT_SERVICE:e=normal?&h->combat_service_return:&h->combat_service_exception;break;
         }
         if(e)jbh_mark(e,jbh_now_ms(),data);
     }

@@ -100,6 +100,7 @@ int jvm_bridge_cpu_is_java_worker(struct JarBoxSession *session);
 void jvm_bridge_cpu_mode_changed(struct JarBoxSession *session);
 int jvm_bridge_cpu_snapshot_for_token(uint64_t token,JarBoxCpuSnapshot *out);
 int jvm_bridge_health_snapshot_for_token(uint64_t token,JarBoxGameHealth *out);
+int jvm_bridge_combat_report_for_token(uint64_t token,char *out,size_t cap);
 // Scene-boundary diagnostics: immutable tokens only, including parked owners.
 // A failed sample is unavailable, never a zero-activity observation.
 typedef struct {
