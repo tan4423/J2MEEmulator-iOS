@@ -207,9 +207,14 @@ int main(void){
     CHECK(connect(peer2,(struct sockaddr*)&la,lasz)==0);
     CHECK(jarbox_net_accept_tcp(a,&lf,&af)==0 && af>=0);
     CHECK(jarbox_net_find(af)->owner==a);
+    CHECK(!(fcntl(af,F_GETFL)&O_NONBLOCK));
+    CHECK(fcntl(lf,F_GETFL)&O_NONBLOCK);
     jarbox_net_close_handle(&lf);CHECK(lf==-3);
     CHECK(jarbox_net_accept_tcp(a,&lf,&candidate)==-1);
-    CHECK(send(peer2,"x",1,0)==1&&recv(af,&c,1,0)==1&&c=='x');
+    CHECK(send(peer2,"x",1,0)==1);
+    struct pollfd accepted_ready={af,POLLIN,0};
+    CHECK(poll(&accepted_ready,1,1000)==1 && (accepted_ready.revents&POLLIN));
+    CHECK(recv(af,&c,1,0)==1&&c=='x');
     jarbox_net_close_handle(&af);close(peer2);
     // A blocked receive in tab A must not stall tab B's transport.
     int pa[2],pb[2],syncpipe[2];

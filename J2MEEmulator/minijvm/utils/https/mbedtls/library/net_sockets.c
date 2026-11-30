@@ -409,6 +409,14 @@ int jarbox_net_accept_tcp(JarBoxSession *owner,int *listener,int *accepted) {
         if(errno==EINTR || errno==EAGAIN || errno==EWOULDBLOCK || errno==ECONNABORTED)result=1;
         goto done;
     }
+    // Darwin may inherit O_NONBLOCK from the listener; Linux does not.
+    // VmSock starts with non_block=0, so normalize the accepted descriptor
+    // before publishing it, without changing the listener's flags.
+    int child_flags=fcntl(fd,F_GETFL);
+    if(child_flags<0 || ((child_flags&O_NONBLOCK) &&
+       fcntl(fd,F_SETFL,child_flags&~O_NONBLOCK)<0)) {
+        int saved=errno;close(fd);errno=saved;goto done;
+    }
     JarBoxNetScope prior=jarbox_net_scope_enter(owner,0);
     fd=jarbox_net_register(fd);
     jarbox_net_scope_leave(prior);

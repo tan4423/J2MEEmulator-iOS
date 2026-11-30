@@ -15,6 +15,7 @@ class MultiVMReadinessTest(unittest.TestCase):
         self.assertTrue(report["owned_native_components"]["vm_lifecycle"])
         self.assertTrue(report["owned_native_components"]["input_queue_display_wait"])
         self.assertTrue(report["owned_native_components"]["wav_midi_players"])
+        self.assertEqual(report["game_audio_backend"], "silent")
         self.assertTrue(report["owned_native_components"]["lcd_ui_screen_buffers"])
         self.assertTrue(report["owned_native_components"]["gc_native_graphics_accounting"])
         self.assertTrue(report["owned_native_components"]["treo_gc_afk_state"])

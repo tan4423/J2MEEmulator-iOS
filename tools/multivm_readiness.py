@@ -43,10 +43,31 @@ def audit(root=ROOT):
     input_owned = all(x in src["input"] for x in (
         "JarBoxInputRing ring;", "context_for_runtime(runtime)",
         "j2me_input_binding_generation", "j2me_input_release_vm"))
-    audio_owned = all(x in src["audio"] for x in (
+    legacy_audio_owned = all(x in src["audio"] for x in (
         "g_audio_owners", "g_midi_owners",
         "j2me_audio_stop_for_vm(MiniJVM *vm)",
         "audio_owned_by_vm(runtime->jvm", "j2me_input_post_key_to_vm"))
+    # Silent media has no native per-game player to own. Verify the inert
+    # ABI and that per-VM teardown cannot stop another session's ambient.
+    audio = src["audio"]
+    game_abi = audio.split("// Game media ABI:", 1)[-1]
+    stop = game_abi.split("void j2me_audio_stop_for_vm(MiniJVM *vm) {", 1)[-1].split("\n}", 1)[0]
+    silent_audio = (
+        "// Game media ABI:" in audio
+        and "void j2me_audio_stop_for_vm(MiniJVM *vm) {" in game_abi
+        and "j2me_audio_background_revalidate()" in stop
+        and "j2me_audio_background_stop()" not in stop
+        and "AVMIDIPlayer" not in audio
+        and "AVAudioPlayer" not in game_abi
+        and all(re.search(r'"' + name + r'"[^\n]+n_audioDiscard', game_abi)
+                for name in ("audioStart", "audioStop", "audioClose", "audioSetLoop",
+                             "audioSetVolume", "audioMidiStart", "audioMidiStop",
+                             "audioMidiClose", "audioPlayTone"))
+        and all(re.search(r'"' + name + r'"[^\n]+n_audioZero', game_abi)
+                for name in ("audioCreatePlayer", "audioCreateMidiPlayer"))
+        and "j2me_audio_stop_for_vm(slot->jvm)" in src["lifecycle"]
+        and "j2me_audio_stop_all();" not in src["lifecycle"])
+    audio_owned = legacy_audio_owned or silent_audio
     runtime_generation_owned = (
         "uint64_t jarbox_native_generation;" in src["vm_jvm"]
         and "runtime->thrd_info->jarbox_native_generation" in src["runtime"]
@@ -184,6 +205,7 @@ def audit(root=ROOT):
         "verified_source_structure_only": True,
         "runtime_device_concurrency_validated": runtime_device_validated,
         "owned_native_components": owned,
+        "game_audio_backend": "silent" if silent_audio else "owner_scoped" if legacy_audio_owned else "unverified",
         "source_prerequisites_met": source_prerequisites_met,
         "2d_only_legacy_3d_exclusion_guard_present": bool(exclusion_guard_present),
         "2d_only_candidate_blockers": blockers_2d,
