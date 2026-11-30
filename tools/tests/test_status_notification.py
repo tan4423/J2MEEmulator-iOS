@@ -17,6 +17,7 @@ class StatusNotificationDeliveryTest(unittest.TestCase):
         self.assertIn("guard counts.tabs > 0 else { clear(); return }", publish)
         self.assertIn("content.sound = nil", publish)
         self.assertIn("content.interruptionLevel = .passive", publish)
+        self.assertIn("mode=passive", publish)
         self.assertNotIn("content.interruptionLevel = .active", publish)
         self.assertIn(
             "center.removePendingNotificationRequests(withIdentifiers: [identifier])",
