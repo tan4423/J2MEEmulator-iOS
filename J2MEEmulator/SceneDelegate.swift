@@ -222,7 +222,13 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
             ("stone_reply_begin",h.stone_reply_begin),
             ("stone_reply_ok",h.stone_reply_ok),
             ("stone_reply_fail",h.stone_reply_fail),
-            ("stone_reply_exception",h.stone_reply_exception)]
+            ("stone_reply_exception",h.stone_reply_exception),
+            ("auto_gate_ready",h.auto_gate_ready),
+            ("auto_gate_blocked",h.auto_gate_blocked),
+            ("auto_gate_exception",h.auto_gate_exception),
+            ("auto_strategy_exception",h.auto_strategy_exception),
+            ("skill_q_return",h.skill_q_return),
+            ("skill_q_exception",h.skill_q_exception)]
         func render(_ pairs: [(String, JarBoxHealthEvent)]) -> String {
             pairs.map { name, e in
                 let last = e.last == 0 ? "unobserved" : "\(e.last >> 16):\(Int16(bitPattern: UInt16(truncatingIfNeeded: e.last)))"
@@ -327,6 +333,12 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
         if world {
             lines.append(cadence("\(name)_world", after.world_progress, valid: before.world_trace_ok != 0 && after.world_trace_ok != 0, count: h.world_ticks))
             lines.append(cadence("\(name)_auto", after.auto_progress, valid: before.auto_trace_ok != 0 && after.auto_trace_ok != 0, count: h.auto_calls))
+        }
+        if h.exact_nick != 0 {
+            let gate = h.auto_gate_ready.count + h.auto_gate_blocked.count
+            let ready = gate > 0 ? String(format: "%.2f", Double(h.auto_gate_ready.count)*100/Double(gate)) : "unavailable"
+            let strategy = h.auto_gate_ready.count > 0 ? String(format: "%.3f", Double(h.auto_calls)/Double(h.auto_gate_ready.count)) : "unavailable"
+            lines.append("\(name)_nick_opportunity:token=\(token),gate_ready_pct=\(ready),ready_checks_s=\(rate(h.auto_gate_ready.count)),blocked_checks_s=\(rate(h.auto_gate_blocked.count)),strategy_per_ready_check=\(strategy),skill_q_return_s=\(rate(h.skill_q_return.count)),strategy_exception=\(h.auto_strategy_exception.count),interpretation=gate_checks_not_unique_actions_or_server_results")
         }
         lines.append(healthEvents(h, scope: name))
         // Last state observation may predate this window. Keep timestamps.

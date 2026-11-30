@@ -2868,15 +2868,24 @@ static inline void jbh_completed(Runtime *r,unsigned role) {
 }
 static inline void jbh_after_call(Runtime *r,MethodInfo *caller,int ret) {
     unsigned tag=caller->game_health_role;
-    if(ret || !(tag&15u) || !r->jvm->session || r->thrd_info->is_stop) return;
+    if(!(tag&15u) || !r->jvm->session || r->thrd_info->is_stop) return;
     unsigned kind=tag&15u;
-    if(kind!=JBH_AUTO_CALLER && kind!=JBH_SCREEN_CALLER)return;
+    if(kind!=JBH_AUTO_CALLER && kind!=JBH_SCREEN_CALLER && kind!=JBH_CHARACTER)return;
     CodeAttribute *ca=caller->converted_code;
     if(!ca || !ca->code)return;
     uintptr_t pc=(uintptr_t)r->pc, base=(uintptr_t)ca->code;
     if(pc<base || pc-base>=ca->code_length)return;
-    jbh_completed(r,jbh_call_role(&r->jvm->session->treo_state.game_health,tag,
-        (unsigned)(pc-base)));
+    JarBoxGameHealth *h=&r->jvm->session->treo_state.game_health;
+    const unsigned site=(unsigned)(pc-base);
+    if(h->exact_nick && ((kind==JBH_AUTO_CALLER && (site==13 || (site==550 && ret))) ||
+                         (kind==JBH_CHARACTER && site==364))) {
+        int boolean_result=-1;
+        if(!ret && kind==JBH_AUTO_CALLER && site==13 && stack_size(r->stack)>0)
+            boolean_result=r->stack->sp[-1].ivalue;
+        jbh_nick_call_observe(h,tag,site,ret==RUNTIME_STATUS_NORMAL,boolean_result,
+                            clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)/UINT64_C(1000000));
+    }
+    if(!ret)jbh_completed(r,jbh_call_role(h,tag,site));
 }
 static inline uint64_t jbh_now_ms(void) {
     return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)/UINT64_C(1000000);

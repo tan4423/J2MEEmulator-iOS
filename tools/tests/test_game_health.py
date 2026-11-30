@@ -37,6 +37,24 @@ int main(void) {
     assert(hist.last_visible.health.tx_error==1 && hist.last_visible.health.connects_ok==1 && hist.last_visible.health.connects_failed==1);
     assert(!jbh_snapshot(&b).world_ticks);
     a.exact_nick=1;
+    JarBoxGameHealth observed={.profile=2,.exact_nick=1};
+    jbh_nick_call_observe(&observed,autoRun,13,1,1,100);
+    jbh_nick_call_observe(&observed,autoRun,13,1,0,101);
+    jbh_nick_call_observe(&observed,autoRun,13,0,-1,102);
+    jbh_nick_call_observe(&observed,autoRun,550,0,-1,103);
+    unsigned character=jbh_role("Class_hda","n1","()V");
+    jbh_nick_call_observe(&observed,character,364,1,-1,104);
+    jbh_nick_call_observe(&observed,character,364,0,-1,105);
+    jbh_nick_call_observe(&observed,autoRun,12,1,1,106);
+    jbh_nick_call_observe(&observed,autoRun,13,1,9,107);
+    assert(observed.auto_gate_ready.count==1 && observed.auto_gate_blocked.count==1);
+    assert(observed.auto_gate_exception.count==1 && observed.auto_strategy_exception.count==1);
+    assert(observed.skill_q_return.count==1 && observed.skill_q_exception.count==1);
+    JarBoxGameHealth unknown={.profile=2};
+    jbh_nick_call_observe(&unknown,autoRun,13,1,1,108);
+    assert(!unknown.auto_gate_ready.count);
+    JarBoxGameHealth delta=jbh_delta((JarBoxGameHealth){.profile=2,.exact_nick=1},jbh_snapshot(&observed));
+    assert(delta.auto_gate_ready.count==1 && (delta.skill_q_return.last>>16)==104);
     assert(jbh_owned_role(&a,jbh_role("Class_hii","k4","(I)Z"))==JBH_ROUTE);
     assert(jbh_owned_role(&a,jbh_role("Class_hbd","h","(LClass_bk;)Z"))==JBH_STONE_REPLY);
     assert(!jbh_field_role("Class_hii","o4","I"));
@@ -103,6 +121,9 @@ class GameHealthTest(unittest.TestCase):
         self.assertIn("p.health=jbh_snapshot",bridge)
         scene=(ROOT/"J2MEEmulator/SceneDelegate.swift").read_text()
         self.assertIn("world_gap_max_ns",scene)
+        self.assertIn("jbh_nick_call_observe(h,tag,site",interp)
+        self.assertIn("gate_ready_pct",scene)
+        self.assertIn("strategy_per_ready_check",scene)
         self.assertIn("semantic_tick_unavailable",scene)
         self.assertNotIn("DispatchSource.makeTimerSource",scene)
         self.assertIn('healthEvents(h, scope: "background_delta")',scene)

@@ -33,7 +33,7 @@ static inline void jbh_latency(JarBoxLatencyHistogram *h,uint64_t end,uint64_t s
     while(i<JBH_LATENCY_BUCKETS-1&&elapsed>(uint64_t)limits[i]*1000)i++;
     __atomic_fetch_add(&h->bins[i],1,__ATOMIC_RELAXED);
 }
-#define JBH_EVENTS(X) X(stone_s0) X(stone_s1) X(stone_s2) X(stone_s3) X(stone_ready_flag) X(auto_mode) X(map_id) X(route_on) X(route_off) X(map_loading_on) X(map_loading_off) X(route_begin) X(route_ok) X(route_fail) X(route_exception) X(map_wait_begin) X(map_wait_end) X(stone_submit_begin) X(stone_submit_end) X(stone_reply_begin) X(stone_reply_ok) X(stone_reply_fail) X(stone_reply_exception) X(rx_timeout) X(rx_terminal) X(tx_terminal) X(connect_failure) X(rx_wait_long) X(rx_resume_ms) X(gc_gate_ms)
+#define JBH_EVENTS(X) X(stone_s0) X(stone_s1) X(stone_s2) X(stone_s3) X(stone_ready_flag) X(auto_mode) X(map_id) X(route_on) X(route_off) X(map_loading_on) X(map_loading_off) X(route_begin) X(route_ok) X(route_fail) X(route_exception) X(map_wait_begin) X(map_wait_end) X(stone_submit_begin) X(stone_submit_end) X(stone_reply_begin) X(stone_reply_ok) X(stone_reply_fail) X(stone_reply_exception) X(rx_timeout) X(rx_terminal) X(tx_terminal) X(connect_failure) X(rx_wait_long) X(rx_resume_ms) X(gc_gate_ms) X(auto_gate_ready) X(auto_gate_blocked) X(auto_gate_exception) X(auto_strategy_exception) X(skill_q_return) X(skill_q_exception)
 typedef struct {
     unsigned profile, exact_nick;
     uint64_t world_ticks, screen_updates, auto_calls, character_updates, queue_calls;
@@ -135,6 +135,26 @@ static inline unsigned jbh_call_role(const JarBoxGameHealth *h,unsigned caller,u
     if (role==JBH_AUTO_CALLER && pc==550) return JBH_AUTO_CALLER;
     if (role==JBH_SCREEN_CALLER && pc==226) return JBH_SCREEN_CALLER;
     return 0;
+}
+/* Verified Nick t5 original caller sites only. Values are observed returns,
+ * not attack acknowledgements. Exceptions are counted separately. */
+static inline void jbh_nick_call_observe(JarBoxGameHealth *h,unsigned tag,unsigned pc,
+                                        int normal,int boolean_result,uint64_t ms) {
+    if(!h->exact_nick || h->profile!=2)return;
+    unsigned role=jbh_owned_role(h,tag);
+    JarBoxHealthEvent *event=NULL;
+    int value=-1;
+    if(role==JBH_AUTO_CALLER && pc==13) {
+        if(!normal)event=&h->auto_gate_exception;
+        else if(boolean_result==0) {event=&h->auto_gate_blocked;value=0;}
+        else if(boolean_result==1) {event=&h->auto_gate_ready;value=1;}
+    } else if(role==JBH_AUTO_CALLER && pc==550 && !normal) {
+        event=&h->auto_strategy_exception;
+    } else if(role==JBH_CHARACTER && pc==364) {
+        event=normal?&h->skill_q_return:&h->skill_q_exception;
+        value=normal?0:-1;
+    }
+    if(event)jbh_mark(event,ms,value);
 }
 static inline void jbh_note(JarBoxGameHealth *h,unsigned role) {
     uint64_t *counter=NULL;
