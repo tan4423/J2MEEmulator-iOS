@@ -49,11 +49,11 @@ class BackgroundPowerTest(unittest.TestCase):
         # is appropriate; the Swift observer must not special-case critical only.
         marker = "private static func environmentChanged() {"
         self.assertIn(marker, s)
-        body = s.split(marker, 1)[1].split("\\n    }", 1)[0]
+        body = s.split(marker, 1)[1].split("\n    }", 1)[0]
         self.assertIn("powerEvidence.observe(thermal: thermalCode()", body)
         self.assertRegex(
             body,
-            r"(?s)if entered != nil \\{.*?\\n        \\}\\s*j2me_audio_background_revalidate\\(\\)"
+            r"(?s)if entered != nil \{.*?\n        \}\s*j2me_audio_background_revalidate\(\)"
         )
         self.assertIn("powerEvidence = JarBoxPowerEvidence()",s)
 if __name__=="__main__":unittest.main()
