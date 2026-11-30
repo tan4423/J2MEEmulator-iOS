@@ -36,13 +36,10 @@ public class ToneManager {
 	private static final String CANNOT_PLAY_TONE = "Cannot play tone";
 
 	public static void play(int note, int duration, int volume) throws MediaException {
-		Player p = createPlayer(note, duration, volume);
-		try {
-			p.start();
-		} catch (MediaException me) {
-			throw me;
-		}
-		p.deallocate();
+		// Fire-and-forget: preserve argument validation, then discard the tone.
+		if (note > MidiToneConstants.TONE_MAX_NOTE || note < MidiToneConstants.TONE_MIN_NOTE)
+			throw new IllegalArgumentException("Note is out of range");
+		if (duration <= 0) throw new IllegalArgumentException("Duration must be positive");
 	}
 
 	public static Player createPlayer(int note, int duration, int volume) throws MediaException {

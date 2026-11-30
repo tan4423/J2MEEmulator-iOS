@@ -10,11 +10,11 @@ extern "C" {
 /// Register audio-related native methods with the JVM.
 void j2me_audio_reg_natives(MiniJVM *jvm);
 
-/// Stop and release only this JVM's audio handles. Required for
-/// independently running games; never close another JVM's media players.
+/// Revalidate ambient playback after this JVM stops. Game media is silent;
+/// cleanup must never stop another JVM's ambient eligibility.
 void j2me_audio_stop_for_vm(MiniJVM *vm);
 
-// Explicit user-controlled ambient playback, separate from every JVM handle.
+// Explicit user-controlled ambient playback, separate from silent Java media.
 // These control/snapshot entry points are main-thread only.
 typedef struct {
     int requested, playing, interrupted, policy, reason;

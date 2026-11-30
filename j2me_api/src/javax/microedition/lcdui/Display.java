@@ -268,6 +268,11 @@ public class Display {
         Display.eventQueue.postEvent(event);
     }
 
+    /** Internal owner-local completion, always deferred even in immediate mode. */
+    public static void postMediaCompletion(Runnable r) {
+        if (r != null) Display.eventQueue.postDeferredEvent(RunnableEvent.getInstance(r));
+    }
+
     // --- Display capabilities (MIDP 2.0) ---
 
     public boolean isColor() { return true; }

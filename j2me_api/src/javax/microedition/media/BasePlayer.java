@@ -9,7 +9,7 @@ import javax.microedition.media.control.VolumeControl;
 
 public class BasePlayer implements Player, VolumeControl {
     private TimeBase timeBase;
-    protected int state;
+    protected volatile int state;
     private int loopCount = 1;
     private int loopsLeft;
     private final ArrayList<PlayerListener> listeners = new ArrayList<PlayerListener>();
@@ -53,16 +53,20 @@ public class BasePlayer implements Player, VolumeControl {
 
     public void addPlayerListener(PlayerListener pl) {
         checkClosed();
-        if (pl != null && !listeners.contains(pl)) listeners.add(pl);
+        synchronized (listeners) {
+            if (pl != null && !listeners.contains(pl)) listeners.add(pl);
+        }
     }
 
     public void removePlayerListener(PlayerListener pl) {
         checkClosed();
-        listeners.remove(pl);
+        synchronized (listeners) { listeners.remove(pl); }
     }
 
     protected void postEvent(String event, Object data) {
-        for (PlayerListener pl : new ArrayList<PlayerListener>(listeners)) {
+        ArrayList<PlayerListener> snapshot;
+        synchronized (listeners) { snapshot = new ArrayList<PlayerListener>(listeners); }
+        for (PlayerListener pl : snapshot) {
             pl.playerUpdate(this, event, data);
         }
     }

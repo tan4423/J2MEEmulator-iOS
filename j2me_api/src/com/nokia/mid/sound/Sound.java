@@ -48,7 +48,10 @@ public class Sound {
 	private int state;
 	private SoundListener soundListener;
 	private PlayerListener playerListener = (player, event, eventData) -> {
-		if ("endOfMedia".equals(event)) {
+		if (player != this.player) return;
+		if (PlayerListener.STARTED.equals(event)) {
+			postEvent(SOUND_PLAYING);
+		} else if (PlayerListener.END_OF_MEDIA.equals(event)) {
 			postEvent(SOUND_STOPPED);
 		}
 	};
@@ -91,6 +94,7 @@ public class Sound {
 			}
 			int note = convertFreqToNote(freq);
 			player = ToneManager.createPlayer(note, (int) duration, MidiToneConstants.TONE_MAX_VOLUME);
+			player.addPlayerListener(playerListener);
 			state = SOUND_STOPPED;
 		} catch (MediaException e) {
 			e.printStackTrace();
@@ -102,7 +106,7 @@ public class Sound {
 			String mime;
 			switch (type) {
 				case FORMAT_TONE:
-					ToneVerifier.fix(data);
+					// Tone bytes are discarded; do not mutate or decode them.
 					mime = "audio/midi";
 					break;
 				case FORMAT_WAV:
@@ -132,7 +136,6 @@ public class Sound {
 			}
 			player.setLoopCount(loop);
 			player.start();
-			postEvent(SOUND_PLAYING);
 		} catch (MediaException e) {
 			e.printStackTrace();
 		}
@@ -146,7 +149,6 @@ public class Sound {
 	public void resume() {
 		try {
 			player.start();
-			postEvent(SOUND_PLAYING);
 		} catch (MediaException e) {
 			e.printStackTrace();
 		}

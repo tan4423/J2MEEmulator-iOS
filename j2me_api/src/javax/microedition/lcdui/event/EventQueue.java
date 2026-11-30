@@ -49,6 +49,11 @@ public class EventQueue implements Runnable {
             }
             return;
         }
+        postDeferredEvent(event);
+    }
+
+    /** Media completion must never re-enter start() in immediate mode. */
+    public void postDeferredEvent(Event event) {
         synchronized (queue) {
             // Before the first start, MIDlet startup may enqueue callSerially.
             // After stop, reject late producers until explicitly restarted.

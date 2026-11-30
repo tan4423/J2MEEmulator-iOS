@@ -302,6 +302,10 @@ workflows:
           javac --release 8 -sourcepath '' -cp "$jars/j2me_api.jar:$jars/minijvm_rt.jar" \
             -d "$classes" j2me_api/src/javax/microedition/lcdui/{Display,Displayable,Canvas,Graphics,Image,TextBox,NativeBridge,Form,ChoiceGroup,List,Alert}.java \
             j2me_api/src/javax/microedition/lcdui/event/{EventQueue,CanvasEvent,RunnableEvent}.java \
+            j2me_api/src/javax/microedition/media/{BasePlayer,SilentPlayer,Manager,MicroPlayer,MidiPlayer,TonePlayer}.java \
+            j2me_api/src/javax/microedition/media/tone/ToneManager.java \
+            j2me_api/src/com/nokia/mid/sound/Sound.java \
+            j2me_api/src/com/motorola/midi/MidiPlayer.java \
             j2me_api/src/javax/microedition/util/ArrayStack.java \
             j2me_api/src/javax/microedition/shell/MIDletRunner.java \
             j2me_api/src/javax/microedition/rms/impl/AndroidRecordStoreManager.java \
@@ -311,6 +315,12 @@ workflows:
             j2me_api/src/javax/microedition/io/Connector.java \
             j2me_api/src/javax/microedition/io/MicroCompatibleSocketConnection.java
           jar uf "$jars/j2me_api.jar" -C "$classes" .
+          jar tf "$jars/j2me_api.jar" | grep -Fxq 'javax/microedition/media/SilentPlayer.class'
+          for player in MicroPlayer MidiPlayer TonePlayer; do
+            javap -classpath "$jars/j2me_api.jar:$jars/minijvm_rt.jar" "javax.microedition.media.$player" > "$RUNNER_TEMP/silent-player-api.txt"
+            grep -Fq 'extends javax.microedition.media.SilentPlayer' "$RUNNER_TEMP/silent-player-api.txt"
+          done
+          echo "[JarBoxAudio][BUILD] game_media=silent"
           javap -classpath "$jars/j2me_api.jar:$jars/minijvm_rt.jar" -p javax.microedition.lcdui.event.EventQueue > "$RUNNER_TEMP/eventqueue-api.txt"
           grep -Fq 'void schedulingPolicyChanged();' "$RUNNER_TEMP/eventqueue-api.txt"
           javap -classpath "$jars/j2me_api.jar:$jars/minijvm_rt.jar" -c javax.microedition.lcdui.Displayable > "$RUNNER_TEMP/displayable-bytecode.txt"
@@ -423,6 +433,42 @@ workflows:
           
           test -s "$GITHUB_WORKSPACE/J2ME-Treo-jar-cpu-audit-unsigned.ipa"
           /usr/bin/unzip -tq "$GITHUB_WORKSPACE/J2ME-Treo-jar-cpu-audit-unsigned.ipa"
+          # Never reintroduce a bundled MIDI sound bank.
+          /usr/bin/unzip -Z1 "$GITHUB_WORKSPACE/J2ME-Treo-jar-cpu-audit-unsigned.ipa" > "$RUNNER_TEMP/ipa-entries.txt"
+          if grep -Ei '\.(sf2|dls|sf3)          ipa_plist="$RUNNER_TEMP/packaged-Info.plist"
+          unzip -p "$GITHUB_WORKSPACE/J2ME-Treo-jar-cpu-audit-unsigned.ipa" "Payload/*.app/Info.plist" > "$ipa_plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :JarBoxBuildCommit' "$ipa_plist")" = "$build_commit"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :JarBoxBootPatch' "$ipa_plist")" = "java8_stringjoiner_profile_v10"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :JarBoxPerfProfile' "$ipa_plist")" = "$perf_profile"
+          echo "[JarBoxNET][BUILD] stamped IPA archive verified"
+
+          # Preserve exact-build symbols outside the IPA. A later rebuild
+          # of the same commit is not a substitute for a matching UUID.
+          executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")"
+          dsym="$app.dSYM"
+          test -f "$app/$executable"
+          test -f "$dsym/Contents/Resources/DWARF/$executable"
+          symbol_stage="$(mktemp -d)"
+          xcrun dwarfdump --uuid "$app/$executable" > "$symbol_stage/executable-uuid.txt"
+          xcrun dwarfdump --uuid "$dsym/Contents/Resources/DWARF/$executable" > "$symbol_stage/dsym-uuid.txt"
+          awk '/^UUID: / {print $2, $3}' "$symbol_stage/executable-uuid.txt" | sort > "$symbol_stage/executable-uuid.normalized"
+          awk '/^UUID: / {print $2, $3}' "$symbol_stage/dsym-uuid.txt" | sort > "$symbol_stage/dsym-uuid.normalized"
+          test -s "$symbol_stage/executable-uuid.normalized"
+          cmp "$symbol_stage/executable-uuid.normalized" "$symbol_stage/dsym-uuid.normalized"
+          printf '%s\n' "$build_commit" > "$symbol_stage/build-commit.txt"
+          ditto "$dsym" "$symbol_stage/$(basename "$dsym")"
+          (cd "$symbol_stage" && /usr/bin/zip -qry "$GITHUB_WORKSPACE/JarBox-symbols.zip" .)
+          /usr/bin/unzip -tq "$GITHUB_WORKSPACE/JarBox-symbols.zip"
+          cat "$symbol_stage/executable-uuid.txt"
+          echo "[JarBoxVM][BUILD] matching dSYM archive verified"
+    artifacts:
+      - J2ME-Treo-jar-cpu-audit-unsigned.ipa
+      - JarBox-symbols.zip
+
+ "$RUNNER_TEMP/ipa-entries.txt"; then
+            echo "Unexpected bundled SoundFont" >&2
+            exit 1
+          fi
           # Check the archived artifact, not only the staging .app.
           ipa_plist="$RUNNER_TEMP/packaged-Info.plist"
           unzip -p "$GITHUB_WORKSPACE/J2ME-Treo-jar-cpu-audit-unsigned.ipa" "Payload/*.app/Info.plist" > "$ipa_plist"

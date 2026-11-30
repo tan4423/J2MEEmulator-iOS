@@ -17,7 +17,6 @@
 package com.motorola.midi;
 
 import java.io.IOException;
-import java.io.InputStream;
 
 import javax.microedition.media.Manager;
 import javax.microedition.media.MediaException;
@@ -31,18 +30,12 @@ public class MidiPlayer {
 	private static Player player;
 
 	public static void play(String filename, int mode) {
-		String location = filename.substring(filename.indexOf('/'));
-		if (player != null) {
-			player.close();
-		}
+		if (filename == null) throw new NullPointerException("filename");
+		if (player != null) player.close();
 		try {
-			InputStream is = null;
-			player = Manager.createPlayer(is, "audio/midi");
-			if (mode == PLAY_CONTINUOUS) {
-				player.setLoopCount(-1);
-			}
+			player = Manager.createPlayer(Manager.MIDI_DEVICE_LOCATOR);
+			if (mode == PLAY_CONTINUOUS) player.setLoopCount(-1);
 			player.start();
-			is.close();
 		} catch (IOException e) {
 			e.printStackTrace();
 		} catch (MediaException e) {
@@ -53,6 +46,7 @@ public class MidiPlayer {
 	public static void stop() {
 		if (player != null) {
 			player.close();
+			player = null;
 		}
 	}
 

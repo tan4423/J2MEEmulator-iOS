@@ -1,0 +1,6 @@
+# Silent game media (default)
+JarBox is optimized for unattended NSO. OneFlow audit #1355 found no audio assets or media API references in four exact JARs (901 classes); AngelChip was unavailable. This is not a claim about all games.
+
+The public Java Player API remains available. MIDI, WAV/MP3 and tone players are silent logical objects. Input streams are closed without reading; HTTP(S) media locators do not download. Finite playback reports STARTED followed by one deferred END_OF_MEDIA at logical duration zero; infinite playback remains STARTED until explicitly stopped. STOPPED/CLOSED, volume/mute and controls remain available. Generation checks invalidate queued completion after stop/restart/close. No exact media duration, decoding, tone validation or real playback is emulated. Invalid API arguments can still raise their normal errors. Direct low-level NativeBridge media calls are inert; no handles are allocated. The existing event queue is used, not a timer or new worker. Audio-dependent games may observe changed media timing.
+
+The SoundFont is deleted from this branch (recoverable from Git history). The shared IPA/desktop Java patch includes the new classes and the IPA build checks that no sound bank was packaged. The user-controlled ambient PCM, its recovery, lifecycle and UIBackgroundModes are retained independently. No game JAR is modified.
