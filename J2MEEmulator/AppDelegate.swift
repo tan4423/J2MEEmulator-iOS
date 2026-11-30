@@ -59,9 +59,11 @@ import UserNotifications
         content.title = "JarBox"
         content.body = summary
         content.categoryIdentifier = category
-        content.interruptionLevel = .active
-        // Deliver after the transition. The OS owns this one-shot request.
-        // This is a status snapshot, not a background execution grant.
+        content.sound = nil
+        content.interruptionLevel = .passive
+        // Quiet status snapshot: iOS adds it to the notification list without
+        // interrupting the user. Lock Screen visibility follows user settings.
+        // This is not a background execution grant.
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)
         center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)) { error in
             let failed = error != nil
@@ -91,8 +93,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         let status = notification.request.identifier == "jarbox.running.status"
         Task { @MainActor in
-            // A scene returning active cancels pending status notifications.
-            completionHandler(status && UIApplication.shared.applicationState == .active ? [] : [.banner, .list])
+            // JarBox status is never presented as a foreground banner.
+            // Background delivery remains in Notification Center / Lock Screen.
+            completionHandler(status ? [] : [.banner, .list])
         }
     }
 
