@@ -1,0 +1,2 @@
+# Latency Lab V3
+Desktop exact Nick t5. Observe command 60 outgoing target list when Class_bk.a returns, successful flush return, and decoded incoming command 60 before local actor dispatch skip. Inbound candidate layout actor int, skill byte, target bytes. Verify layout against nonlocal decoded dispatch targets and reference server before interpreting. No payload dump, no player identifiers, no traffic changes. Compare unique target sets within same world and bounded time window, never assert acceptance or damage from attack-animation echo alone.

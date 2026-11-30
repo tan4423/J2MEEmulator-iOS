@@ -619,7 +619,10 @@ static int file_digest_matches(const char *path,const unsigned char expected[32]
  * No arbitrary packet data, account data, heap pointers or inferred matches. */
 enum { LAT_CAP=8192, LAT_ATTACK=1,LAT_QUEUE=2,LAT_SEND=3,LAT_RX=4,
        LAT_DISPATCH=5,LAT_TARGET_OUT=6,LAT_TARGET_IN=7,LAT_EFFECT=8,LAT_SKILL=9,LAT_ACTOR=10,
-       LAT_ACTOR_ID=11,LAT_SLOT_TEXT=12,LAT_SLOT_READY=13,LAT_SLOT_PAINT=14 };
+       LAT_ACTOR_ID=11,LAT_SLOT_TEXT=12,LAT_SLOT_READY=13,LAT_SLOT_PAINT=14,
+       LAT_WIRE_SEND=15,LAT_WIRE_RX=16,LAT_WIRE_TARGET=17,LAT_WIRE_FLUSH=18 };
+static _Thread_local uint64_t lat_wire_group;
+static _Thread_local int lat_wire_cmd=-256;
 static _Atomic uint64_t lat_self_key;
 static _Atomic uint64_t lat_group_seq;
 static _Thread_local uint64_t lat_attack_group,lat_dispatch_group;
@@ -759,6 +762,29 @@ void jarbox_lab_latency_array(Runtime *r,Instance *array,int idx,int value,int o
         pthread_mutex_unlock(&lat_lock);
     }
 }
+/* Exact Nick command 60: outgoing list of mob IDs; inbound actor int,
+ * skill byte and mob IDs. Decode before the local-player dispatch skip.
+ * Layout candidates must be corroborated against ordinary parsed remote
+ * actor events; only target scalars and self-equality leave the lab. */
+static void latency_wire_event(int kind,int phase,int cmd,int result,int value,uint64_t group){
+    uint64_t epoch=jwo_epoch(atomic_load_explicit(&world_state,memory_order_acquire));
+    pthread_mutex_lock(&lat_lock);
+    latency_append_locked(kind,phase,cmd,result,value,-1,group,epoch,0);
+    pthread_mutex_unlock(&lat_lock);
+}
+static void latency_wire_array(Instance *arr,int incoming,uint64_t group){
+    if(!arr||arr->mb.type!=MEM_TYPE_ARR||arr->mb.arr_type_index!=DATATYPE_BYTE||!arr->arr_body)return;
+    int n=arr->arr_length,off=incoming?5:0;
+    if(n<=off||n>off+64)return;
+    const unsigned char *b=(const unsigned char *)arr->arr_body;
+    int actor=-1;
+    if(incoming){
+        uint32_t id=((uint32_t)b[0]<<24)|((uint32_t)b[1]<<16)|((uint32_t)b[2]<<8)|b[3];
+        actor=latency_actor_id((int32_t)id);
+    }
+    latency_wire_event(incoming?LAT_WIRE_RX:LAT_WIRE_SEND,0,60,actor,n-off,group);
+    for(int k=off;k<n;k++)latency_wire_event(LAT_WIRE_TARGET,incoming?1:0,60,0,b[k],group);
+}
 int jarbox_lab_latency_enter(MethodInfo *m,Runtime *p) {
     if(!lat_enabled||!p||!p->stack||!m||!m->_this_class)return 0;
     int kind=0,cmd=-256,pc=latency_pc(p);
@@ -767,8 +793,20 @@ int jarbox_lab_latency_enter(MethodInfo *m,Runtime *p) {
         if(lat_attack_group)return 0;
         kind=LAT_ATTACK;lat_attack_group=atomic_fetch_add(&lat_group_seq,1)+1;
     } else if(latency_method(m,"Class_hhh","a","(LClass_bk;)V"))kind=LAT_QUEUE;
-    else if(latency_method(m,"Class_hhh","f1","(LClass_bk;)V"))kind=LAT_SEND;
-    else if(latency_method(m,"Class_bk","<init>","(B[B)V")&&latency_method(p->method,"Class_bn","run","()V"))kind=LAT_RX;
+    else if(latency_method(m,"Class_hhh","f1","(LClass_bk;)V")){
+        if(lat_wire_group)return 0;
+        kind=LAT_SEND;
+        lat_wire_cmd=n>=1?latency_command(p->stack->sp[-1].ins):-256;
+        if(lat_wire_cmd==60)lat_wire_group=atomic_fetch_add(&lat_group_seq,1)+1;
+    }
+    else if(latency_method(m,"Class_bk","<init>","(B[B)V")&&latency_method(p->method,"Class_bn","run","()V")){
+        kind=LAT_RX;
+        if(n>=3&&(int)(int8_t)p->stack->sp[-2].ivalue==60)
+            latency_wire_array(p->stack->sp[-1].ins,1,atomic_fetch_add(&lat_group_seq,1)+1);
+    } else if(lat_wire_group&&latency_method(p->method,"Class_hhh","f1","(LClass_bk;)V")){
+        if(pc==1&&latency_method(m,"Class_bk","a","()[B"))return (LAT_WIRE_SEND<<10)|(60+256);
+        if(pc==215&&latency_method(m,"java/io/DataOutputStream","flush","()V"))return (LAT_WIRE_FLUSH<<10)|(60+256);
+    }
     else if(latency_method(m,"Class_hcb","a","(LClass_bk;)V")&&n>=2){
         if(lat_dispatch_group)return 0;
         cmd=latency_command(p->stack->sp[-1].ins);
@@ -807,6 +845,15 @@ int jarbox_lab_latency_enter(MethodInfo *m,Runtime *p) {
 void jarbox_lab_latency_leave(int event,int result,Runtime *r) {
     if(!event)return;
     int kind=event>>10,cmd=(event&1023)-256;
+    if(kind==LAT_WIRE_SEND){
+        if(!result&&r&&r->stack&&stack_size(r->stack)>0&&lat_wire_group)
+            latency_wire_array(r->stack->sp[-1].ins,0,lat_wire_group);
+        return;
+    }
+    if(kind==LAT_WIRE_FLUSH){
+        if(lat_wire_group)latency_wire_event(LAT_WIRE_FLUSH,1,60,result,0,lat_wire_group);
+        return;
+    }
     if(kind==LAT_TARGET_IN||kind==LAT_ACTOR){
         if(!result&&r&&r->stack&&stack_size(r->stack)>0){
             int value=kind==LAT_ACTOR?latency_self(r->stack->sp[-1].ins):r->stack->sp[-1].ivalue;
@@ -816,6 +863,7 @@ void jarbox_lab_latency_leave(int event,int result,Runtime *r) {
         return;
     }
     latency_note(kind,1,cmd,result);
+    if(kind==LAT_SEND){lat_wire_group=0;lat_wire_cmd=-256;}
     if(kind==LAT_ATTACK)lat_attack_group=0;
     if(kind==LAT_DISPATCH){lat_dispatch_group=0;lat_dispatch_cmd=-256;lat_target=-1;}
 }
