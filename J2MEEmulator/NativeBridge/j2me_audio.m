@@ -18,21 +18,70 @@
 // Audio session setup
 // ============================================================
 
-// AVAudioSession is shared by the process; optional playback is not a
-// Java handle and never emits a Java audio completion event. All session
-// activation/cache state is serialized with the existing audio lock.
-enum { BG_AUDIO_OFF=0, BG_AUDIO_PLAYING=1, BG_AUDIO_INELIGIBLE=2,
-       BG_AUDIO_INTERRUPTED=3, BG_AUDIO_ROUTE_LOST=4, BG_AUDIO_RESET=5,
-       BG_AUDIO_FAILED=6, BG_AUDIO_RESUME_DENIED=7, BG_AUDIO_THERMAL_CRITICAL=8 };
+// AVAudioSession is process-wide. The ambient player is a single optional
+// background-audio source, separate from every JVM-owned Java media player.
+// It preserves intent across transient system failures and only clears intent
+// on an explicit foreground stop or loss of eligibility.
+enum {
+    BG_AUDIO_OFF=0, BG_AUDIO_PLAYING=1, BG_AUDIO_INELIGIBLE=2,
+    BG_AUDIO_INTERRUPTED=3, BG_AUDIO_ROUTE_LOST=4, BG_AUDIO_RESET=5,
+    BG_AUDIO_FAILED=6, BG_AUDIO_RESUME_DENIED=7, BG_AUDIO_THERMAL_CRITICAL=8,
+    BG_AUDIO_RETRY_PENDING=9, BG_AUDIO_SUSPENDED_RECOVERY=10
+};
+enum {
+    BG_AUDIO_ERROR_NONE=0, BG_AUDIO_ERROR_CATEGORY=1, BG_AUDIO_ERROR_ACTIVATION=2,
+    BG_AUDIO_ERROR_CREATE=3, BG_AUDIO_ERROR_PREPARE=4, BG_AUDIO_ERROR_PLAY=5,
+    BG_AUDIO_ERROR_DECODE=6, BG_AUDIO_ERROR_FINISHED=7
+};
 static AVAudioPlayer *g_background_player;
 static BOOL g_background_requested, g_audio_interrupted, g_audio_session_ready;
+static BOOL g_background_route_suppressed, g_background_thermal_suppressed;
+static BOOL g_audio_services_lost, g_background_retry_pending;
 static int g_audio_session_category=-1, g_background_reason;
+static int g_background_last_error_stage, g_background_last_error_code;
+static unsigned g_background_retry_attempts;
+static uint64_t g_background_retry_generation, g_background_retry_total;
+static uint64_t g_background_suspended_deactivations, g_background_resume_without_should_resume;
 static uint64_t g_background_starts, g_background_stops, g_background_interruptions;
 static uint64_t g_background_routes, g_background_resets, g_background_failures;
 static uint64_t g_background_volume_changes;
 static int g_background_volume_percent=35;
 static BOOL g_background_volume_loaded;
 static NSString * const kBackgroundVolumeKey=@"jarbox.background.audio.volume.percent.v1";
+
+@class JarBoxBackgroundAudioDelegate;
+static BOOL background_play_locked(void);
+static void background_schedule_retry_locked(void);
+static BOOL background_retry_now_locked(void);
+static void background_player_failure_locked(AVAudioPlayer *player, NSError *error, int stage);
+
+@interface JarBoxBackgroundAudioDelegate : NSObject <AVAudioPlayerDelegate>
++ (instancetype)sharedDelegate;
+@end
+
+@implementation JarBoxBackgroundAudioDelegate
++ (instancetype)sharedDelegate {
+    static JarBoxBackgroundAudioDelegate *delegate;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{ delegate=[[JarBoxBackgroundAudioDelegate alloc] init]; });
+    return delegate;
+}
+- (void)audioPlayerDecodeErrorDidOccur:(AVAudioPlayer *)player error:(NSError *)error {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @synchronized ([AVAudioSession class]) {
+            background_player_failure_locked(player,error,BG_AUDIO_ERROR_DECODE);
+        }
+    });
+}
+- (void)audioPlayerDidFinishPlaying:(AVAudioPlayer *)player successfully:(BOOL)flag {
+    (void)flag;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @synchronized ([AVAudioSession class]) {
+            background_player_failure_locked(player,nil,BG_AUDIO_ERROR_FINISHED);
+        }
+    });
+}
+@end
 
 static int background_clamp_volume(int percent) {
     return percent<0?0:percent>100?100:percent;
@@ -45,6 +94,87 @@ static void background_load_volume_locked(void) {
         g_background_volume_percent=background_clamp_volume((int)[defaults integerForKey:kBackgroundVolumeKey]);
     g_background_volume_loaded=YES;
 }
+static void background_cancel_retry_locked(void) {
+    ++g_background_retry_generation;
+    g_background_retry_pending=NO;
+    g_background_retry_attempts=0;
+}
+static void background_discard_player_locked(void) {
+    AVAudioPlayer *player=g_background_player;
+    g_background_player=nil;
+    player.delegate=nil;
+    [player stop];
+}
+static void background_release_player_locked(int reason) {
+    if (g_background_requested || g_background_player) ++g_background_stops;
+    background_discard_player_locked();
+    g_background_reason=reason;
+}
+static void background_stop_locked(int reason) {
+    background_cancel_retry_locked();
+    if (g_background_requested || g_background_player) ++g_background_stops;
+    g_background_requested=NO;
+    g_background_route_suppressed=NO;
+    g_background_thermal_suppressed=NO;
+    background_discard_player_locked();
+    g_background_reason=reason;
+    // Do not deactivate the process audio session out from under Java audio.
+    // An active session without playing media is not a background execution grant.
+}
+static void background_set_error_locked(int stage, NSError *error) {
+    g_background_last_error_stage=stage;
+    g_background_last_error_code=error?(int)error.code:-1;
+    if (error)
+        NSLog(@"[JarBoxAudio] stage=%d domain=%@ code=%ld description=%@",
+              stage,error.domain,(long)error.code,error.localizedDescription);
+    else
+        NSLog(@"[JarBoxAudio] stage=%d failed without NSError",stage);
+}
+static void background_schedule_retry_locked(void) {
+    // Bounded one-shot retries handle transient activation/player failures.
+    // This is event-triggered recovery, never a repeating timer or polling loop.
+    static const double delays[]={0.25,1.0,3.0};
+    if (!g_background_requested || g_audio_interrupted || g_audio_services_lost ||
+        g_background_route_suppressed || g_background_thermal_suppressed ||
+        [NSProcessInfo processInfo].thermalState==NSProcessInfoThermalStateCritical ||
+        jvm_bridge_scene_is_active()!=0 || g_background_retry_pending ||
+        g_background_retry_attempts>=sizeof(delays)/sizeof(delays[0])) return;
+    unsigned attempt=g_background_retry_attempts++;
+    ++g_background_retry_total;
+    g_background_retry_pending=YES;
+    uint64_t generation=++g_background_retry_generation;
+    int64_t delay=(int64_t)(delays[attempt]*(double)NSEC_PER_SEC);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,delay),dispatch_get_main_queue(), ^{
+        @synchronized ([AVAudioSession class]) {
+            if (generation!=g_background_retry_generation) return;
+            g_background_retry_pending=NO;
+            if (!g_background_requested || g_audio_interrupted || g_audio_services_lost ||
+                g_background_route_suppressed || jvm_bridge_scene_is_active()!=0) return;
+            (void)background_play_locked();
+        }
+    });
+}
+static void background_fail_locked(void) {
+    ++g_background_failures;
+    background_release_player_locked(BG_AUDIO_RETRY_PENDING);
+    background_schedule_retry_locked();
+}
+static void background_player_failure_locked(AVAudioPlayer *player, NSError *error, int stage) {
+    if (!player || player!=g_background_player || !g_background_requested) return;
+    background_set_error_locked(stage,error);
+    background_fail_locked();
+}
+static BOOL background_has_private_output_locked(void) {
+    AVAudioSession *session=[AVAudioSession sharedInstance];
+    for (AVAudioSessionPortDescription *output in session.currentRoute.outputs) {
+        NSString *type=output.portType;
+        if ([type isEqualToString:AVAudioSessionPortHeadphones] ||
+            [type isEqualToString:AVAudioSessionPortBluetoothA2DP] ||
+            [type isEqualToString:AVAudioSessionPortBluetoothHFP] ||
+            [type isEqualToString:AVAudioSessionPortBluetoothLE]) return YES;
+    }
+    return NO;
+}
 void j2me_audio_background_set_volume(int percent) {
     if (![NSThread isMainThread]) return;
     @synchronized ([AVAudioSession class]) {
@@ -55,26 +185,21 @@ void j2me_audio_background_set_volume(int percent) {
             ++g_background_volume_changes;
             [[NSUserDefaults standardUserDefaults] setInteger:percent forKey:kBackgroundVolumeKey];
         }
-        // This is solely the optional ambient player, not the system mixer
-        // or the Java media players. No play/stop or session reactivation.
+        // This changes only JarBox's ambient source, never the system mixer
+        // or Java media players. Muting explicitly permits safe speaker routing
+        // after a headphone disconnect without producing audible output.
         g_background_player.volume=(float)percent/100.0f;
+        if (percent==0 && g_background_route_suppressed && g_background_requested &&
+            jvm_bridge_scene_is_active()==0) {
+            g_background_route_suppressed=NO;
+            (void)background_retry_now_locked();
+        }
     }
 }
-
-static void background_stop_locked(int reason) {
-    if (g_background_requested || g_background_player) ++g_background_stops;
-    g_background_requested=NO;
-    [g_background_player stop];
-    g_background_player=nil;
-    g_background_reason=reason;
-    // Do not deactivate the process audio session out from under Java audio.
-    // An active session without playing media is not a background grant.
-}
 static BOOL ensure_audio_locked(void) {
-    if (g_audio_interrupted) return NO;
+    if (g_audio_interrupted || g_audio_services_lost) return NO;
     // Exclusive/unknown 3D must not gain a background audio grant just
-    // because the bundle now declares audio. Ambient respects screen lock
-    // and the silent switch; known 2D retains playback and may mix.
+    // because the bundle declares audio. Known 2D may mix with other apps.
     int category=jvm_bridge_background_audio_policy()!=0;
     AVAudioSession *session=[AVAudioSession sharedInstance];
     NSError *error=nil;
@@ -83,7 +208,7 @@ static BOOL ensure_audio_locked(void) {
         NSString *name=category?AVAudioSessionCategoryPlayback:AVAudioSessionCategorySoloAmbient;
         AVAudioSessionCategoryOptions options=category?AVAudioSessionCategoryOptionMixWithOthers:0;
         if (![session setCategory:name mode:AVAudioSessionModeDefault options:options error:&error]) {
-            NSLog(@"[JarBoxAudio] category failed: %@",error);
+            background_set_error_locked(BG_AUDIO_ERROR_CATEGORY,error);
             g_audio_session_category=-1;
             return NO;
         }
@@ -91,7 +216,7 @@ static BOOL ensure_audio_locked(void) {
     }
     if (!g_audio_session_ready) {
         if (![session setActive:YES error:&error]) {
-            NSLog(@"[JarBoxAudio] activation failed: %@",error);
+            background_set_error_locked(BG_AUDIO_ERROR_ACTIVATION,error);
             return NO;
         }
         g_audio_session_ready=YES;
@@ -99,10 +224,15 @@ static BOOL ensure_audio_locked(void) {
     return YES;
 }
 static BOOL background_play_locked(void) {
+    if (!g_background_requested) return NO;
     if ([NSProcessInfo processInfo].thermalState==NSProcessInfoThermalStateCritical) {
-        background_stop_locked(BG_AUDIO_THERMAL_CRITICAL);
+        if (!g_background_thermal_suppressed || g_background_player)
+            background_release_player_locked(BG_AUDIO_THERMAL_CRITICAL);
+        g_background_thermal_suppressed=YES;
+        g_background_reason=BG_AUDIO_THERMAL_CRITICAL;
         return NO;
     }
+    g_background_thermal_suppressed=NO;
     if (jvm_bridge_background_audio_policy()!=2) {
         background_stop_locked(BG_AUDIO_INELIGIBLE);
         return NO;
@@ -111,42 +241,57 @@ static BOOL background_play_locked(void) {
         g_background_reason=BG_AUDIO_INTERRUPTED;
         return NO;
     }
+    if (g_audio_services_lost) {
+        g_background_reason=BG_AUDIO_RESET;
+        return NO;
+    }
+    if (g_background_route_suppressed) {
+        g_background_reason=BG_AUDIO_ROUTE_LOST;
+        return NO;
+    }
     if (!ensure_audio_locked()) {
-        ++g_background_failures;
-        background_stop_locked(BG_AUDIO_FAILED);
+        background_fail_locked();
         return NO;
     }
     if (!g_background_player) {
         NSMutableData *data=[NSMutableData dataWithLength:JARBOX_AMBIENT_BYTES];
         NSError *error=nil;
-        if (jarbox_ambient_wav(data.mutableBytes,data.length))
-            g_background_player=[[AVAudioPlayer alloc] initWithData:data error:&error];
-        if (!g_background_player) {
-            NSLog(@"[JarBoxAudio] ambient creation failed: %@",error);
-            ++g_background_failures;
-            background_stop_locked(BG_AUDIO_FAILED);
+        if (!jarbox_ambient_wav(data.mutableBytes,data.length)) {
+            background_set_error_locked(BG_AUDIO_ERROR_CREATE,nil);
+            background_fail_locked();
             return NO;
         }
+        g_background_player=[[AVAudioPlayer alloc] initWithData:data error:&error];
+        if (!g_background_player) {
+            background_set_error_locked(BG_AUDIO_ERROR_CREATE,error);
+            background_fail_locked();
+            return NO;
+        }
+        g_background_player.delegate=[JarBoxBackgroundAudioDelegate sharedDelegate];
         g_background_player.numberOfLoops=-1;
         background_load_volume_locked();
-        // Retain the same source PCM and playback path at every volume.
         g_background_player.volume=(float)g_background_volume_percent/100.0f;
         if (![g_background_player prepareToPlay]) {
-            ++g_background_failures;
-            background_stop_locked(BG_AUDIO_FAILED);
+            background_set_error_locked(BG_AUDIO_ERROR_PREPARE,nil);
+            background_fail_locked();
             return NO;
         }
     }
     if (!g_background_player.isPlaying) {
         if (![g_background_player play]) {
-            ++g_background_failures;
-            background_stop_locked(BG_AUDIO_FAILED);
+            background_set_error_locked(BG_AUDIO_ERROR_PLAY,nil);
+            background_fail_locked();
             return NO;
         }
         ++g_background_starts;
     }
     g_background_reason=BG_AUDIO_PLAYING;
+    background_cancel_retry_locked();
     return YES;
+}
+static BOOL background_retry_now_locked(void) {
+    background_cancel_retry_locked();
+    return background_play_locked();
 }
 static void install_audio_observers(void) {
     static dispatch_once_t onceToken;
@@ -155,61 +300,103 @@ static void install_audio_observers(void) {
         [center addObserverForName:AVAudioSessionInterruptionNotification object:nil
                            queue:nil usingBlock:^(NSNotification *note) {
             dispatch_async(dispatch_get_main_queue(), ^{
-            @synchronized ([AVAudioSession class]) {
-                NSNumber *type=note.userInfo[AVAudioSessionInterruptionTypeKey];
-                if (type.unsignedIntegerValue==AVAudioSessionInterruptionTypeBegan) {
-                    g_audio_interrupted=YES;
-                    g_audio_session_ready=NO;
-                    ++g_background_interruptions;
-                    if (g_background_requested) {
-                        [g_background_player pause];
-                        g_background_reason=BG_AUDIO_INTERRUPTED;
-                    }
-                } else if (type.unsignedIntegerValue==AVAudioSessionInterruptionTypeEnded) {
-                    g_audio_interrupted=NO;
-                    g_audio_session_ready=NO;
-                    NSNumber *options=note.userInfo[AVAudioSessionInterruptionOptionKey];
-                    if (g_background_requested) {
-                        if (options.unsignedIntegerValue & AVAudioSessionInterruptionOptionShouldResume)
-                            (void)background_play_locked();
-                        else background_stop_locked(BG_AUDIO_RESUME_DENIED);
+                @synchronized ([AVAudioSession class]) {
+                    NSNumber *type=note.userInfo[AVAudioSessionInterruptionTypeKey];
+                    if (type.unsignedIntegerValue==AVAudioSessionInterruptionTypeBegan) {
+                        BOOL wasSuspended=[note.userInfo[AVAudioSessionInterruptionWasSuspendedKey] boolValue];
+                        g_audio_session_ready=NO;
+                        g_audio_session_category=-1;
+                        if (wasSuspended) {
+                            // This notification can arrive only after the process
+                            // resumes. Treat it as stale deactivation evidence,
+                            // not as an interruption that is still in progress.
+                            ++g_background_suspended_deactivations;
+                            g_audio_interrupted=NO;
+                            if (g_background_requested && jvm_bridge_scene_is_active()==0) {
+                                background_release_player_locked(BG_AUDIO_SUSPENDED_RECOVERY);
+                                (void)background_retry_now_locked();
+                            }
+                        } else {
+                            g_audio_interrupted=YES;
+                            ++g_background_interruptions;
+                            if (g_background_requested) {
+                                [g_background_player pause];
+                                g_background_reason=BG_AUDIO_INTERRUPTED;
+                            }
+                        }
+                    } else if (type.unsignedIntegerValue==AVAudioSessionInterruptionTypeEnded) {
+                        g_audio_interrupted=NO;
+                        g_audio_session_ready=NO;
+                        g_audio_session_category=-1;
+                        NSNumber *options=note.userInfo[AVAudioSessionInterruptionOptionKey];
+                        BOOL shouldResume=(options.unsignedIntegerValue &
+                            AVAudioSessionInterruptionOptionShouldResume)!=0;
+                        if (g_background_requested && jvm_bridge_scene_is_active()==0) {
+                            // Apple permits games that don't require user input
+                            // to resume when interruption ends without ShouldResume.
+                            if (!shouldResume) ++g_background_resume_without_should_resume;
+                            (void)background_retry_now_locked();
+                        }
                     }
                 }
-            }
             });
         }];
         [center addObserverForName:AVAudioSessionRouteChangeNotification object:nil
                            queue:nil usingBlock:^(NSNotification *note) {
             dispatch_async(dispatch_get_main_queue(), ^{
-            @synchronized ([AVAudioSession class]) {
-                ++g_background_routes;
-                NSNumber *reason=note.userInfo[AVAudioSessionRouteChangeReasonKey];
-                // Do not surprise the user by restarting on speakers after unplug.
-                if (g_background_requested &&
-                    reason.unsignedIntegerValue==AVAudioSessionRouteChangeReasonOldDeviceUnavailable)
-                    background_stop_locked(BG_AUDIO_ROUTE_LOST);
-            }
+                @synchronized ([AVAudioSession class]) {
+                    ++g_background_routes;
+                    NSNumber *reason=note.userInfo[AVAudioSessionRouteChangeReasonKey];
+                    if (reason.unsignedIntegerValue==AVAudioSessionRouteChangeReasonOldDeviceUnavailable) {
+                        background_load_volume_locked();
+                        // Preserve headphone privacy unless the user explicitly
+                        // muted the ambient source. A muted source may safely
+                        // continue on the built-in speaker without audible output.
+                        if (g_background_volume_percent>0 && !background_has_private_output_locked()) {
+                            g_background_route_suppressed=YES;
+                            background_release_player_locked(BG_AUDIO_ROUTE_LOST);
+                            background_cancel_retry_locked();
+                            return;
+                        }
+                    }
+                    if (g_background_route_suppressed && background_has_private_output_locked())
+                        g_background_route_suppressed=NO;
+                    if (g_background_requested && !g_background_route_suppressed &&
+                        !g_audio_interrupted && jvm_bridge_scene_is_active()==0 &&
+                        (!g_background_player || !g_background_player.isPlaying))
+                        (void)background_retry_now_locked();
+                }
+            });
+        }];
+        [center addObserverForName:AVAudioSessionMediaServicesWereLostNotification object:nil
+                           queue:nil usingBlock:^(NSNotification *note) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                (void)note;
+                @synchronized ([AVAudioSession class]) {
+                    g_audio_services_lost=YES;
+                    g_audio_session_ready=NO;
+                    g_audio_session_category=-1;
+                    if (g_background_requested || g_background_player)
+                        background_release_player_locked(BG_AUDIO_RESET);
+                    background_cancel_retry_locked();
+                }
             });
         }];
         [center addObserverForName:AVAudioSessionMediaServicesWereResetNotification object:nil
                            queue:nil usingBlock:^(NSNotification *note) {
             dispatch_async(dispatch_get_main_queue(), ^{
-            (void)note;
-            @synchronized ([AVAudioSession class]) {
-                ++g_background_resets;
-                g_audio_session_ready=NO;
-                g_audio_session_category=-1;
-                g_audio_interrupted=NO;
-                // Recover only JarBox's own ambient player, never Java media.
-                // A prior route-loss or denied-resume decision stays respected.
-                const BOOL resumeAmbient=g_background_requested && !jvm_bridge_scene_is_active();
-                if (g_background_requested || g_background_player)
-                    background_stop_locked(BG_AUDIO_RESET);
-                if (resumeAmbient) {
-                    g_background_requested=YES;
-                    (void)background_play_locked();
+                (void)note;
+                @synchronized ([AVAudioSession class]) {
+                    ++g_background_resets;
+                    g_audio_services_lost=NO;
+                    g_audio_session_ready=NO;
+                    g_audio_session_category=-1;
+                    g_audio_interrupted=NO;
+                    if (g_background_player)
+                        background_release_player_locked(BG_AUDIO_RESET);
+                    if (g_background_requested && jvm_bridge_scene_is_active()==0)
+                        (void)background_retry_now_locked();
                 }
-            }
             });
         }];
     });
@@ -222,14 +409,12 @@ int j2me_audio_background_start(void) {
     if (![NSThread isMainThread]) return 0;
     install_audio_observers();
     @synchronized ([AVAudioSession class]) {
+        g_background_requested=YES;
         if (g_audio_interrupted) {
-            // Preserve intent, but only resume on the OS ShouldResume event.
-            g_background_requested=YES;
             g_background_reason=BG_AUDIO_INTERRUPTED;
             return 0;
         }
-        g_background_requested=YES;
-        return background_play_locked();
+        return background_retry_now_locked()?1:0;
     }
 }
 void j2me_audio_background_stop(void) {
@@ -239,30 +424,54 @@ void j2me_audio_background_stop(void) {
 void j2me_audio_background_revalidate(void) {
     if (![NSThread isMainThread]) return;
     @synchronized ([AVAudioSession class]) {
-        if ((g_background_requested || g_background_player) &&
-            [NSProcessInfo processInfo].thermalState==NSProcessInfoThermalStateCritical)
-            background_stop_locked(BG_AUDIO_THERMAL_CRITICAL);
-        else if ((g_background_requested || g_background_player) &&
-            jvm_bridge_background_audio_policy()!=2)
+        if (!g_background_requested && !g_background_player) return;
+        // Never start ambient audio while the game UI is active.
+        if (jvm_bridge_scene_is_active()!=0) return;
+        if (jvm_bridge_background_audio_policy()!=2) {
             background_stop_locked(BG_AUDIO_INELIGIBLE);
-        else if (g_background_requested && !g_audio_interrupted && !g_background_player.isPlaying) {
-            ++g_background_failures;
-            background_stop_locked(BG_AUDIO_FAILED);
+            return;
         }
+        if ([NSProcessInfo processInfo].thermalState==NSProcessInfoThermalStateCritical) {
+            (void)background_play_locked();
+            return;
+        }
+        if (g_background_thermal_suppressed) g_background_thermal_suppressed=NO;
+        if (g_audio_interrupted || g_audio_services_lost || g_background_route_suppressed) return;
+        if (g_background_player.isPlaying) return;
+        // Lifecycle and power/thermal notifications are recovery triggers,
+        // not periodic health polling.
+        (void)background_retry_now_locked();
     }
 }
 JarBoxBackgroundAudioSnapshot j2me_audio_background_snapshot(void) {
     JarBoxBackgroundAudioSnapshot out={0};
     @synchronized ([AVAudioSession class]) {
-        out.requested=g_background_requested; out.playing=g_background_player.isPlaying;
-        out.interrupted=g_audio_interrupted; out.policy=jvm_bridge_background_audio_policy();
+        out.requested=g_background_requested;
+        out.playing=g_background_player.isPlaying;
+        out.interrupted=g_audio_interrupted;
+        out.policy=jvm_bridge_background_audio_policy();
         background_load_volume_locked();
         out.volume_percent=g_background_volume_percent;
         out.player_volume_percent=g_background_player?(int)lroundf(g_background_player.volume*100.0f):-1;
         out.volume_changes=g_background_volume_changes;
-        out.reason=g_background_reason; out.starts=g_background_starts; out.stops=g_background_stops;
-        out.interruptions=g_background_interruptions; out.route_changes=g_background_routes;
-        out.media_resets=g_background_resets; out.failures=g_background_failures;
+        out.reason=g_background_reason;
+        out.starts=g_background_starts;
+        out.stops=g_background_stops;
+        out.interruptions=g_background_interruptions;
+        out.route_changes=g_background_routes;
+        out.media_resets=g_background_resets;
+        out.failures=g_background_failures;
+        out.retry_pending=g_background_retry_pending;
+        out.retry_attempts=(int)g_background_retry_attempts;
+        out.route_suppressed=g_background_route_suppressed;
+        out.thermal_suppressed=g_background_thermal_suppressed;
+        out.session_ready=g_audio_session_ready;
+        out.session_category=g_audio_session_category;
+        out.last_error_stage=g_background_last_error_stage;
+        out.last_error_code=g_background_last_error_code;
+        out.retry_total=g_background_retry_total;
+        out.suspended_deactivations=g_background_suspended_deactivations;
+        out.resume_without_should_resume=g_background_resume_without_should_resume;
     }
     return out;
 }
