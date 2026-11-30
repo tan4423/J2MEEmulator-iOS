@@ -10,7 +10,7 @@ class StatusNotificationDeliveryTest(unittest.TestCase):
     def test_background_status_is_single_passive_silent_entry(self):
         source = APP.read_text(encoding="utf-8")
         publish = source.split("static func publish(library:", 1)[1].split(
-            "\\n    }\\n}", 1
+            "\n    }\n}", 1
         )[0]
 
         self.assertIn('static let identifier = "jarbox.running.status"', source)
@@ -32,11 +32,11 @@ class StatusNotificationDeliveryTest(unittest.TestCase):
     def test_status_notification_is_never_presented_as_foreground_banner(self):
         source = APP.read_text(encoding="utf-8")
         start = source.index(
-            "nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,\\n"
+            "nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,\n"
             "        willPresent notification:"
         )
         end = source.index(
-            "\\n    nonisolated func userNotificationCenter", start + 1
+            "\n    nonisolated func userNotificationCenter", start + 1
         )
         handler = source[start:end]
 
