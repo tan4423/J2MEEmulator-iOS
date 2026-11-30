@@ -435,37 +435,7 @@ workflows:
           /usr/bin/unzip -tq "$GITHUB_WORKSPACE/J2ME-Treo-jar-cpu-audit-unsigned.ipa"
           # Never reintroduce a bundled MIDI sound bank.
           /usr/bin/unzip -Z1 "$GITHUB_WORKSPACE/J2ME-Treo-jar-cpu-audit-unsigned.ipa" > "$RUNNER_TEMP/ipa-entries.txt"
-          if grep -Ei '\.(sf2|dls|sf3)          ipa_plist="$RUNNER_TEMP/packaged-Info.plist"
-          unzip -p "$GITHUB_WORKSPACE/J2ME-Treo-jar-cpu-audit-unsigned.ipa" "Payload/*.app/Info.plist" > "$ipa_plist"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :JarBoxBuildCommit' "$ipa_plist")" = "$build_commit"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :JarBoxBootPatch' "$ipa_plist")" = "java8_stringjoiner_profile_v10"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :JarBoxPerfProfile' "$ipa_plist")" = "$perf_profile"
-          echo "[JarBoxNET][BUILD] stamped IPA archive verified"
-
-          # Preserve exact-build symbols outside the IPA. A later rebuild
-          # of the same commit is not a substitute for a matching UUID.
-          executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")"
-          dsym="$app.dSYM"
-          test -f "$app/$executable"
-          test -f "$dsym/Contents/Resources/DWARF/$executable"
-          symbol_stage="$(mktemp -d)"
-          xcrun dwarfdump --uuid "$app/$executable" > "$symbol_stage/executable-uuid.txt"
-          xcrun dwarfdump --uuid "$dsym/Contents/Resources/DWARF/$executable" > "$symbol_stage/dsym-uuid.txt"
-          awk '/^UUID: / {print $2, $3}' "$symbol_stage/executable-uuid.txt" | sort > "$symbol_stage/executable-uuid.normalized"
-          awk '/^UUID: / {print $2, $3}' "$symbol_stage/dsym-uuid.txt" | sort > "$symbol_stage/dsym-uuid.normalized"
-          test -s "$symbol_stage/executable-uuid.normalized"
-          cmp "$symbol_stage/executable-uuid.normalized" "$symbol_stage/dsym-uuid.normalized"
-          printf '%s\n' "$build_commit" > "$symbol_stage/build-commit.txt"
-          ditto "$dsym" "$symbol_stage/$(basename "$dsym")"
-          (cd "$symbol_stage" && /usr/bin/zip -qry "$GITHUB_WORKSPACE/JarBox-symbols.zip" .)
-          /usr/bin/unzip -tq "$GITHUB_WORKSPACE/JarBox-symbols.zip"
-          cat "$symbol_stage/executable-uuid.txt"
-          echo "[JarBoxVM][BUILD] matching dSYM archive verified"
-    artifacts:
-      - J2ME-Treo-jar-cpu-audit-unsigned.ipa
-      - JarBox-symbols.zip
-
- "$RUNNER_TEMP/ipa-entries.txt"; then
+          if grep -Ei '\.(sf2|dls|sf3)$' "$RUNNER_TEMP/ipa-entries.txt"; then
             echo "Unexpected bundled SoundFont" >&2
             exit 1
           fi
