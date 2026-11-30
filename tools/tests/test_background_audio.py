@@ -112,7 +112,7 @@ int main(void) {
         self.assertIn("AVAudioSessionMediaServicesWereResetNotification",audio)
         self.assertIn("background_retry_now_locked();",audio)
         self.assertIn("background_schedule_retry_locked(void)",audio)
-        self.assertIn("dispatch_after(DISPATCH_TIME_NOW,delay,dispatch_get_main_queue()",audio)
+        self.assertIn("dispatch_after(dispatch_time(DISPATCH_TIME_NOW,delay),dispatch_get_main_queue()",audio)
         self.assertIn("g_background_retry_attempts>=sizeof(delays)/sizeof(delays[0])",audio)
         self.assertIn("g_background_resume_without_should_resume",audio)
         self.assertIn("g_background_suspended_deactivations",audio)
