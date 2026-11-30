@@ -196,6 +196,8 @@ int main(void){
         self.assertIn("gameplay_worker",f)
         self.assertIn("g_bridge_background_keepalive_token",f)
         self.assertIn("QOS_CLASS_UTILITY:QOS_CLASS_BACKGROUND",f)
+        self.assertIn("jvm_bridge_scene_is_active()==0",f)
+        self.assertIn("atomic_compare_exchange_strong_explicit(&g_bridge_background_keepalive_token",b)
         self.assertIn("energy_gameplay_utility",b)
         u=(VM/"jvm_util.c").read_text()
         self.assertIn("jvm_bridge_energy_checkpoint(runtime->jvm->session);",u)

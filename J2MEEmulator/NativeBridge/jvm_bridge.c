@@ -997,6 +997,7 @@ void jvm_bridge_energy_checkpoint(JarBoxSession *s) {
     if (t->energy.disabled &&
         !jbe_retry_ready(&t->energy,requested,bridge_memory_clock())) return;
     const int gameplay_keepalive=
+        jvm_bridge_scene_is_active()==0 &&
         __atomic_load_n(&t->gameplay_worker,__ATOMIC_RELAXED)!=0 &&
         atomic_load_explicit(&g_bridge_background_keepalive_token,memory_order_acquire)==s->token;
     const int target_qos=gameplay_keepalive?QOS_CLASS_UTILITY:QOS_CLASS_BACKGROUND;
@@ -2049,6 +2050,9 @@ static void bridge_begin_slot_cleanup(JarBoxVMContext *slot) {
     // admission. Subsequent focus calls cannot pin a CLEANUP slot.
     pthread_mutex_lock(&g_bridge_focus_transition_lock);
     pthread_mutex_lock(&g_bridge_lifecycle_lock);
+    uint_fast64_t expected_background_token=atomic_load_explicit(&slot->token,memory_order_acquire);
+    (void)atomic_compare_exchange_strong_explicit(&g_bridge_background_keepalive_token,
+        &expected_background_token,0,memory_order_acq_rel,memory_order_acquire);
     atomic_store_explicit(&slot->phase, BRIDGE_CLEANUP, memory_order_release);
     jarbox_registry_begin_stop(&g_bridge_registry,
         atomic_load_explicit(&slot->token, memory_order_acquire));
