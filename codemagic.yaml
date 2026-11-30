@@ -124,8 +124,8 @@ workflows:
           # Existing public/protected/package ABI must remain present.
           # Ignore new private helpers and permit additional public methods.
           for entry in java/net/Socket.class 'java/net/Socket$1.class' 'java/net/Socket$2.class'; do
-            javap -s "$socket_old/$entry" | sed '/^Compiled from /d; /^}/d; /^$/d' | sort > "$RUNNER_TEMP/socket-old-api"
-            javap -s "$socket_new/$entry" | sed '/^Compiled from /d; /^}/d; /^$/d' | sort > "$RUNNER_TEMP/socket-new-api"
+            javap -s "$socket_old/$entry" | sed '/^Compiled from /d; /^}/d; /^$/d; s/ synchronized / /g; s/ volatile / /g' | sort > "$RUNNER_TEMP/socket-old-api"
+            javap -s "$socket_new/$entry" | sed '/^Compiled from /d; /^}/d; /^$/d; s/ synchronized / /g; s/ volatile / /g' | sort > "$RUNNER_TEMP/socket-new-api"
             comm -23 "$RUNNER_TEMP/socket-old-api" "$RUNNER_TEMP/socket-new-api" > "$RUNNER_TEMP/socket-missing-api"
             if [ -s "$RUNNER_TEMP/socket-missing-api" ]; then
               cat "$RUNNER_TEMP/socket-missing-api"

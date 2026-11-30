@@ -390,6 +390,47 @@ int jarbox_net_duplicate_for_tls(int fd) {
     pthread_mutex_unlock(&jarbox_net_lock);
     return jarbox_net_register(copy);
 }
+/* Keep a nonblocking TCP listener leased across poll and accept. */
+int jarbox_net_accept_tcp(JarBoxSession *owner,int *listener,int *accepted) {
+    JarBoxNetLease lease;
+    if(!accepted || !jarbox_net_acquire(owner,listener,&lease))return -1;
+    int type=0; socklen_t size=sizeof(type);
+    int result=-1;
+    if(getsockopt(lease.fd,SOL_SOCKET,SO_TYPE,&type,&size)!=0)goto done;
+    if(type!=SOCK_STREAM){result=-2;goto done;}
+    int flags=fcntl(lease.fd,F_GETFL);
+    if(flags<0 || !(flags&O_NONBLOCK))goto done;
+    struct pollfd p={lease.fd,POLLIN,0};
+    int ready=poll(&p,1,100);
+    if(ready==0 || (ready<0 && errno==EINTR)){result=1;goto done;}
+    if(ready<0 || (p.revents&POLLNVAL) || !(p.revents&POLLIN))goto done;
+    int fd=(int)accept(lease.fd,NULL,NULL);
+    if(fd<0) {
+        if(errno==EINTR || errno==EAGAIN || errno==EWOULDBLOCK || errno==ECONNABORTED)result=1;
+        goto done;
+    }
+    JarBoxNetScope prior=jarbox_net_scope_enter(owner,0);
+    fd=jarbox_net_register(fd);
+    jarbox_net_scope_leave(prior);
+    if(fd<0)goto done;
+    pthread_mutex_lock(&jarbox_net_lock);
+    JarBoxNetFd *entry=lease.entry;
+    int live=*listener==lease.fd && (!entry || !entry->closing) &&
+             !jarbox_net_owner_stopped(owner);
+    if(live){*accepted=fd;result=0;}
+    pthread_mutex_unlock(&jarbox_net_lock);
+    if(!live)jarbox_net_close_value(&fd,1,-1);
+done:
+    if(result==1) {
+        pthread_mutex_lock(&jarbox_net_lock);
+        JarBoxNetFd *entry=lease.entry;
+        if(*listener!=lease.fd || (entry && entry->closing) ||
+           jarbox_net_owner_stopped(owner))result=-1;
+        pthread_mutex_unlock(&jarbox_net_lock);
+    }
+    jarbox_net_release(&lease);
+    return result;
+}
 static int64_t jarbox_net_now_ms(void) {
     struct timespec now;
     if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return -1;
@@ -470,6 +511,9 @@ int jarbox_net_acquire(JarBoxSession *owner,int *fd,JarBoxNetLease *lease) {
 void jarbox_net_release(JarBoxNetLease *lease) {*lease=(JarBoxNetLease){-1,NULL};}
 int jarbox_net_shutdown_fd(int *fd, int direction) {
     return fd && *fd >= 0 ? shutdown(*fd, direction) : -1;
+}
+int jarbox_net_accept_tcp(JarBoxSession *owner,int *listener,int *accepted) {
+    (void)owner;(void)listener;(void)accepted;return -2;
 }
 #define jarbox_net_register(fd) (fd)
 #define jarbox_net_socket(family,type,protocol) ((int)socket(family,type,protocol))

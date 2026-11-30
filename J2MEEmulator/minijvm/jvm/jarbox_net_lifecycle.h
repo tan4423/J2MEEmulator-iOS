@@ -19,6 +19,8 @@ int jarbox_net_open_begin(int *fd);
 void jarbox_net_scope_opening(int *fd);
 int jarbox_net_open_finish(JarBoxSession *owner,int *fd,int *candidate,int success);
 void jarbox_net_close_handle(int *fd);
+/* TCP listener: 0 accepted, 1 retry, -1 terminal, -2 legacy non-TCP. */
+int jarbox_net_accept_tcp(JarBoxSession *owner,int *listener,int *accepted);
 unsigned jarbox_net_stop_owner(JarBoxSession *owner);
 unsigned jarbox_net_release_owner(JarBoxSession *owner);
 int jarbox_net_duplicate_for_tls(int fd);

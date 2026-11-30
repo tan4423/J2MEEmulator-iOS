@@ -449,26 +449,30 @@ s32 org_mini_net_SocketNative_accept0(Runtime *runtime, JClass *clazz) {
         s32 ret = 0;
         while (1) {
             JBN_WORKER(runtime);
-        jthread_block_enter(runtime);
-            JarBoxNetScope prior = jarbox_net_scope_enter(runtime->jvm->session, 0);
-            ret = mbedtls_net_accept(ctx, &cltsock->contex, NULL, 0, NULL);
-            jarbox_net_scope_leave(prior);
+            jthread_block_enter(runtime);
+            int accept_result=jarbox_net_accept_tcp(runtime->jvm->session,&ctx->fd,&cltsock->contex.fd);
+            if(accept_result==-2) {
+                JarBoxNetScope prior = jarbox_net_scope_enter(runtime->jvm->session, 0);
+                ret = mbedtls_net_accept(ctx, &cltsock->contex, NULL, 0, NULL);
+                jarbox_net_scope_leave(prior);
+            } else {
+                ret=accept_result==1?MBEDTLS_ERR_SSL_WANT_READ:accept_result;
+            }
             jthread_block_exit(runtime);
             if (runtime->thrd_info->is_interrupt ||
-                __atomic_load_n(&runtime->jvm->session->network_stopping, __ATOMIC_ACQUIRE)) {//vm notify thread destroy
+                (runtime->jvm->session && __atomic_load_n(&runtime->jvm->session->network_stopping, __ATOMIC_ACQUIRE))) {
                 ret = -1;
                 break;
             }
             if (ret == MBEDTLS_ERR_SSL_WANT_READ) {
-                thrd_yield();
-                mbedtls_net_usleep(10000);//10ms
+                if(accept_result==-2) {
+                    thrd_yield();
+                    mbedtls_net_usleep(10000);
+                }
                 continue;
-            } else if (ret < 0) {
-                ret = -1;
-                break;
-            } else {
-                break;
             }
+            if (ret < 0) ret = -1;
+            break;
         }
         if (ret < 0) mbedtls_net_free(&cltsock->contex);
         gc_obj_release(runtime->jvm->collector, cltarr);

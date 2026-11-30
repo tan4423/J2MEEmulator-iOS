@@ -1,0 +1,40 @@
+name: JarBox Network V9 focused checks
+on:
+  push:
+    branches: [jarbox-v8-combat-recorder]
+    paths:
+      - 'J2MEEmulator/minijvm/jvm/jarbox_net_lifecycle.h'
+      - 'J2MEEmulator/minijvm/jvm/jni_io.c'
+      - 'J2MEEmulator/minijvm/utils/https/**'
+      - 'J2MEEmulator/RuntimePatches/java/net/**'
+      - 'J2MEEmulator/RuntimePatches/org/mini/net/socket/**'
+      - 'tools/tests/test_socket*.py'
+      - 'tools/tests/test_small_packet_stream.py'
+      - 'tools/tests/test_tls_stream_contract.py'
+      - 'codemagic.yaml'
+      - '.github/workflows/jarbox-network-v9-check.yml'
+permissions:
+  contents: read
+jobs:
+  network:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Focused native and Java stream tests
+        run: |
+          python3 -m unittest discover -s tools/tests -p 'test_socket*.py' -v
+          python3 -m unittest discover -s tools/tests -p test_small_packet_stream.py -v
+          python3 -m unittest discover -s tools/tests -p test_tls_stream_contract.py -v
+      - name: Compile actual miniJVM boot socket classes
+        run: |
+          set -euo pipefail
+          jars="$PWD/J2MEEmulator/Resources/jars"
+          classes="$(mktemp -d)"
+          javac -source 8 -target 8 -bootclasspath "$jars/minijvm_rt.jar:$jars/j2me_api.jar" -sourcepath '' -d "$classes" J2MEEmulator/RuntimePatches/java/net/Socket.java J2MEEmulator/RuntimePatches/org/mini/net/socket/Protocol.java

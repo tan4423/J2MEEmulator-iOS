@@ -45,7 +45,7 @@ public class Protocol implements ConnectionBaseInterface, SocketConnection {
     /**
      * Socket object used by native code
      */
-    byte[] handle;
+    volatile byte[] handle;
     boolean jarboxOutgoing;
 
     /**
@@ -414,9 +414,10 @@ class PrivateInputStream extends InputStream {
 
     private int readOnce(Protocol p, byte[] b, int off, int len) throws IOException {
         int n = SocketNative.read(p.handle, b, off, len);
-        if (n == -2) throw new SocketTimeoutException();
+        // SocketNative.read maps native timeout to zero; it is not EOF.
+        if (n == -2 || n == 0) throw new SocketTimeoutException();
         if (n < 0) { eof = true; return -1; }
-        if (n == 0 || n > len) throw new IOException("socket read made no progress");
+        if (n > len) throw new IOException("invalid socket read count");
         return n;
     }
     private int refill(Protocol p) throws IOException {
@@ -508,16 +509,12 @@ class PrivateInputStream extends InputStream {
      */
     synchronized public int read(byte b[], int off, int len)
             throws IOException {
-        ensureOpen();
-        if (eof) {
-            return -1;
-        }
-        if (len == 0) {
-            return 0;
-        }
         if (b == null) throw new NullPointerException();
         if (off < 0 || len < 0 || off > b.length || len > b.length - off)
             throw new IndexOutOfBoundsException();
+        if (len == 0) return 0;
+        ensureOpen();
+        if (eof) return -1;
         Protocol p = parent;
         if (p == null) throw new IOException("Stream closed");
         if (pending > 0 || (p.jarboxOutgoing && !p.nonBlock)) {
@@ -535,7 +532,7 @@ class PrivateInputStream extends InputStream {
         int n = 0;
         while (n < len) {
             int count = SocketNative.read(p.handle, b, off + n, len - n);
-            if (count == -2) {
+            if (count == -2 || count == 0) {
                 if (n > 0) return n;
                 throw new SocketTimeoutException();
             }
@@ -545,10 +542,6 @@ class PrivateInputStream extends InputStream {
                     n = -1;
                 }
                 break;
-            }
-            if (count == 0) {
-                if (n > 0) return n;
-                throw new IOException("socket read made no progress");
             }
             n += count;
             if (n == len) {
@@ -583,11 +576,13 @@ class PrivateInputStream extends InputStream {
      * @throws IOException if an I/O error occurs
      */
     public void close() throws IOException {
-        if (parent != null) {
-            ensureOpen();
-            parent.realClose();
-            parent.isopen = false;
+        Protocol p = parent;
+        if (p == null) return;
+        synchronized (p) {
+            if (parent != p) return;
             parent = null;
+            p.isopen = false;
+            p.realClose();
         }
     }
 }
@@ -600,7 +595,7 @@ class PrivateOutputStream extends OutputStream {
     /**
      * Pointer to the connection
      */
-    private Protocol parent;
+    private volatile Protocol parent;
 
     /**
      * Constructor
@@ -636,19 +631,11 @@ class PrivateOutputStream extends OutputStream {
      *                     closed.
      */
     synchronized public void write(int b) throws IOException {
-        ensureOpen();
-        while (true) {
-            int res = SocketNative.writeByte(parent.handle, b);
-            if (res == -1) {
-                throw new IOException("socket write error");
-            } else if (res == -2) {
-                throw new SocketTimeoutException();
-            }
-            if (res != 0) {
-                // IMPL_NOTE: should EOFException be thrown if write fails?
-                return;
-            }
-        }
+        Protocol p = parent;
+        if (p == null) throw new IOException("Stream closed");
+        int res = SocketNative.writeByte(p.handle, b);
+        if (res == -2 || res == 0) throw new SocketTimeoutException();
+        if (res != 1) throw new IOException("socket write error");
     }
 
     /**
@@ -667,23 +654,27 @@ class PrivateOutputStream extends OutputStream {
      */
     synchronized public void write(byte b[], int off, int len)
             throws IOException {
-        ensureOpen();
-        if (len == 0) {
-            return;
-        }
-
-        int n = 0, w;
-        while (true) {
-            w = SocketNative.write(parent.handle, b, off + n, len - n);
-            if (w == -1) {
-                throw new IOException("socket write error");
-            } else if (w == -2) {
-                throw new SocketTimeoutException();
+        if (b == null) throw new NullPointerException();
+        if (off < 0 || len < 0 || off > b.length || len > b.length - off)
+            throw new IndexOutOfBoundsException();
+        if (len == 0) return;
+        Protocol p = parent;
+        if (p == null) throw new IOException("Stream closed");
+        int n = 0;
+        while (n < len) {
+            if (parent != p) {
+                InterruptedIOException error = new InterruptedIOException("Stream closed");
+                error.bytesTransferred = n;
+                throw error;
             }
+            int w = SocketNative.write(p.handle, b, off + n, len - n);
+            if (w == -2 || w == 0) {
+                SocketTimeoutException error = new SocketTimeoutException();
+                error.bytesTransferred = n;
+                throw error;
+            }
+            if (w < 0 || w > len - n) throw new IOException("socket write error");
             n += w;
-            if (n == len) {
-                break;
-            }
         }
     }
 
@@ -693,11 +684,13 @@ class PrivateOutputStream extends OutputStream {
      * @throws IOException if an I/O error occurs
      */
     public void close() throws IOException {
-        if (parent != null) {
-            ensureOpen();
-            parent.realClose();
-            parent.osopen = false;
+        Protocol p = parent;
+        if (p == null) return;
+        synchronized (p) {
+            if (parent != p) return;
             parent = null;
+            p.osopen = false;
+            p.realClose();
         }
     }
 

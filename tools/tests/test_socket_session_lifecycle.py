@@ -31,6 +31,21 @@ typedef struct {int fd;} mbedtls_net_context;
 """
 MAIN=r"""
 #define CHECK(x) do {if(!(x)){fprintf(stderr,"failure %d\n",__LINE__);return 1;}}while(0)
+typedef struct {JarBoxSession *owner;int fd,signal;int result;} ConcurrentRead;
+static void *blocked_reader(void *arg) {
+    ConcurrentRead *r=arg;
+    JarBoxNetLease lease;
+    if(!jarbox_net_acquire(r->owner,&r->fd,&lease)) {
+        r->result=-2;
+        (void)write(r->signal,"x",1);
+        return NULL;
+    }
+    (void)write(r->signal,"r",1);
+    char c;
+    r->result=(int)recv(lease.fd,&c,1,0);
+    jarbox_net_release(&lease);
+    return NULL;
+}
 int main(void){
     int va=1,vb=2;
     JarBoxSession *a=jarbox_session_create(&va), *b=jarbox_session_create(&vb);
@@ -176,6 +191,47 @@ int main(void){
     CHECK(jarbox_net_open_finish(a,&opening,&candidate,1)&&candidate==-1&&opening==cp[0]);
     jarbox_net_close_handle(&opening);CHECK(opening==-3 && fcntl(cp[0],F_GETFD)<0);
     close(cp[1]);jarbox_net_scope_leave(prior);
+    // TCP accept: owner isolation, readiness, and close without fd reuse.
+    int lf=socket(AF_INET,SOCK_STREAM,0);CHECK(lf>=0);
+    struct sockaddr_in la={0};la.sin_family=AF_INET;
+    CHECK(inet_pton(AF_INET,"127.0.0.1",&la.sin_addr)==1);
+    CHECK(bind(lf,(struct sockaddr*)&la,sizeof(la))==0);
+    CHECK(listen(lf,2)==0);
+    socklen_t lasz=sizeof(la);CHECK(getsockname(lf,(struct sockaddr*)&la,&lasz)==0);
+    CHECK(fcntl(lf,F_SETFL,fcntl(lf,F_GETFL)|O_NONBLOCK)==0);
+    prior=jarbox_net_scope_enter(a,0);CHECK(jarbox_net_register(lf)==lf);jarbox_net_scope_leave(prior);
+    int af=-1;
+    CHECK(jarbox_net_accept_tcp(b,&lf,&af)==-1 && af==-1);
+    CHECK(jarbox_net_accept_tcp(a,&lf,&af)==1 && af==-1);
+    int peer2=socket(AF_INET,SOCK_STREAM,0);CHECK(peer2>=0);
+    CHECK(connect(peer2,(struct sockaddr*)&la,lasz)==0);
+    CHECK(jarbox_net_accept_tcp(a,&lf,&af)==0 && af>=0);
+    CHECK(jarbox_net_find(af)->owner==a);
+    jarbox_net_close_handle(&lf);CHECK(lf==-3);
+    CHECK(jarbox_net_accept_tcp(a,&lf,&candidate)==-1);
+    CHECK(send(peer2,"x",1,0)==1&&recv(af,&c,1,0)==1&&c=='x');
+    jarbox_net_close_handle(&af);close(peer2);
+    // A blocked receive in tab A must not stall tab B's transport.
+    int pa[2],pb[2],syncpipe[2];
+    CHECK(socketpair(AF_UNIX,SOCK_STREAM,0,pa)==0);
+    CHECK(socketpair(AF_UNIX,SOCK_STREAM,0,pb)==0);
+    CHECK(pipe(syncpipe)==0);
+    prior=jarbox_net_scope_enter(a,0);CHECK(jarbox_net_register(pa[0])==pa[0]);jarbox_net_scope_leave(prior);
+    prior=jarbox_net_scope_enter(b,0);CHECK(jarbox_net_register(pb[0])==pb[0]);jarbox_net_scope_leave(prior);
+    ConcurrentRead reading={a,pa[0],syncpipe[1],-9};
+    pthread_t reader;
+    CHECK(pthread_create(&reader,NULL,blocked_reader,&reading)==0);
+    CHECK(read(syncpipe[0],&c,1)==1 && c=='r');
+    JarBoxNetLease independent;
+    CHECK(jarbox_net_acquire(b,&pb[0],&independent));
+    CHECK(send(independent.fd,"B",1,0)==1&&recv(pb[1],&c,1,0)==1&&c=='B');
+    jarbox_net_release(&independent);
+    jarbox_net_close_handle(&pa[0]);
+    CHECK(pthread_join(reader,NULL)==0 && reading.result==0);
+    CHECK(jarbox_net_acquire(b,&pb[0],&independent));
+    CHECK(send(pb[1],"C",1,0)==1&&recv(independent.fd,&c,1,0)==1&&c=='C');
+    jarbox_net_release(&independent);
+    jarbox_net_close_handle(&pb[0]);close(pa[1]);close(pb[1]);close(syncpipe[0]);close(syncpipe[1]);
     // Deliberate hash collision with two distinct owners.
     int z[2];CHECK(socketpair(AF_UNIX,SOCK_STREAM,0,z)==0);
     int hi=fcntl(z[0],F_DUPFD,z[0]+256);
