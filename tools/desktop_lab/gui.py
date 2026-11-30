@@ -307,7 +307,7 @@ class Lab:
         path=filedialog.asksaveasfilename(defaultextension=".zip",initialfile="JarBox-research-"+self.session.name+".zip",filetypes=[("Research ZIP","*.zip")])
         if not path:return
         with zipfile.ZipFile(path,"w",zipfile.ZIP_DEFLATED) as z:
-            for name in ("session.json","trace.csv","trace.csv.edges.tsv","trace.csv.effects.csv","trace.csv.network.csv"):
+            for name in ("session.json","trace.csv","trace.csv.edges.tsv","trace.csv.effects.csv","trace.csv.network.csv","trace.csv.combat-latency.csv"):
                 f=self.session/name
                 if f.is_file():z.write(f,name)
         messagebox.showinfo("Export","Research ZIP saved. No game JAR or raw log included.")

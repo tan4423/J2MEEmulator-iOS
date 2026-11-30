@@ -108,12 +108,18 @@ static int wsa_init_done = 0;
 #if defined(__APPLE__) || defined(__linux__)
 #include <pthread.h>
 #include <stdlib.h>
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB && defined(__linux__)
+#include <netinet/tcp.h>
+#endif
 #include <time.h>
 typedef struct JarBoxNetFd {
     struct JarBoxNetFd *next, *hash_next;
     JarBoxSession *owner;
     int fd;
     unsigned leases, closing;
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+    unsigned lab_connected;
+#endif
 } JarBoxNetFd;
 static JarBoxNetFd *jarbox_net_fds;
 #define JBN_FD_BUCKETS 256u
@@ -249,6 +255,9 @@ static int jarbox_net_register(int fd) {
     entry->owner = jarbox_net_scope.owner;
     entry->fd = fd;
     entry->leases=entry->closing=0;
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+    entry->lab_connected=0;
+#endif
     entry->next = jarbox_net_fds;
     jarbox_net_fds = entry;
     unsigned bucket=jarbox_net_bucket(fd);
@@ -297,6 +306,41 @@ void jarbox_net_release(JarBoxNetLease *lease) {
     pthread_mutex_unlock(&jarbox_net_lock);
     if(fd>=0)close(fd);
 }
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+void jarbox_lab_net_connected(JarBoxSession *owner,int *fd) {
+    if(!owner||!fd||jarbox_http_current())return;
+    pthread_mutex_lock(&jarbox_net_lock);
+    JarBoxNetFd *p=jarbox_net_find(*fd);
+    if(p&&p->owner==owner&&!p->closing)p->lab_connected=1;
+    pthread_mutex_unlock(&jarbox_net_lock);
+}
+int jarbox_lab_net_rtt(JarBoxSession *owner,unsigned *count,unsigned *max_us) {
+    *count=0;*max_us=0;
+#if defined(__linux__)
+    if(!owner)return -1;
+    JarBoxNetLease held[16];unsigned used=0,min=UINT_MAX;
+    pthread_mutex_lock(&jarbox_net_lock);
+    for(JarBoxNetFd *p=jarbox_net_fds;p&&used<16;p=p->next) {
+        if(p->owner!=owner||!p->lab_connected||p->closing||p->leases==UINT_MAX)continue;
+        ++p->leases;held[used++]=(JarBoxNetLease){p->fd,p};
+    }
+    pthread_mutex_unlock(&jarbox_net_lock);
+    for(unsigned i=0;i<used;i++){
+        struct tcp_info info={0};socklen_t len=sizeof(info);
+        if(!getsockopt(held[i].fd,IPPROTO_TCP,TCP_INFO,&info,&len)&&
+           info.tcpi_state==TCP_ESTABLISHED&&info.tcpi_rtt){
+            if(info.tcpi_rtt<min)min=info.tcpi_rtt;
+            if(info.tcpi_rtt>*max_us)*max_us=info.tcpi_rtt;
+            ++*count;
+        }
+        jarbox_net_release(&held[i]);
+    }
+    return *count&&min<=INT_MAX?(int)min:-1;
+#else
+    (void)owner;return -1;
+#endif
+}
+#endif
 static void jarbox_net_close_value(int *value, int shutdown_first, int replacement) {
     pthread_mutex_lock(&jarbox_net_lock);
     int fd = *value;

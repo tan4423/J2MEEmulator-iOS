@@ -23,6 +23,7 @@
 #include "jarbox_residual_build_identity.h"
 #include "jarbox_desktop_tier.h"
 #include "jarbox_world_observer.h"
+#include "jarbox_net_lifecycle.h"
 
 extern void treo_vm_paint_sample_reset(void);
 extern void treo_vm_paint_sample_begin(void);
@@ -614,6 +615,74 @@ static int file_digest_matches(const char *path,const unsigned char expected[32]
     mbedtls_sha256_finish(&ctx,digest);mbedtls_sha256_free(&ctx);
     return ok&&!memcmp(expected,digest,32);
 }
+/* Exact Nick t5 observation only. All rows are local to this lab session.
+ * No arbitrary packet data, account data, heap pointers or inferred matches. */
+enum { LAT_CAP=8192, LAT_ATTACK=1,LAT_QUEUE=2,LAT_SEND=3,LAT_RX=4 };
+typedef struct {uint64_t ns,seq;int phase,kind,cmd,result;} LabLatencyRow;
+static LabLatencyRow lat_rows[LAT_CAP],lat_copy[LAT_CAP];
+static pthread_mutex_t lat_lock=PTHREAD_MUTEX_INITIALIZER;
+static uint64_t lat_write,lat_read,lat_lost;
+static int lat_enabled;
+static FILE *lat_file;
+static int lat_rtt=-1;
+static unsigned lat_rtt_count,lat_rtt_max;
+static void latency_note(int kind,int phase,int cmd,int result) {
+    uint64_t now=ns(CLOCK_MONOTONIC);
+    pthread_mutex_lock(&lat_lock);
+    if(lat_write-lat_read>=LAT_CAP)++lat_lost;
+    else {lat_rows[lat_write%LAT_CAP]=(LabLatencyRow){now,lat_write+1,phase,kind,cmd,result};++lat_write;}
+    pthread_mutex_unlock(&lat_lock);
+}
+static int latency_method(MethodInfo *m,const char *cl,const char *name,const char *desc) {
+    return m&&m->_this_class&&utf8_equals_c(m->_this_class->name,cl)&&
+        utf8_equals_c(m->name,name)&&utf8_equals_c(m->descriptor,desc);
+}
+static int latency_command(Instance *msg) {
+    if(!msg||msg->mb.type!=MEM_TYPE_INS||!msg->mb.clazz)return -256;
+    JClass *cl=msg->mb.clazz;
+    if(cl->status<CLASS_STATUS_PREPARED||!utf8_equals_c(cl->name,"Class_bk"))return -256;
+    for(int i=0;i<cl->fieldPool.field_used;i++){
+        FieldInfo *f=&cl->fieldPool.field[i];
+        if(!(f->access_flags&ACC_STATIC)&&utf8_equals_c(f->name,"a")&&
+           utf8_equals_c(f->descriptor,"B")&&f->offset_instance>=0&&
+           f->offset_instance<cl->field_instance_len)
+            return getFieldByte(getInstanceFieldPtr(msg,f));
+    }
+    return -256;
+}
+int jarbox_lab_latency_enter(MethodInfo *m,Runtime *p) {
+    if(!lat_enabled||!p||!p->stack||!m||!m->_this_class)return 0;
+    int kind=0,cmd=-256;
+    if(latency_method(m,"Class_hgh","a","(LClass_hjf;LClass_hjf;I)V"))kind=LAT_ATTACK;
+    else if(latency_method(m,"Class_hhh","a","(LClass_bk;)V"))kind=LAT_QUEUE;
+    else if(latency_method(m,"Class_hhh","f1","(LClass_bk;)V"))kind=LAT_SEND;
+    else if(latency_method(m,"Class_bk","<init>","(B[B)V")&&
+            latency_method(p->method,"Class_bn","run","()V"))kind=LAT_RX;
+    if(!kind)return 0;
+    if((kind==LAT_QUEUE||kind==LAT_SEND)&&p->stack->sp-p->stack->store>=1)
+        cmd=latency_command(p->stack->sp[-1].ins);
+    if(kind==LAT_RX&&p->stack->sp-p->stack->store>=3)
+        cmd=(int)(int8_t)p->stack->sp[-2].ivalue;
+    latency_note(kind,0,cmd,0);
+    return (kind<<10)|(cmd+256);
+}
+void jarbox_lab_latency_leave(int event,int result) {
+    if(event)latency_note(event>>10,1,(event&1023)-256,result);
+}
+static void latency_flush(void) {
+    if(!lat_file)return;
+    pthread_mutex_lock(&lat_lock);
+    unsigned n=(unsigned)(lat_write-lat_read);uint64_t lost=lat_lost;
+    for(unsigned i=0;i<n;i++)lat_copy[i]=lat_rows[(lat_read+i)%LAT_CAP];
+    lat_read+=n;
+    pthread_mutex_unlock(&lat_lock);
+    for(unsigned i=0;i<n;i++){
+        LabLatencyRow *r=&lat_copy[i];
+        fprintf(lat_file,"%llu,%llu,%d,%d,%d,%d,%llu\n",
+            (unsigned long long)r->ns,(unsigned long long)r->seq,r->kind,r->phase,r->cmd,r->result,(unsigned long long)lost);
+    }
+    fflush(lat_file);
+}
 static JarBoxGameHealth lab_health;
 static void sample_vm_gc(MiniJVM *vm){
     if(!vm)return;
@@ -717,6 +786,8 @@ static void lab_hot_finish(void){
 static void sample(void){
     pthread_mutex_lock(&vm_lock);
     if(active_vm)sample_vm_gc(active_vm);
+    lat_rtt=active_vm?jarbox_lab_net_rtt(active_vm->session,&lat_rtt_count,&lat_rtt_max):-1;
+    if(!active_vm)lat_rtt_count=lat_rtt_max=0;
     JarBoxGameHealth health=lab_health;
     pthread_mutex_unlock(&vm_lock);
     LOCK;unsigned long long bytes=native_bytes;UNLOCK;
@@ -735,7 +806,9 @@ static void sample(void){
     const JarBoxLatencyHistogram *hist[]={&health.rx_resume_latency,&health.tx_native_latency,&health.gc_gate_latency};
     for(unsigned lane=0;lane<3;lane++)for(unsigned i=0;i<JBH_LATENCY_BUCKETS;i++)
         fprintf(trace,",%llu",(unsigned long long)hist[lane]->bins[i]);
+    fprintf(trace,",%d,%u,%u",lat_rtt,lat_rtt_max,lat_rtt_count);
     fputc('\n',trace);fflush(trace);
+    latency_flush();
 }
 static int write_graph(void){
     size_t len=strlen(trace_path)+32;char *p=malloc(len),*tmp=malloc(len);
@@ -769,6 +842,15 @@ int main(int argc,char**argv){
         fprintf(stderr,"LAB_LOGIC_REFUSED unknown archive\n");return 2;
     }
     trace_path=argv[5];trace=fopen(trace_path,"w");if(!trace)return 2;
+    lat_enabled=nick_archive(game_path);
+    if(lat_enabled){
+        size_t cap=strlen(trace_path)+32;char *path=malloc(cap);
+        if(!path)return 2;
+        snprintf(path,cap,"%s.combat-latency.csv",trace_path);
+        lat_file=fopen(path,"w");free(path);
+        if(!lat_file)return 2;
+        fputs("monotonic_ns,seq,kind,phase,cmd,result,lost_total\n",lat_file);
+    }
     treo_vm_paint_sample_reset();
     if(trace_graph){
         size_t n=strlen(trace_path)+24;char*p=malloc(n);if(!p)return 2;
@@ -780,7 +862,7 @@ int main(int argc,char**argv){
     const char *bounds[]={"1","2","5","10","20","50","100","250","500","1000","2000","5000","10000","20000","50000","over"};
     for(unsigned lane=0;lane<3;lane++)for(unsigned i=0;i<JBH_LATENCY_BUCKETS;i++)
         fprintf(trace,",%s_%s",hist_names[lane],bounds[i]);
-    fputc('\n',trace);
+    fputs(",tcp_rtt_min_us,tcp_rtt_max_us,tcp_rtt_sockets\n",trace);
     frame=calloc((size_t)width*height,4);if(!frame)return 2;
     if(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_EVENTS)){fprintf(stderr,"%s\n",SDL_GetError());return 2;}
     SDL_Window *win=SDL_CreateWindow("JarBox Research Lab",SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,width*2,height*2,SDL_WINDOW_RESIZABLE);
@@ -843,7 +925,16 @@ int main(int argc,char**argv){
         }
         LOCK;int draw=dirty;if(draw){SDL_UpdateTexture(tex,NULL,frame,width*4);dirty=0;}UNLOCK;
         if(draw){SDL_RenderClear(ren);SDL_RenderCopy(ren,tex,NULL,NULL);SDL_RenderPresent(ren);}
-        uint64_t now=ns(CLOCK_MONOTONIC);if(now-last>=1000000000ull){sample();flush_effects();last=now;}
+        uint64_t now=ns(CLOCK_MONOTONIC);if(now-last>=1000000000ull){
+            sample();flush_effects();last=now;
+            char title[96];
+            if(lat_rtt_count==1&&lat_rtt>=0)
+                snprintf(title,sizeof title,"JarBox Lab | TCP %.1f ms",lat_rtt/1000.0);
+            else if(lat_rtt_count>1)
+                snprintf(title,sizeof title,"JarBox Lab | TCP %.1f-%.1f ms (%u)",lat_rtt/1000.0,lat_rtt_max/1000.0,lat_rtt_count);
+            else snprintf(title,sizeof title,"JarBox Lab | TCP --");
+            SDL_SetWindowTitle(win,title);
+        }
         if(now-last_paint_report>=5000000000ull){
             uint64_t count=atomic_load(&paints);
             if(!atomic_load(&sleep_gc_active)||count!=last_report_paints){
@@ -859,6 +950,7 @@ int main(int argc,char**argv){
     ctl_close();pthread_join(th,NULL);sample();flush_effects();
     fprintf(stderr,"LAB_PAINT_WINDOW final=1 mono_ns=%llu\n%s\n",(unsigned long long)ns(CLOCK_MONOTONIC),treo_vm_paint_sample_report());
     fclose(trace);
+    if(lat_file)fclose(lat_file);
     if(effect_file){fclose(effect_file);fprintf(stderr,"LAB_EFFECTS_LOST=%llu\n",(unsigned long long)effect_lost);}
     if(trace_graph&&!write_graph())unsupported("graph export");
     size_t nl=strlen(trace_path)+32;char *np=malloc(nl);

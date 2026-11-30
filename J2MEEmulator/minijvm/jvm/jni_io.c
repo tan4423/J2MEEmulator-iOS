@@ -520,6 +520,9 @@ static s32 jarbox_socket_connect(Runtime *runtime, s32 timeout_ms, int strict) {
             if(ret==0){ret=-1;saved_errno=ECANCELED;}
             mbedtls_net_free(&candidate);
         }
+        #if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+        if(ret==0 && proto==MBEDTLS_NET_PROTO_TCP)jarbox_lab_net_connected(runtime->jvm->session,&ctx->fd);
+        #endif
         jarbox_net_scope_leave(prior);
         errno=saved_errno;
         if (runtime->jvm->session) {

@@ -19,6 +19,10 @@ int jarbox_net_open_begin(int *fd);
 void jarbox_net_scope_opening(int *fd);
 int jarbox_net_open_finish(JarBoxSession *owner,int *fd,int *candidate,int success);
 void jarbox_net_close_handle(int *fd);
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+void jarbox_lab_net_connected(JarBoxSession *owner,int *fd);
+int jarbox_lab_net_rtt(JarBoxSession *owner,unsigned *count,unsigned *max_us);
+#endif
 /* TCP listener: 0 accepted, 1 retry, -1 terminal, -2 legacy non-TCP. */
 int jarbox_net_accept_tcp(JarBoxSession *owner,int *listener,int *accepted);
 unsigned jarbox_net_stop_owner(JarBoxSession *owner);

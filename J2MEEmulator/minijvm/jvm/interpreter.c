@@ -3004,6 +3004,9 @@ s32 execute_method_impl(MethodInfo *method, Runtime *pruntime) {
     extern int jarbox_lab_effect_enabled;
     extern void jarbox_lab_method_enter(MethodInfo *, Runtime *);
     extern void jarbox_lab_liveness_note(unsigned kind);
+    extern int jarbox_lab_latency_enter(MethodInfo *, Runtime *);
+    extern void jarbox_lab_latency_leave(int,int);
+    int lab_latency_event=jarbox_lab_latency_enter(method,pruntime);
     if(jarbox_lab_effect_enabled){
         unsigned role=desktop_liveness_role(method);
         if(role==2&&pruntime&&pruntime->method&&desktop_liveness_role(pruntime->method)==3)jarbox_lab_liveness_note(1);
@@ -8175,6 +8178,9 @@ s32 execute_method_impl(MethodInfo *method, Runtime *pruntime) {
         unsigned role=jbh_owned_role(&jvm->session->treo_state.game_health,method->game_health_role);
         if(role==JBH_WORLD || role==JBH_CHARACTER || role==JBH_QUEUE) jbh_completed(runtime,role);
     }
+#endif
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+    if(lab_latency_event)jarbox_lab_latency_leave(lab_latency_event,ret);
 #endif
     runtime_destroy_inl(runtime);
     pruntime->son = NULL;  //must clear , required for getLastSon()

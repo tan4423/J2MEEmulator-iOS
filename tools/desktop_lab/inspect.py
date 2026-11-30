@@ -41,6 +41,11 @@ def report(path, window):
          "gc_heap_sample_bytes":int(b["gc_heap_sample_bytes"]) if b.get("gc_heap_sample_bytes") else None,
          "input_events":delta("input_events"),"native_surface_bytes":int(b["native_surface_bytes"]),
          "benchmark_eligible":b["mode"]=="plain","note":"Paint is inclusive; graph mode perturbs execution. Role names are static hypotheses, not proof."}
+    if b.get("tcp_rtt_min_us") is not None:
+        lo=int(b["tcp_rtt_min_us"]);hi=int(b["tcp_rtt_max_us"])
+        out["tcp_rtt_ms"]=None if lo<0 else round(lo/1000,2)
+        out["tcp_rtt_max_ms"]=None if lo<0 else round(hi/1000,2)
+        out["tcp_rtt_sockets"]=int(b["tcp_rtt_sockets"])
     if b.get("graph_enabled") is not None:
         out["graph_enabled"]=bool(int(b["graph_enabled"]))
         out["mixed_profile_window"]=any(r.get("graph_enabled")!=b["graph_enabled"] for r in rows if int(r["monotonic_ns"])>=int(a["monotonic_ns"]))
