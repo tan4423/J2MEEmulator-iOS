@@ -1,0 +1,27 @@
+name: JarBox background audio host checks
+on:
+  push:
+    branches: [jarbox-background-audio-resilience]
+    paths:
+      - 'J2MEEmulator/NativeBridge/j2me_audio.m'
+      - 'J2MEEmulator/NativeBridge/j2me_audio.h'
+      - 'J2MEEmulator/SceneDelegate.swift'
+      - 'J2MEEmulator/SupportingFiles/Info.plist'
+      - 'tools/tests/test_background_audio.py'
+      - 'tools/tests/test_multivm_audio_isolation.py'
+      - '.github/workflows/jarbox-background-audio-check.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  background-audio:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Ambient PCM and background audio recovery contract
+        run: python3 -m unittest discover -s tools/tests -p test_background_audio.py -v
+      - name: Multi-JVM Java audio ownership regression
+        run: python3 -m unittest discover -s tools/tests -p test_multivm_audio_isolation.py -v
