@@ -3006,6 +3006,7 @@ s32 execute_method_impl(MethodInfo *method, Runtime *pruntime) {
     extern void jarbox_lab_liveness_note(unsigned kind);
     extern int jarbox_lab_latency_enter(MethodInfo *, Runtime *);
     extern void jarbox_lab_latency_leave(int,int,Runtime *);
+    extern void jarbox_lab_latency_array(Runtime *,Instance *,int,int,int);
     int lab_latency_event=jarbox_lab_latency_enter(method,pruntime);
     if(jarbox_lab_effect_enabled){
         unsigned role=desktop_liveness_role(method);
@@ -4684,6 +4685,9 @@ s32 execute_method_impl(MethodInfo *method, Runtime *pruntime) {
                             } else {
                                 rval1 = *(((__refer *) ins->arr_body) + idx);
                                 (sp++)->rvalue = rval1;
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+                                jarbox_lab_latency_array(runtime,ins,idx,0,3);
+#endif
 
 #if _JVM_DEBUG_LOG_LEVEL > 5
                                 invoke_deepth(runtime);
@@ -4885,6 +4889,9 @@ s32 execute_method_impl(MethodInfo *method, Runtime *pruntime) {
                                 goto label_outofbounds_throw;
                             } else {
                                 *(((s32 *) ins->arr_body) + idx) = ival1;
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+                                jarbox_lab_latency_array(runtime,ins,idx,ival1,2);
+#endif
 
 #if _JVM_DEBUG_LOG_LEVEL > 5
                                 invoke_deepth(runtime);
@@ -4930,6 +4937,9 @@ s32 execute_method_impl(MethodInfo *method, Runtime *pruntime) {
                             } else if (idx < 0 || idx >= ins->arr_length) {
                                 goto label_outofbounds_throw;
                             } else {
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+                                jarbox_lab_latency_array(runtime,ins,idx,0,1);
+#endif
                                 *(((__refer *) ins->arr_body) + idx) = rval1;
 
 #if _JVM_DEBUG_LOG_LEVEL > 5

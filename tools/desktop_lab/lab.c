@@ -618,27 +618,35 @@ static int file_digest_matches(const char *path,const unsigned char expected[32]
 /* Exact Nick t5 observation only. All rows are local to this lab session.
  * No arbitrary packet data, account data, heap pointers or inferred matches. */
 enum { LAT_CAP=8192, LAT_ATTACK=1,LAT_QUEUE=2,LAT_SEND=3,LAT_RX=4,
-       LAT_DISPATCH=5,LAT_TARGET_OUT=6,LAT_TARGET_IN=7,LAT_EFFECT=8,LAT_SKILL=9,LAT_ACTOR=10 };
+       LAT_DISPATCH=5,LAT_TARGET_OUT=6,LAT_TARGET_IN=7,LAT_EFFECT=8,LAT_SKILL=9,LAT_ACTOR=10,
+       LAT_ACTOR_ID=11,LAT_SLOT_TEXT=12,LAT_SLOT_READY=13,LAT_SLOT_PAINT=14 };
+static _Atomic uint64_t lat_self_key;
 static _Atomic uint64_t lat_group_seq;
 static _Thread_local uint64_t lat_attack_group,lat_dispatch_group;
 static _Thread_local int lat_dispatch_cmd=-256,lat_target=-1;
-typedef struct {uint64_t ns,seq,group,world;unsigned worker;int phase,kind,cmd,result,value,pc;} LabLatencyRow;
+typedef struct {uint64_t ns,seq,group,world,tag;unsigned worker;int phase,kind,cmd,result,value,pc;} LabLatencyRow;
 static LabLatencyRow lat_rows[LAT_CAP],lat_copy[LAT_CAP];
 static pthread_mutex_t lat_lock=PTHREAD_MUTEX_INITIALIZER;
 static uint64_t lat_write,lat_read,lat_lost;
+/* Only scalar slot generations; no Java pointer outlives a hook. */
+typedef struct {uint64_t gen,group,world;int cmd,target,read;} LatSlot;
+static LatSlot lat_slots[5];
 static int lat_enabled;
 static FILE *lat_file;
 static int lat_rtt=-1;
 static unsigned lat_rtt_count,lat_rtt_max;
-static void latency_note_ex(int kind,int phase,int cmd,int result,int value,int pc) {
-    uint64_t now=ns(CLOCK_MONOTONIC);
+static void latency_append_locked(int kind,int phase,int cmd,int result,int value,int pc,
+                                  uint64_t group,uint64_t world,uint64_t tag) {
     if(!worker_id)worker_id=atomic_fetch_add(&next_worker,1)+1;
-    uint64_t group=(kind==LAT_ATTACK||kind==LAT_QUEUE||kind==LAT_TARGET_OUT)?lat_attack_group:
-        (kind==LAT_DISPATCH||kind==LAT_TARGET_IN||kind==LAT_EFFECT||kind==LAT_ACTOR)?lat_dispatch_group:0;
-    uint64_t world=atomic_load_explicit(&world_state,memory_order_acquire);
-    pthread_mutex_lock(&lat_lock);
     if(lat_write-lat_read>=LAT_CAP)++lat_lost;
-    else {lat_rows[lat_write%LAT_CAP]=(LabLatencyRow){now,lat_write+1,group,jwo_epoch(world),worker_id,phase,kind,cmd,result,value,pc};++lat_write;}
+    else {lat_rows[lat_write%LAT_CAP]=(LabLatencyRow){ns(CLOCK_MONOTONIC),lat_write+1,group,world,tag,worker_id,phase,kind,cmd,result,value,pc};++lat_write;}
+}
+static void latency_note_ex(int kind,int phase,int cmd,int result,int value,int pc) {
+    uint64_t group=(kind==LAT_ATTACK||kind==LAT_QUEUE||kind==LAT_TARGET_OUT)?lat_attack_group:
+        (kind==LAT_DISPATCH||kind==LAT_TARGET_IN||kind==LAT_EFFECT||kind==LAT_ACTOR||kind==LAT_ACTOR_ID)?lat_dispatch_group:0;
+    uint64_t world=jwo_epoch(atomic_load_explicit(&world_state,memory_order_acquire));
+    pthread_mutex_lock(&lat_lock);
+    latency_append_locked(kind,phase,cmd,result,value,pc,group,world,0);
     pthread_mutex_unlock(&lat_lock);
 }
 static void latency_note(int kind,int phase,int cmd,int result) {
@@ -681,6 +689,76 @@ static int latency_self(Instance *actor) {
     }
     return 0;
 }
+static void latency_observe_self(Instance *actor) {
+    if(!latency_self(actor))return;
+    JClass *cl=actor->mb.clazz;
+    uint64_t epoch=jwo_epoch(atomic_load_explicit(&world_state,memory_order_acquire));
+    if(!epoch||epoch>UINT32_MAX)return;
+    for(int i=0;i<cl->fieldPool.field_used;i++){
+        FieldInfo *f=&cl->fieldPool.field[i];
+        if(!(f->access_flags&ACC_STATIC)&&utf8_equals_c(f->name,"q")&&
+           utf8_equals_c(f->descriptor,"I")&&f->offset_instance>=0&&
+           cl->field_instance_len>=(s32)sizeof(s32)&&f->offset_instance<=cl->field_instance_len-(s32)sizeof(s32)){
+            uint32_t id=(uint32_t)getFieldInt(getInstanceFieldPtr(actor,f));
+            atomic_store_explicit(&lat_self_key,(epoch<<32)|id,memory_order_release);
+            return;
+        }
+    }
+}
+static int latency_actor_id(int id){
+    uint64_t epoch=jwo_epoch(atomic_load_explicit(&world_state,memory_order_acquire));
+    uint64_t key=atomic_load_explicit(&lat_self_key,memory_order_acquire);
+    return epoch&&epoch==(key>>32)?((uint32_t)key==(uint32_t)id):-1;
+}
+static int latency_static_array(Runtime *r,Instance *array,const char *field,const char *desc){
+    JClass *cl=r&&r->method?r->method->_this_class:NULL;
+    if(!array||!cl||cl->status<CLASS_STATUS_PREPARED||!cl->field_static||
+       !utf8_equals_c(cl->name,"Class_hac"))return 0;
+    for(int i=0;i<cl->fieldPool.field_used;i++){
+        FieldInfo *f=&cl->fieldPool.field[i];
+        if((f->access_flags&ACC_STATIC)&&utf8_equals_c(f->name,field)&&
+           utf8_equals_c(f->descriptor,desc)&&f->offset>=0&&
+           cl->field_static_len>=(s32)sizeof(__refer)&&f->offset<=cl->field_static_len-(s32)sizeof(__refer))
+            return getFieldRefer(getStaticFieldPtr(f))==array;
+    }
+    return 0;
+}
+/* The Java slot write/read itself is not synchronized by the observer.
+ * Record slot-ready and paint-consumption candidates, never a displayed frame.
+ * A new text write invalidates the preceding generation before the store. */
+void jarbox_lab_latency_array(Runtime *r,Instance *array,int idx,int value,int op){
+    if(!lat_enabled||idx<0||idx>=5||!r||!r->method)return;
+    MethodInfo *m=r->method;
+    int pc=latency_pc(r);
+    int create=latency_method(m,"Class_hac","v1","(Ljava/lang/String;IIIII)V");
+    int paint=latency_method(m,"Class_hac","a0","(LClass_hvi;)V");
+    if(!(create||paint))return;
+    uint64_t epoch=jwo_epoch(atomic_load_explicit(&world_state,memory_order_acquire));
+    if(!epoch)return;
+    if(op==1&&create&&latency_static_array(r,array,"d24","[Ljava/lang/String;")){
+        pthread_mutex_lock(&lat_lock);
+        LatSlot *slot=&lat_slots[idx];
+        *slot=(LatSlot){0};
+        latency_append_locked(LAT_SLOT_TEXT,0,lat_dispatch_cmd,0,idx,pc,lat_dispatch_group,epoch,0);
+        pthread_mutex_unlock(&lat_lock);
+    }else if(op==2&&create&&pc>=76&&pc<83&&value==0&&
+             latency_static_array(r,array,"i24","[I")){
+        pthread_mutex_lock(&lat_lock);
+        LatSlot *slot=&lat_slots[idx];
+        *slot=(LatSlot){atomic_fetch_add(&lat_group_seq,1)+1,lat_dispatch_group,epoch,lat_dispatch_cmd,lat_target,0};
+        latency_append_locked(LAT_SLOT_READY,1,slot->cmd,slot->target,idx,pc,slot->group,epoch,slot->gen);
+        pthread_mutex_unlock(&lat_lock);
+    }else if(op==3&&paint&&pc>=1023&&pc<1500&&
+             latency_static_array(r,array,"d24","[Ljava/lang/String;")){
+        pthread_mutex_lock(&lat_lock);
+        LatSlot *slot=&lat_slots[idx];
+        if(slot->gen&&!slot->read&&slot->world==epoch){
+            slot->read=1;
+            latency_append_locked(LAT_SLOT_PAINT,1,slot->cmd,slot->target,idx,pc,slot->group,epoch,slot->gen);
+        }
+        pthread_mutex_unlock(&lat_lock);
+    }
+}
 int jarbox_lab_latency_enter(MethodInfo *m,Runtime *p) {
     if(!lat_enabled||!p||!p->stack||!m||!m->_this_class)return 0;
     int kind=0,cmd=-256,pc=latency_pc(p);
@@ -706,14 +784,17 @@ int jarbox_lab_latency_enter(MethodInfo *m,Runtime *p) {
              (lat_dispatch_cmd==51&&pc==18895)||(lat_dispatch_cmd==60&&pc==20418))){
             return (LAT_TARGET_IN<<10)|(lat_dispatch_cmd+256);
         }
-        if(lat_dispatch_cmd==60&&pc==20189&&latency_method(m,"Class_hac","u13","(I)LClass_hda;"))
+        if(lat_dispatch_cmd==60&&pc==20189&&latency_method(m,"Class_hac","u13","(I)LClass_hda;")){
+            if(n>=1)latency_note_ex(LAT_ACTOR_ID,0,lat_dispatch_cmd,0,latency_actor_id(p->stack->sp[-1].ivalue),pc);
             return (LAT_ACTOR<<10)|(lat_dispatch_cmd+256);
+        }
         if(latency_method(m,"Class_hac","v1","(Ljava/lang/String;IIIII)V")&&lat_target>=0){
             latency_note_ex(LAT_EFFECT,0,lat_dispatch_cmd,0,lat_target,pc);return 0;
         }
     } else if(n>=3&&!m->is_static&&
         (latency_method(m,"Class_hda","a","(LClass_hsh;I)V")||latency_method(m,"Class_hda","b","(LClass_hsh;I)V"))&&
         latency_self(p->stack->sp[-3].ins)){
+        latency_observe_self(p->stack->sp[-3].ins);
         /* Skill/animation method admission, not a visible frame. */
         latency_note_ex(LAT_SKILL,0,-256,0,utf8_equals_c(m->name,"a")?1:2,pc);return 0;
     }
@@ -747,9 +828,9 @@ static void latency_flush(void) {
     pthread_mutex_unlock(&lat_lock);
     for(unsigned i=0;i<n;i++){
         LabLatencyRow *r=&lat_copy[i];
-        fprintf(lat_file,"%llu,%llu,%d,%d,%d,%d,%llu,%llu,%llu,%u,%d,%d\n",
+        fprintf(lat_file,"%llu,%llu,%d,%d,%d,%d,%llu,%llu,%llu,%u,%d,%d,%llu\n",
             (unsigned long long)r->ns,(unsigned long long)r->seq,r->kind,r->phase,r->cmd,r->result,(unsigned long long)lost,
-            (unsigned long long)r->group,(unsigned long long)r->world,r->worker,r->value,r->pc);
+            (unsigned long long)r->group,(unsigned long long)r->world,r->worker,r->value,r->pc,(unsigned long long)r->tag);
     }
     fflush(lat_file);
 }
@@ -919,7 +1000,7 @@ int main(int argc,char**argv){
         snprintf(path,cap,"%s.combat-latency.csv",trace_path);
         lat_file=fopen(path,"w");free(path);
         if(!lat_file)return 2;
-        fputs("monotonic_ns,seq,kind,phase,cmd,result,lost_total,group,world,worker,value,pc\n",lat_file);
+        fputs("monotonic_ns,seq,kind,phase,cmd,result,lost_total,group,world,worker,value,pc,tag\n",lat_file);
     }
     treo_vm_paint_sample_reset();
     if(trace_graph){
