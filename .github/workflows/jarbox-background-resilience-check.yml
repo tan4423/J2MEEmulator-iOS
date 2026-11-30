@@ -1,0 +1,35 @@
+name: JarBox background persistence host checks
+on:
+  push:
+    branches: [jarbox-background-resilience-v2]
+    paths:
+      - 'J2MEEmulator/NativeBridge/j2me_audio.m'
+      - 'J2MEEmulator/NativeBridge/jvm_bridge.c'
+      - 'J2MEEmulator/NativeBridge/jvm_bridge.h'
+      - 'J2MEEmulator/minijvm/jvm/jarbox_energy_policy.h'
+      - 'J2MEEmulator/minijvm/jvm/jarbox_background_trace.h'
+      - 'J2MEEmulator/minijvm/jvm/interpreter.c'
+      - 'J2MEEmulator/SceneDelegate.swift'
+      - 'tools/tests/test_background_audio.py'
+      - 'tools/tests/test_energy_policy.py'
+      - 'tools/tests/test_game_health.py'
+      - '.github/workflows/jarbox-background-resilience-check.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  background-persistence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Audio lifecycle, PCM and retry policy
+        run: python3 -m unittest discover -s tools/tests -p test_background_audio.py -v
+      - name: QoS transitions and scene-focus ownership
+        run: python3 -m unittest discover -s tools/tests -p test_energy_policy.py -v
+      - name: Semantic game tick and background gap instrumentation
+        run: python3 -m unittest discover -s tools/tests -p test_game_health.py -v
+      - name: Java audio ownership regression
+        run: python3 -m unittest discover -s tools/tests -p test_multivm_audio_isolation.py -v

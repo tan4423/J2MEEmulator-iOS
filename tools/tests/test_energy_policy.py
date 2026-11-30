@@ -9,7 +9,7 @@ VM=ROOT/"J2MEEmulator/minijvm/jvm"
 FAKE=r'''
 #include <assert.h>
 #include "jarbox_energy_policy.h"
-enum { DEFAULT=10, USER=20, UTILITY=5 };
+enum { BACKGROUND=1, UTILITY=5, DEFAULT=10, USER=20 };
 static int cls, rel, sets, gets, fail, wrong;
 static int get(int *c,int *r){++gets;*c=cls;*r=rel;return 0;}
 static int set(int c,int r){++sets;if(fail)return 1;cls=wrong&&c==UTILITY?DEFAULT:c;rel=r;return 0;}
@@ -31,6 +31,15 @@ int main(void){
     assert(jbe_checkpoint(&a,0,UTILITY,get,set)==JBE_RESTORED);
     assert(!a.changed&&!a.verified&&cls==USER&&rel==-2);
     assert(sets==2&&gets==2);
+    // The visible game's logic worker can be promoted from Background to
+    // Utility while locked, then restored to its exact baseline on resume.
+    assert(jbe_checkpoint(&a,1,BACKGROUND,get,set)==JBE_APPLIED);
+    assert(a.changed&&a.applied==BACKGROUND&&cls==BACKGROUND);
+    assert(jbe_checkpoint(&a,1,UTILITY,get,set)==JBE_APPLIED);
+    assert(a.changed&&a.applied==UTILITY&&cls==UTILITY);
+    old=sets;assert(!jbe_checkpoint(&a,1,UTILITY,get,set)&&sets==old);
+    assert(jbe_checkpoint(&a,0,UTILITY,get,set)==JBE_RESTORED);
+    assert(!a.changed&&!a.verified&&!a.applied&&cls==USER&&rel==-2);
     for(int i=0;i<1000;i++){
         assert(jbe_checkpoint(&a,1,UTILITY,get,set)==JBE_APPLIED);
         assert(jbe_checkpoint(&a,0,UTILITY,get,set)==JBE_RESTORED);
@@ -133,6 +142,7 @@ class EnergyPolicyTest(unittest.TestCase):
 #include <assert.h>
 static pthread_mutex_t g_bridge_focus_transition_lock=PTHREAD_MUTEX_INITIALIZER;
 static atomic_int g_bridge_scene_active;
+static atomic_uint_fast64_t g_bridge_background_keepalive_token;
 static uint64_t g_bridge_focus;
 static int ready[4],sleeping[4],calls;
 static uint64_t jarbox_focus_visible(uint64_t *f){return *f;}
@@ -152,10 +162,12 @@ int main(void){
         assert(sleeping[1]&&!sleeping[2]);
         jvm_bridge_set_scene_active(0);
         assert(sleeping[1]&&sleeping[2]);
+        assert(atomic_load(&g_bridge_background_keepalive_token)==2);
         g_bridge_focus=3;ready[3]=0;
         int old=calls;jvm_bridge_set_scene_active(0);assert(calls==old);
         ready[3]=1;bridge_reconcile_sleep_locked(3);assert(sleeping[3]);
         jvm_bridge_set_scene_active(1);assert(!sleeping[3]&&sleeping[1]&&sleeping[2]);
+        assert(atomic_load(&g_bridge_background_keepalive_token)==0);
         g_bridge_focus=0;bridge_reconcile_sleep_locked(3);assert(sleeping[3]);
         jvm_bridge_set_scene_active(1);assert(sleeping[1]&&sleeping[2]&&sleeping[3]);
     }
@@ -179,7 +191,12 @@ int main(void){
         self.assertIn("jvm_bridge_mark_dedicated_runner()",vc)
         self.assertIn("runner.start()",vc)
         self.assertIn("if (s && t->owner==s) energy_end(t);",b)
-        self.assertIn("jbe_checkpoint(&t->energy,requested,QOS_CLASS_BACKGROUND,energy_get,energy_set)",b)
+        self.assertIn("jbe_checkpoint(&t->energy,requested,target_qos,energy_get,energy_set)",b)
+        self.assertIn("jvm_bridge_gameplay_worker",b)
+        self.assertIn("gameplay_worker",f)
+        self.assertIn("g_bridge_background_keepalive_token",f)
+        self.assertIn("QOS_CLASS_UTILITY:QOS_CLASS_BACKGROUND",f)
+        self.assertIn("energy_gameplay_utility",b)
         u=(VM/"jvm_util.c").read_text()
         self.assertIn("jvm_bridge_energy_checkpoint(runtime->jvm->session);",u)
         block=u.split("void jthread_block_enter(Runtime *runtime) {",1)[1].split("\n}",1)[0]

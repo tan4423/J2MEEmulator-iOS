@@ -360,7 +360,8 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
         let java = "\(state.energy_java_utility)/\(state.energy_java_live)"
         let gc = "\(state.energy_gc_utility)/\(state.energy_gc_live)"
         let runner = "\(state.energy_runner_utility)/\(state.energy_runner_live)"
-        return "qos_\(phase):token=\(token),target=background,sleep=\(state.sleep_requested),java=\(java),gc=\(gc),runner=\(runner),idle=\(state.energy_idle),pending=\(state.energy_pending),error=\(state.energy_error_live),normal=\(state.energy_normal),utility=\(state.energy_utility_other),unknown=\(state.energy_unknown)"
+        let gameplay = "\(state.energy_gameplay_utility)/\(state.energy_gameplay_background)/\(state.energy_gameplay_normal)/\(state.energy_gameplay_unknown)"
+        return "qos_\(phase):token=\(token),target=background+visible_gameplay_utility,sleep=\(state.sleep_requested),java=\(java),gc=\(gc),runner=\(runner),gameplay_qos=\(gameplay),idle=\(state.energy_idle),pending=\(state.energy_pending),error=\(state.energy_error_live),normal=\(state.energy_normal),utility=\(state.energy_utility_other),unknown=\(state.energy_unknown)"
     }
     private static func delta(_ a: UInt64, _ b: UInt64) -> String {
         b >= a ? String(b - a) : "unavailable"
@@ -412,7 +413,7 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
             let worldValid = semantic && before.world_trace_ok != 0 && after.world_trace_ok != 0
             let autoValid = semantic && before.auto_trace_ok != 0 && after.auto_trace_ok != 0
             let w = after.world_progress, a = after.auto_progress
-            lines.append("world_trace_samples=\(worldValid ? String(w.samples) : "unavailable"),world_gap_max_ns=\(worldValid ? String(w.max_gap_ns) : "unavailable"),auto_trace_samples=\(autoValid ? String(a.samples) : "unavailable"),auto_gap_max_ns=\(autoValid ? String(a.max_gap_ns) : "unavailable"),gap_includes_scene_boundaries=1")
+            lines.append("world_trace_samples=\(worldValid ? String(w.samples) : "unavailable"),world_gap_max_ns=\(worldValid ? String(w.max_gap_ns) : "unavailable"),world_gap_first_ns=\(worldValid ? String(w.first_gap_ns) : "unavailable"),world_gap_interior_max_ns=\(worldValid ? String(w.interior_gap_max_ns) : "unavailable"),world_gap_tail_ns=\(worldValid ? String(w.tail_gap_ns) : "unavailable"),auto_trace_samples=\(autoValid ? String(a.samples) : "unavailable"),auto_gap_max_ns=\(autoValid ? String(a.max_gap_ns) : "unavailable"),auto_gap_first_ns=\(autoValid ? String(a.first_gap_ns) : "unavailable"),auto_gap_interior_max_ns=\(autoValid ? String(a.interior_gap_max_ns) : "unavailable"),auto_gap_tail_ns=\(autoValid ? String(a.tail_gap_ns) : "unavailable"),gap_includes_scene_boundaries=1")
             lines.append("requests_delta=\(delta(before.cpu.requests,after.cpu.requests)),skips_delta=\(delta(before.cpu.skips,after.cpu.skips)),cpu_valid=\(cpu.threads_ok),runner_cpu_ns=\(cpu.runner_ns),java_cpu_ns=\(cpu.java_ns),gc_cpu_ns=\(cpu.gc_ns),sample_errors=\(cpu.sample_errors)")
             // Process CPU includes every JVM and app/audio/UI overhead.
             // It overlaps across token windows: never sum these values.

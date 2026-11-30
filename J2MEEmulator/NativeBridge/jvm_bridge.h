@@ -83,6 +83,8 @@ typedef struct {
     uint64_t energy_unknown, energy_utility_other, energy_normal;
     uint64_t energy_waiting_total, energy_wait_unknown;
     uint64_t energy_network_live, energy_network_normal;
+    uint64_t energy_gameplay_utility, energy_gameplay_background;
+    uint64_t energy_gameplay_normal, energy_gameplay_unknown;
 } JarBoxTreoSnapshot;
 int jvm_bridge_treo_snapshot_for_token(uint64_t token, JarBoxTreoSnapshot *out);
 int jvm_bridge_energy_status_for_token(uint64_t token, JarBoxTreoSnapshot *out);
@@ -92,6 +94,7 @@ void jvm_bridge_cpu_worker_begin(struct JarBoxSession *session,int kind);
 void jvm_bridge_cpu_worker_end(struct JarBoxSession *session);
 void jvm_bridge_energy_checkpoint(struct JarBoxSession *session);
 void jvm_bridge_network_worker(struct JarBoxSession *session);
+void jvm_bridge_gameplay_worker(struct JarBoxSession *session);
 void jvm_bridge_gc_critical(struct JarBoxSession *session,int active);
 void jvm_bridge_mark_dedicated_runner(void);
 int jvm_bridge_scene_is_active(void);

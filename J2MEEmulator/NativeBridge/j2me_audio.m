@@ -131,19 +131,21 @@ static void background_set_error_locked(int stage, NSError *error) {
         NSLog(@"[JarBoxAudio] stage=%d failed without NSError",stage);
 }
 static void background_schedule_retry_locked(void) {
-    // Bounded one-shot retries handle transient activation/player failures.
-    // This is event-triggered recovery, never a repeating timer or polling loop.
-    static const double delays[]={0.25,1.0,3.0};
+    // Event-triggered one-shot retries use capped exponential backoff. There
+    // is no polling loop; a persistent failure is retried at most every 30s.
+    static const double delays[]={0.25,1.0,3.0,10.0,30.0};
     if (!g_background_requested || g_audio_interrupted || g_audio_services_lost ||
         g_background_route_suppressed || g_background_thermal_suppressed ||
         [NSProcessInfo processInfo].thermalState==NSProcessInfoThermalStateCritical ||
-        jvm_bridge_scene_is_active()!=0 || g_background_retry_pending ||
-        g_background_retry_attempts>=sizeof(delays)/sizeof(delays[0])) return;
-    unsigned attempt=g_background_retry_attempts++;
+        jvm_bridge_scene_is_active()!=0 || g_background_retry_pending) return;
+    unsigned attempt=g_background_retry_attempts;
+    if (g_background_retry_attempts<sizeof(delays)/sizeof(delays[0]))
+        ++g_background_retry_attempts;
     ++g_background_retry_total;
     g_background_retry_pending=YES;
     uint64_t generation=++g_background_retry_generation;
-    int64_t delay=(int64_t)(delays[attempt]*(double)NSEC_PER_SEC);
+    unsigned delay_index=attempt<sizeof(delays)/sizeof(delays[0])?attempt:(unsigned)(sizeof(delays)/sizeof(delays[0])-1);
+    int64_t delay=(int64_t)(delays[delay_index]*(double)NSEC_PER_SEC);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,delay),dispatch_get_main_queue(), ^{
         @synchronized ([AVAudioSession class]) {
             if (generation!=g_background_retry_generation) return;

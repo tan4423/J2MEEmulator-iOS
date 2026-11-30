@@ -82,6 +82,7 @@ int main(void) {
     jarbox_background_note_interval(&tr,220,0);
     assert(jarbox_background_end(&tr,230,&out));
     assert(out.samples==3 && out.max_gap_ns==100);
+    assert(out.first_gap_ns==10 && out.interior_gap_max_ns==100 && out.tail_gap_ns==10);
     return 0;
 }
 """
@@ -103,6 +104,10 @@ class GameHealthTest(unittest.TestCase):
         self.assertIn("p.health=jbh_snapshot",bridge)
         scene=(ROOT/"J2MEEmulator/SceneDelegate.swift").read_text()
         self.assertIn("world_gap_max_ns",scene)
+        self.assertIn("world_gap_interior_max_ns",scene)
+        self.assertIn("auto_gap_interior_max_ns",scene)
+        self.assertIn("jvm_bridge_gameplay_worker",interp)
+        self.assertIn("role==JBH_WORLD || role==JBH_AUTO_CALLER",interp)
         self.assertIn("semantic_tick_unavailable",scene)
         self.assertNotIn("DispatchSource.makeTimerSource",scene)
         self.assertIn('healthEvents(h, scope: "background_delta")',scene)

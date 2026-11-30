@@ -8,6 +8,7 @@
 #include "jarbox_java_integer.h"
 #if __JVM_OS_IOS__
 #include <time.h>
+#include "../../NativeBridge/jvm_bridge.h"
 #endif
 
 #if defined(JARBOX_HOST_GLYPH_LOOP_TEST) || (defined(JARBOX_RECONSTRUCT_EXPERIMENT) && JARBOX_RECONSTRUCT_EXPERIMENT)
@@ -2860,6 +2861,8 @@ static inline int jarbox_try_ref_leaf(MethodInfo *method, Runtime *caller) {
 static inline void jbh_completed(Runtime *r,unsigned role) {
     if (!role || !r->jvm->session) return;
     JarBoxTreoState *s=&r->jvm->session->treo_state;
+    if (role==JBH_WORLD || role==JBH_AUTO_CALLER)
+        jvm_bridge_gameplay_worker(r->jvm->session);
     jbh_note(&s->game_health,role);
     JarBoxBackgroundTrace *t=role==JBH_WORLD?&s->health_world_trace:
         role==JBH_AUTO_CALLER?&s->health_auto_trace:NULL;

@@ -386,6 +386,9 @@ static pthread_mutex_t g_bridge_focus_transition_lock = PTHREAD_MUTEX_INITIALIZE
 // hidden until UIKit reports active. Transitions and RUNNING publication
 // use the same focus lock, so a late startup cannot miss Sleep.
 static atomic_int g_bridge_scene_active = 0;
+// Only the currently visible 2D game may receive the locked-screen gameplay
+// QoS allowance. Hidden tabs and library-owned sessions remain Background.
+static atomic_uint_fast64_t g_bridge_background_keepalive_token = 0;
 static _Thread_local int g_bridge_dedicated_runner = 0;
 void jvm_bridge_mark_dedicated_runner(void) { g_bridge_dedicated_runner=1; }
 int jvm_bridge_scene_is_active(void) {
@@ -400,7 +403,9 @@ static void bridge_reconcile_sleep_locked(uint64_t token) {
 void jvm_bridge_set_scene_active(int active) {
     pthread_mutex_lock(&g_bridge_focus_transition_lock);
     atomic_store_explicit(&g_bridge_scene_active,active!=0,memory_order_release);
-    bridge_reconcile_sleep_locked(jarbox_focus_visible(&g_bridge_focus));
+    const uint64_t visible=jarbox_focus_visible(&g_bridge_focus);
+    atomic_store_explicit(&g_bridge_background_keepalive_token,active?0:visible,memory_order_release);
+    bridge_reconcile_sleep_locked(visible);
     pthread_mutex_unlock(&g_bridge_focus_transition_lock);
 }
 static JarBoxVMContext *bridge_claim_worker(uint64_t token) {
@@ -929,6 +934,7 @@ typedef struct JarBoxCpuThread {
     unsigned energy_diag;
     unsigned network_worker;
     unsigned gc_critical;
+    unsigned gameplay_worker;
     uint64_t energy_init_after_ns;
 #endif
 } JarBoxCpuThread;
@@ -990,8 +996,12 @@ void jvm_bridge_energy_checkpoint(JarBoxSession *s) {
         __atomic_load_n(&t->gc_critical,__ATOMIC_RELAXED));
     if (t->energy.disabled &&
         !jbe_retry_ready(&t->energy,requested,bridge_memory_clock())) return;
+    const int gameplay_keepalive=
+        __atomic_load_n(&t->gameplay_worker,__ATOMIC_RELAXED)!=0 &&
+        atomic_load_explicit(&g_bridge_background_keepalive_token,memory_order_acquire)==s->token;
+    const int target_qos=gameplay_keepalive?QOS_CLASS_UTILITY:QOS_CLASS_BACKGROUND;
     int before=t->energy.verified;
-    unsigned flags=jbe_checkpoint(&t->energy,requested,QOS_CLASS_BACKGROUND,energy_get,energy_set);
+    unsigned flags=jbe_checkpoint(&t->energy,requested,target_qos,energy_get,energy_set);
     if (flags & (JBE_ERROR|JBE_RESTORE_ERROR))
         jbe_note_retry(&t->energy,bridge_memory_clock(),(flags&JBE_RESTORE_ERROR)!=0);
     if (flags) {
@@ -1008,6 +1018,13 @@ void jvm_bridge_gc_critical(JarBoxSession *s,int active) {
         t->energy.retry=0;t->energy.retry_after_ns=0;
     }
     jvm_bridge_energy_checkpoint(s);
+}
+void jvm_bridge_gameplay_worker(JarBoxSession *s) {
+    JarBoxCpuThread *t=&bridge_cpu_thread;
+    if (!s || t->owner!=s || t->kind!=JARBOX_CPU_JAVA || pthread_main_np() ||
+        jarbox_session_phase(s)>=JARBOX_SESSION_STOPPING) return;
+    if (!__atomic_exchange_n(&t->gameplay_worker,1,__ATOMIC_RELAXED))
+        jvm_bridge_energy_checkpoint(s);
 }
 void jvm_bridge_network_worker(JarBoxSession *s) {
     JarBoxCpuThread *t=&bridge_cpu_thread;
@@ -1080,6 +1097,7 @@ static void energy_end(JarBoxCpuThread *t) {
 #else
 void jvm_bridge_energy_checkpoint(JarBoxSession *s) {(void)s;}
 void jvm_bridge_network_worker(JarBoxSession *s) {(void)s;}
+void jvm_bridge_gameplay_worker(JarBoxSession *s) {(void)s;}
 void jvm_bridge_gc_critical(JarBoxSession *s,int active) {(void)s;(void)active;}
 #endif
 int jvm_bridge_cpu_is_java_worker(JarBoxSession *s) {
@@ -1596,6 +1614,8 @@ static void bridge_energy_status_snapshot(MiniJVM *vm, void *arg) {
 #if defined(__APPLE__) && __JVM_OS_IOS__ && defined(TREO_ENERGY_QOS) && TREO_ENERGY_QOS
     out->energy_java_utility=out->energy_gc_utility=out->energy_runner_utility=0;
     out->energy_java_live=out->energy_gc_live=out->energy_runner_live=0;
+    out->energy_gameplay_utility=out->energy_gameplay_background=0;
+    out->energy_gameplay_normal=out->energy_gameplay_unknown=0;
     pthread_mutex_lock(&bridge_cpu_lock);
     for (JarBoxCpuThread *t=vm->session->cpu_threads;t;t=t->next) {
         uint64_t *live=t->kind==JARBOX_CPU_JAVA ? &out->energy_java_live :
@@ -1607,6 +1627,12 @@ static void bridge_energy_status_snapshot(MiniJVM *vm, void *arg) {
         int relative=0;
         unsigned diag=__atomic_load_n(&t->energy_diag,__ATOMIC_ACQUIRE);
         int rc=pthread_get_qos_class_np(t->pthread,&cls,&relative);
+        if (__atomic_load_n(&t->gameplay_worker,__ATOMIC_RELAXED)) {
+            if (rc || cls==QOS_CLASS_UNSPECIFIED) ++out->energy_gameplay_unknown;
+            else if (cls==QOS_CLASS_BACKGROUND) ++out->energy_gameplay_background;
+            else if (cls==QOS_CLASS_UTILITY) ++out->energy_gameplay_utility;
+            else ++out->energy_gameplay_normal;
+        }
         thread_basic_info_data_t info;
         mach_msg_type_number_t count=THREAD_BASIC_INFO_COUNT;
         int sampled=MACH_PORT_VALID(t->port) &&
