@@ -3005,7 +3005,7 @@ s32 execute_method_impl(MethodInfo *method, Runtime *pruntime) {
     extern void jarbox_lab_method_enter(MethodInfo *, Runtime *);
     extern void jarbox_lab_liveness_note(unsigned kind);
     extern int jarbox_lab_latency_enter(MethodInfo *, Runtime *);
-    extern void jarbox_lab_latency_leave(int,int);
+    extern void jarbox_lab_latency_leave(int,int,Runtime *);
     int lab_latency_event=jarbox_lab_latency_enter(method,pruntime);
     if(jarbox_lab_effect_enabled){
         unsigned role=desktop_liveness_role(method);
@@ -8180,7 +8180,7 @@ s32 execute_method_impl(MethodInfo *method, Runtime *pruntime) {
     }
 #endif
 #if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
-    if(lab_latency_event)jarbox_lab_latency_leave(lab_latency_event,ret);
+    if(lab_latency_event)jarbox_lab_latency_leave(lab_latency_event,ret,runtime);
 #endif
     runtime_destroy_inl(runtime);
     pruntime->son = NULL;  //must clear , required for getLastSon()
