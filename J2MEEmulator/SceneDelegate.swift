@@ -187,6 +187,11 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
             self.write("event=boot schema=2 device=\(model) ios=\(os) ram=\(ProcessInfo.processInfo.physicalMemory)")
         }
     }
+    func recordReport(kind: String, report: String) {
+        queue.async {
+            self.write("event=report_begin kind=\(kind)\n" + report + "\nevent=report_end kind=\(kind)")
+        }
+    }
     func combatSample(token: UInt64, line: String) {
         queue.async {
             self.write("event=combat_sample token=\(token) " + line, durable: false)
@@ -422,6 +427,7 @@ nonisolated func jarbox_flight_combat_sample(_ token: UInt64, _ line: UnsafePoin
         if abWaiting && entered == nil {
             abWaiting = false
             abReport += "\nstatus=INVALID_NO_BACKGROUND_TRANSITION"
+            JarBoxFlightRecorder.shared.recordReport(kind: "effectiveness_ab", report: abReport)
             abA.removeAll()
         }
     }
@@ -525,6 +531,7 @@ nonisolated func jarbox_flight_combat_sample(_ token: UInt64, _ line: UnsafePoin
     }
     private static func save(_ report: String) {
         UserDefaults.standard.set(report, forKey: key)
+        JarBoxFlightRecorder.shared.recordReport(kind: "background", report: report)
         NSLog("%@", report)
     }
     static func begin() {
@@ -636,6 +643,7 @@ nonisolated func jarbox_flight_combat_sample(_ token: UInt64, _ line: UnsafePoin
             abReport += "\nstatus=\(abValid ? "PAIRED_WINDOWS_RECORDED" : "INVALID_OR_INCOMPLETE_PAIR"),power_or_thermal_notification=\(abPowerChanged ? 1 : 0),no_gameplay_equivalence_verdict=1"
             abWaiting = false
             abA.removeAll()
+            JarBoxFlightRecorder.shared.recordReport(kind: "effectiveness_ab", report: abReport)
             JarBoxFlightRecorder.shared.event("ab_background_finished", token: abOwner)
         }
         starts.removeAll()
