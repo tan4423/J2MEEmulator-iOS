@@ -149,6 +149,33 @@ int main(void){
     CHECK(jarbox_net_release_owner(a)==0);
     CHECK(send(spare[0],"z",1,0)==1 && recv(spare[1],&c,1,0)==1 && c=='z');
     close(spare[0]);close(spare[1]);close(x[1]);
+    // Pending native connect: another thread may close the Java handle
+    // before publication. Never publish or recycle the candidate early.
+    int opening=-1;
+    CHECK(jarbox_net_open_begin(&opening));
+    CHECK(!jarbox_net_open_begin(&opening));
+    prior=jarbox_net_scope_enter(a,0);
+    jarbox_net_scope_opening(&opening);
+    int cp[2];CHECK(socketpair(AF_UNIX,SOCK_STREAM,0,cp)==0);
+    int candidate=jarbox_net_register(cp[0]);CHECK(candidate==cp[0]);
+    jarbox_net_close_handle(&opening);
+    CHECK(jarbox_net_open_cancelled() && opening==-3);
+    CHECK(!jarbox_net_open_begin(&opening));
+    CHECK(!jarbox_net_open_finish(a,&opening,&candidate,1));
+    CHECK(candidate==cp[0] && opening==-3);
+    mbedtls_net_context pending={candidate};jarbox_net_close_context(&pending,1);
+    CHECK(fcntl(cp[0],F_GETFD)<0);
+    close(cp[1]);jarbox_net_scope_leave(prior);
+    // Normal success and retryable failure.
+    opening=-1;CHECK(jarbox_net_open_begin(&opening));
+    candidate=-1;CHECK(!jarbox_net_open_finish(a,&opening,&candidate,0)&&opening==-1);
+    CHECK(jarbox_net_open_begin(&opening));
+    prior=jarbox_net_scope_enter(a,0);
+    CHECK(socketpair(AF_UNIX,SOCK_STREAM,0,cp)==0);
+    candidate=jarbox_net_register(cp[0]);CHECK(candidate==cp[0]);
+    CHECK(jarbox_net_open_finish(a,&opening,&candidate,1)&&candidate==-1&&opening==cp[0]);
+    jarbox_net_close_handle(&opening);CHECK(opening==-3 && fcntl(cp[0],F_GETFD)<0);
+    close(cp[1]);jarbox_net_scope_leave(prior);
     // Deliberate hash collision with two distinct owners.
     int z[2];CHECK(socketpair(AF_UNIX,SOCK_STREAM,0,z)==0);
     int hi=fcntl(z[0],F_DUPFD,z[0]+256);
@@ -207,10 +234,18 @@ class SocketSessionLifecycleTest(unittest.TestCase):
         self.assertIn("jarboxWriteByte0(handle, b) != 1",java)
         self.assertNotIn("byte[] one",java)
         self.assertIn("public boolean isConnected() { return isConnected; }",java)
-        self.assertIn("public boolean isClosed() { return fd == null; }",java)
+        self.assertIn("public synchronized boolean isClosed() { return fd == null; }",java)
         self.assertIn("public boolean isInputShutdown() { return inputShutdown; }",java)
         self.assertIn("public boolean isOutputShutdown() { return outputShutdown; }",java)
         self.assertIn("Socket.this.close()",java)
+        self.assertIn("public synchronized OutputStream getOutputStream()",java)
+        self.assertIn("public synchronized InputStream getInputStream()",java)
+        self.assertIn("@Override public synchronized void write(byte[] b, int offset, int len)",java)
+        self.assertIn("@Override public synchronized int read(byte[] b, int offset, int len)",java)
+        self.assertIn("if (handle != null) SocketNative.close0(handle);",java)
+        self.assertIn("jarbox_net_open_begin(&ctx->fd)",native)
+        self.assertIn("jarbox_net_open_finish(runtime->jvm->session,&ctx->fd,&candidate.fd",native)
+        self.assertIn("jarbox_net_close_handle(&ctx->fd)",native)
         self.assertIn("throw new SocketTimeoutException",java)
         self.assertIn("ntohs(a->sin_port)",native)
         self.assertIn("ntohs(a->sin6_port)",native)

@@ -415,12 +415,17 @@ s32 org_mini_net_SocketNative_bind0(Runtime *runtime, JClass *clazz) {
         jarbox_net_c_string(port, 2, sizeof(((VmSock *)0)->hostport))) {
         VmSock *vmsock = (VmSock *) vmarr->arr_body;
         mbedtls_net_context *ctx = &vmsock->contex;
-        if (ctx->fd >= 0) { push_int(stack, -1); return 0; }
+        if (!jarbox_net_open_begin(&ctx->fd)) { push_int(stack, -1); return 0; }
+        mbedtls_net_context candidate;mbedtls_net_init(&candidate);
         jthread_block_enter(runtime);
         JarBoxNetScope prior = jarbox_net_scope_enter(runtime->jvm->session, 0);
-        ret = mbedtls_net_bind(ctx, strlen(host->arr_body) == 0 ? NULL : host->arr_body, port->arr_body, proto);
-        if (ret >= 0) ret = mbedtls_net_set_nonblock(ctx);
-        if (ret < 0) mbedtls_net_free(ctx);
+        jarbox_net_scope_opening(&ctx->fd);
+        ret = mbedtls_net_bind(&candidate, strlen(host->arr_body) == 0 ? NULL : host->arr_body, port->arr_body, proto);
+        if (ret >= 0) ret = mbedtls_net_set_nonblock(&candidate);
+        if (!jarbox_net_open_finish(runtime->jvm->session,&ctx->fd,&candidate.fd,ret>=0)) {
+            if(ret>=0)ret=-1;
+            mbedtls_net_free(&candidate);
+        }
         jarbox_net_scope_leave(prior);
         jthread_block_exit(runtime);
 #if _JVM_DEBUG_LOG_LEVEL > 5
@@ -492,7 +497,8 @@ static s32 jarbox_socket_connect(Runtime *runtime, s32 timeout_ms, int strict) {
         jarbox_net_c_string(port, 2, sizeof(((VmSock *)0)->hostport))) {
         VmSock *vmsock = (VmSock *) vmarr->arr_body;
         mbedtls_net_context *ctx = &vmsock->contex;
-        if (ctx->fd >= 0) { push_int(stack, -1); return 0; }
+        if (!jarbox_net_open_begin(&ctx->fd)) { push_int(stack, -1); return 0; }
+        mbedtls_net_context candidate;mbedtls_net_init(&candidate);
 
         s32 hostlen = host->arr_length;
         if (hostlen > sizeof(vmsock->hostname)) {
@@ -503,8 +509,15 @@ static s32 jarbox_socket_connect(Runtime *runtime, s32 timeout_ms, int strict) {
         JBN_WORKER(runtime);
         jthread_block_enter(runtime);
         JarBoxNetScope prior = jarbox_net_scope_enter(runtime->jvm->session, timeout_ms);
-        ret = mbedtls_net_connect(ctx, host->arr_body, port->arr_body, proto);
+        jarbox_net_scope_opening(&ctx->fd);
+        ret = mbedtls_net_connect(&candidate, host->arr_body, port->arr_body, proto);
+        int saved_errno=errno;
+        if (!jarbox_net_open_finish(runtime->jvm->session,&ctx->fd,&candidate.fd,ret==0)) {
+            if(ret==0){ret=-1;saved_errno=ECANCELED;}
+            mbedtls_net_free(&candidate);
+        }
         jarbox_net_scope_leave(prior);
+        errno=saved_errno;
         if (runtime->jvm->session) {
             jbh_connect(&runtime->jvm->session->treo_state.game_health,ret);
 #if __JVM_OS_IOS__
@@ -567,7 +580,7 @@ static s32 jarbox_java_socket_shutdown(Runtime *runtime, JClass *clazz) {
     Instance *a = localvar_getRefer(runtime->localvar, 0);
     int direction = localvar_getInt(runtime->localvar, 1);
     int ret = -1;
-    if (a && a->arr_length >= (s32)sizeof(VmSock) &&
+    if (jarbox_net_byte_array(a,sizeof(VmSock)) &&
         (direction == 0 || direction == 1)) {
         VmSock *sock = (VmSock *)a->arr_body;
         ret = jarbox_net_shutdown_fd(&sock->contex.fd, direction);
@@ -955,7 +968,7 @@ s32 org_mini_net_SocketNative_close0(Runtime *runtime, JClass *clazz) {
     }
 #endif
     jthread_block_enter(runtime);
-    mbedtls_net_free(ctx);
+    jarbox_net_close_handle(&ctx->fd);
     jthread_block_exit(runtime);
 #if _JVM_DEBUG_LOG_LEVEL > 5
     invoke_deepth(runtime);

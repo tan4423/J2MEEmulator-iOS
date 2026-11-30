@@ -185,6 +185,7 @@ int jarbox_net_http_fail(int kind, int *fd) {
 JarBoxNetScope jarbox_net_scope_enter(JarBoxSession *owner, int timeout_ms) {
     JarBoxNetScope prior = jarbox_net_scope;
     jarbox_net_scope.owner = owner;
+    jarbox_net_scope.opening_fd = NULL;
     JarBoxHttpScope *s = jarbox_http_current();
     jarbox_net_scope.timeout_ms = timeout_ms > 0 ? timeout_ms :
         s && s->owner == owner ? s->connect_ms : 0;
@@ -194,6 +195,37 @@ void jarbox_net_scope_leave(JarBoxNetScope prior) { jarbox_net_scope = prior; }
 static int jarbox_net_owner_stopped(JarBoxSession *owner) {
     return owner && (__atomic_load_n(&owner->network_stopping, __ATOMIC_ACQUIRE) ||
                      jarbox_session_phase(owner) >= JARBOX_SESSION_STOPPING);
+}
+/* -1 fresh/retryable, -2 opening, -3 explicitly closed. Java handles
+ * never expose a candidate fd until the whole connect/bind has succeeded. */
+int jarbox_net_open_begin(int *fd) {
+    pthread_mutex_lock(&jarbox_net_lock);
+    int ok=fd && *fd==-1;
+    if(ok)*fd=-2;
+    pthread_mutex_unlock(&jarbox_net_lock);
+    return ok;
+}
+void jarbox_net_scope_opening(int *fd) {jarbox_net_scope.opening_fd=fd;}
+static int jarbox_net_open_cancelled(void) {
+    int *fd=jarbox_net_scope.opening_fd;
+    if(!fd)return 0;
+    pthread_mutex_lock(&jarbox_net_lock);
+    int cancelled=*fd!=-2;
+    pthread_mutex_unlock(&jarbox_net_lock);
+    return cancelled;
+}
+int jarbox_net_open_finish(JarBoxSession *owner,int *fd,int *candidate,int success) {
+    pthread_mutex_lock(&jarbox_net_lock);
+    int ok=0;
+    if(fd && *fd==-2) {
+        JarBoxNetFd *entry=candidate && *candidate>=0 ? jarbox_net_find(*candidate):NULL;
+        if(success && candidate && *candidate>=0 && !jarbox_net_owner_stopped(owner) &&
+           ((entry && entry->owner==owner && !entry->closing) || (!entry && !owner))) {
+            *fd=*candidate;*candidate=-1;ok=1;
+        } else *fd=-1;
+    }
+    pthread_mutex_unlock(&jarbox_net_lock);
+    return ok;
 }
 static int jarbox_net_register(int fd) {
     if (fd < 0 || !jarbox_net_scope.owner) return fd;
@@ -226,7 +258,7 @@ static int jarbox_net_register(int fd) {
     return fd;
 }
 static int jarbox_net_socket(int family, int type, int protocol) {
-    if (jarbox_net_owner_stopped(jarbox_net_scope.owner) || jarbox_net_http_status()) {
+    if (jarbox_net_owner_stopped(jarbox_net_scope.owner) || jarbox_net_open_cancelled() || jarbox_net_http_status()) {
         errno = ECANCELED;
         return -1;
     }
@@ -265,10 +297,10 @@ void jarbox_net_release(JarBoxNetLease *lease) {
     pthread_mutex_unlock(&jarbox_net_lock);
     if(fd>=0)close(fd);
 }
-static void jarbox_net_close_context(mbedtls_net_context *ctx, int shutdown_first) {
+static void jarbox_net_close_value(int *value, int shutdown_first, int replacement) {
     pthread_mutex_lock(&jarbox_net_lock);
-    int fd = ctx->fd;
-    ctx->fd = -1;
+    int fd = *value;
+    *value = replacement;
     if (fd >= 0) {
         JarBoxNetFd **p = &jarbox_net_fds;
         while (*p && (*p)->fd != fd) p = &(*p)->next;
@@ -291,6 +323,12 @@ static void jarbox_net_close_context(mbedtls_net_context *ctx, int shutdown_firs
     // SO_LINGER can make close slow. Never hold the global registry lock
     // across close; the fd remains allocated until this call releases it.
     if (fd >= 0) close(fd);
+}
+static void jarbox_net_close_context(mbedtls_net_context *ctx,int shutdown_first) {
+    jarbox_net_close_value(&ctx->fd,shutdown_first,-1);
+}
+void jarbox_net_close_handle(int *fd) {
+    if(fd)jarbox_net_close_value(fd,1,-3);
 }
 int jarbox_net_shutdown_fd(int *fd, int direction) {
     pthread_mutex_lock(&jarbox_net_lock);
@@ -364,14 +402,14 @@ static int64_t jarbox_net_connect_deadline(void) {
 static int jarbox_net_connect_fd(int fd, const struct sockaddr *addr, socklen_t len,
                                  int64_t deadline) {
     if (!jarbox_net_scope.owner) return connect(fd, addr, len);
-    if (jarbox_net_owner_stopped(jarbox_net_scope.owner)) { errno = ECANCELED; return -1; }
+    if (jarbox_net_owner_stopped(jarbox_net_scope.owner) || jarbox_net_open_cancelled()) { errno = ECANCELED; return -1; }
     if (deadline && jarbox_net_now_ms() >= deadline) { errno = ETIMEDOUT; return -1; }
     int flags = fcntl(fd, F_GETFL);
     if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) return -1;
     int ret = connect(fd, addr, len);
     if (ret < 0 && (errno == EINPROGRESS || errno == EALREADY || errno == EINTR)) {
         for (;;) {
-            if (jarbox_net_owner_stopped(jarbox_net_scope.owner)) {
+            if (jarbox_net_owner_stopped(jarbox_net_scope.owner) || jarbox_net_open_cancelled()) {
                 errno = ECANCELED;
                 break;
             }
@@ -394,7 +432,7 @@ static int jarbox_net_connect_fd(int fd, const struct sockaddr *addr, socklen_t 
             break;
         }
     }
-    if (jarbox_net_owner_stopped(jarbox_net_scope.owner)) { ret = -1; errno = ECANCELED; }
+    if (jarbox_net_owner_stopped(jarbox_net_scope.owner) || jarbox_net_open_cancelled()) { ret = -1; errno = ECANCELED; }
     int saved = errno;
     if (fcntl(fd, F_SETFL, flags) < 0 && ret == 0) { ret = -1; saved = errno; }
     errno = saved;
@@ -410,6 +448,19 @@ JarBoxNetScope jarbox_net_scope_enter(JarBoxSession *owner, int timeout_ms) {
     (void)owner; (void)timeout_ms; JarBoxNetScope prior = {0}; return prior;
 }
 void jarbox_net_scope_leave(JarBoxNetScope prior) { (void)prior; }
+int jarbox_net_open_begin(int *fd) {if(!fd||*fd!=-1)return 0;*fd=-2;return 1;}
+void jarbox_net_scope_opening(int *fd) {(void)fd;}
+int jarbox_net_open_finish(JarBoxSession *owner,int *fd,int *candidate,int success) {
+    (void)owner;
+    if(!fd||*fd!=-2)return 0;
+    if(success&&candidate&&*candidate>=0){*fd=*candidate;*candidate=-1;return 1;}
+    *fd=-1;return 0;
+}
+void jarbox_net_close_handle(int *fd) {
+    if(!fd)return;
+    if(*fd>=0){shutdown(*fd,2);close(*fd);}
+    *fd=-3;
+}
 unsigned jarbox_net_stop_owner(JarBoxSession *owner) { (void)owner; return 0; }
 unsigned jarbox_net_release_owner(JarBoxSession *owner) { (void)owner; return 0; }
 int jarbox_net_duplicate_for_tls(int fd) { return fd; }

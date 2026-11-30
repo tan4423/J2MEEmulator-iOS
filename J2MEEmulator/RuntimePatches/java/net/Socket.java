@@ -14,7 +14,8 @@ import java.io.OutputStream;
  */
 public class Socket extends SocketImpl {
 
-    boolean isConnected = false;
+    volatile boolean isConnected = false;
+    private boolean connecting;
     private volatile boolean inputShutdown, outputShutdown;
     private int pendingReadTimeout;
     private boolean pendingNoDelay = true; // preserve JarBox's TCP_NODELAY default
@@ -49,11 +50,11 @@ public class Socket extends SocketImpl {
     // Java SE state queries: connected stays true after a connected
     // socket is closed, whereas isClosed reflects descriptor ownership.
     public boolean isConnected() { return isConnected; }
-    public boolean isClosed() { return fd == null; }
+    public synchronized boolean isClosed() { return fd == null; }
     public boolean isInputShutdown() { return inputShutdown; }
     public boolean isOutputShutdown() { return outputShutdown; }
 
-    private byte[] requireConnected() throws IOException {
+    private synchronized byte[] requireConnected() throws IOException {
         byte[] handle = fd;
         if (handle == null || !isConnected) throw new IOException("socket not connected");
         return handle;
@@ -65,12 +66,12 @@ public class Socket extends SocketImpl {
             throw new IndexOutOfBoundsException();
     }
 
-    public InputStream getInputStream() throws IOException {
+    public synchronized InputStream getInputStream() throws IOException {
         requireConnected();
         if (inputShutdown) throw new IOException("socket input shutdown");
         if (inputStream != null) return inputStream;
         inputStream = new InputStream() {
-            @Override public int read() throws IOException {
+            @Override public synchronized int read() throws IOException {
                 byte[] handle = requireConnected();
                 if (inputShutdown) return -1;
                 int n = jarboxReadByte0(handle);
@@ -78,7 +79,7 @@ public class Socket extends SocketImpl {
                 if (n < -1 || n > 255) throw new IOException("socket read error");
                 return n;
             }
-            @Override public int read(byte[] b, int offset, int len) throws IOException {
+            @Override public synchronized int read(byte[] b, int offset, int len) throws IOException {
                 checkRange(b, offset, len);
                 if (len == 0) return 0;
                 byte[] handle = requireConnected();
@@ -97,17 +98,17 @@ public class Socket extends SocketImpl {
         return inputStream;
     }
 
-    public OutputStream getOutputStream() throws IOException {
+    public synchronized OutputStream getOutputStream() throws IOException {
         requireConnected();
         if (outputShutdown) throw new IOException("socket output shutdown");
         if (outputStream != null) return outputStream;
         outputStream = new OutputStream() {
-            @Override public void write(int b) throws IOException {
+            @Override public synchronized void write(int b) throws IOException {
                 byte[] handle = requireConnected();
                 if (outputShutdown) throw new IOException("socket output shutdown");
                 if (jarboxWriteByte0(handle, b) != 1) throw new IOException("socket write error");
             }
-            @Override public void write(byte[] b, int offset, int len) throws IOException {
+            @Override public synchronized void write(byte[] b, int offset, int len) throws IOException {
                 checkRange(b, offset, len);
                 byte[] handle = requireConnected();
                 if (outputShutdown) throw new IOException("socket output shutdown");
@@ -130,20 +131,48 @@ public class Socket extends SocketImpl {
     private void connectInternal(String host, int port, int timeout) throws IOException {
         if (timeout < 0 || port < 0 || port > 65535 || host == null)
             throw new IllegalArgumentException("invalid socket endpoint or timeout");
-        if (fd == null || isConnected) throw new IOException("socket closed or already connected");
-        int ret = jarboxConnect0(fd, SocketNative.toCStyle(host),
-                SocketNative.toCStyle(Integer.toString(port)), SocketNative.NET_PROTO_TCP, timeout);
-        if (ret == -2) throw new SocketTimeoutException("connect timeout");
-        if (ret < 0) throw new IOException("socket connect error");
-        if ((pendingReadTimeout > 0 &&
-                SocketNative.setOption0(fd, SocketNative.SO_TIMEOUT, pendingReadTimeout, 0) != 0) ||
-            (noDelayConfigured && SocketNative.setOption0(fd, 7, pendingNoDelay ? 1 : 0, 0) != 0)) {
-            close();
-            throw new IOException("socket option setup failed");
+        final byte[] handle;
+        synchronized (this) {
+            if (fd == null || isConnected || connecting)
+                throw new IOException("socket closed or already connecting/connected");
+            handle = fd;
+            connecting = true;
         }
-        this.host = host;
-        this.port = port;
-        isConnected = true;
+        try {
+            // Do not hold the lifecycle monitor across DNS or connect.
+            int ret = jarboxConnect0(handle, SocketNative.toCStyle(host),
+                    SocketNative.toCStyle(Integer.toString(port)), SocketNative.NET_PROTO_TCP, timeout);
+            if (ret == -2) throw new SocketTimeoutException("connect timeout");
+            if (ret < 0) throw new IOException("socket connect error");
+            boolean optionsFailed;
+            synchronized (this) {
+                if (fd != handle) throw new IOException("socket closed during connect");
+                optionsFailed = (pendingReadTimeout > 0 &&
+                    SocketNative.setOption0(handle, SocketNative.SO_TIMEOUT, pendingReadTimeout, 0) != 0) ||
+                    (noDelayConfigured && SocketNative.setOption0(handle, 7, pendingNoDelay ? 1 : 0, 0) != 0);
+                if (!optionsFailed) {
+                    this.host = host;
+                    this.port = port;
+                    isConnected = true;
+                }
+            }
+            if (optionsFailed) {
+                close();
+                throw new IOException("socket option setup failed");
+            }
+        } finally {
+            synchronized (this) { connecting = false; }
+        }
+    }
+
+    @Override public void close() throws IOException {
+        final byte[] handle;
+        synchronized (this) {
+            handle = fd;
+            fd = null;
+        }
+        // Close must never wait for the stream's blocking read/write monitor.
+        if (handle != null) SocketNative.close0(handle);
     }
 
     public void connect(SocketAddress endpoint) throws IOException { connect(endpoint, 0); }
@@ -176,14 +205,14 @@ public class Socket extends SocketImpl {
         }
     }
 
-    public void setTcpNoDelay(boolean on) throws SocketException {
+    public synchronized void setTcpNoDelay(boolean on) throws SocketException {
         if (fd == null || (isConnected && SocketNative.setOption0(fd, 7, on ? 1 : 0, 0) != 0))
             throw new SocketException("TCP_NODELAY failed");
         pendingNoDelay = on;
         noDelayConfigured = true;
     }
 
-    public boolean getTcpNoDelay() throws SocketException {
+    public synchronized boolean getTcpNoDelay() throws SocketException {
         if (fd != null && !isConnected) return pendingNoDelay;
         int value = fd == null ? -1 : SocketNative.getOption0(fd, 7);
         if (value < 0) throw new SocketException("TCP_NODELAY unavailable");
@@ -198,14 +227,14 @@ public class Socket extends SocketImpl {
         return SocketNative.getOption0(fd, SocketNative.SO_LINGER);
     }
 
-    public void setSoTimeout(int millSecond) {
+    public synchronized void setSoTimeout(int millSecond) {
         if (millSecond < 0) throw new IllegalArgumentException("negative timeout");
         if (fd == null || (isConnected && SocketNative.setOption0(fd, SocketNative.SO_TIMEOUT, millSecond, 0) != 0))
             throw new IllegalStateException("socket timeout unavailable");
         pendingReadTimeout = millSecond;
     }
 
-    public int getSoTimeout() {
+    public synchronized int getSoTimeout() {
         return fd == null ? -1 : !isConnected ? pendingReadTimeout :
                 SocketNative.getOption0(fd, SocketNative.SO_TIMEOUT);
     }

@@ -9,10 +9,16 @@
 typedef struct {
     JarBoxSession *owner;
     int timeout_ms;
+    int *opening_fd; // JNI-owned handle, valid for the native call only
 } JarBoxNetScope;
 
 JarBoxNetScope jarbox_net_scope_enter(JarBoxSession *owner, int timeout_ms);
 void jarbox_net_scope_leave(JarBoxNetScope prior);
+/* Open on a private context, publish only if the original Java handle is live. */
+int jarbox_net_open_begin(int *fd);
+void jarbox_net_scope_opening(int *fd);
+int jarbox_net_open_finish(JarBoxSession *owner,int *fd,int *candidate,int success);
+void jarbox_net_close_handle(int *fd);
 unsigned jarbox_net_stop_owner(JarBoxSession *owner);
 unsigned jarbox_net_release_owner(JarBoxSession *owner);
 int jarbox_net_duplicate_for_tls(int fd);
