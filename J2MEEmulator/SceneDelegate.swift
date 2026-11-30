@@ -245,6 +245,7 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
     // and semantic trace; no new worker, timer, game mutation or QoS policy.
     private static var abStarts: [UInt64: JarBoxBackgroundSample] = [:]
     private static var abA: [UInt64: JarBoxCpuWindow] = [:]
+    private static var abModeStarts: [UInt64: UInt64] = [:]
     private static var abTokens: [UInt64] = []
     private static var abOwner: UInt64 = 0
     private static var abWaiting = false
@@ -269,6 +270,7 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
         }
         abStarts.removeAll()
         abA.removeAll()
+        abModeStarts.removeAll()
         abTokens = runningTokens()
         abOwner = owner
         abWaiting = false
@@ -279,9 +281,14 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
             var p = JarBoxBackgroundSample()
             if jvm_bridge_background_sample(token, 1, &p) != 0 {
                 abStarts[token] = p
+                var history = JarBoxCpuSnapshot()
+                if jvm_bridge_cpu_snapshot_for_token(token, &history) != 0 && history.current.valid != 0 {
+                    abModeStarts[token] = history.current.start_ns
+                } else { abValid = false }
                 if (token == owner && p.mode != 0) || (token != owner && p.mode == 0) { abValid = false }
             } else { abValid = false }
         }
+        if abStarts.isEmpty { abReport += "\nstatus=INVALID_NO_START_SNAPSHOT" }
         JarBoxFlightRecorder.shared.event("ab_foreground_started", token: owner)
     }
     private static func cadence(_ label: String, _ p: JarBoxBackgroundProgress, valid: Bool, count: UInt64) -> String {
@@ -342,12 +349,14 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
             // Detect a mode change even if the user returned to the same tab.
             var history = JarBoxCpuSnapshot()
             let historyOK = jvm_bridge_cpu_snapshot_for_token(token, &history) != 0
-            let modeChanged = historyOK && history.current.start_ns > before.cpu.wall_ns
+            // Compare mode-history clocks only with the same clock domain.
+            let modeChanged = !historyOK || history.current.valid == 0 || abModeStarts[token] != history.current.start_ns
             if w.valid == 0 || before.mode != after.mode || modeChanged || before.cpu.health.profile != after.cpu.health.profile { abValid = false }
             abA[token] = w
             abReport += "\n" + abWindow("A", token: token, before: before, after: after, window: w)
         }
         abStarts.removeAll()
+        abModeStarts.removeAll()
         abWaiting = true
         abReport += "\nstatus=WAITING_BACKGROUND"
         JarBoxFlightRecorder.shared.event("ab_foreground_finished", token: abOwner)
