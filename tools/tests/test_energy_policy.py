@@ -37,7 +37,7 @@ int main(void){
     assert(a.changed&&a.applied==BACKGROUND&&cls==BACKGROUND);
     assert(jbe_checkpoint(&a,1,UTILITY,get,set)==JBE_APPLIED);
     assert(a.changed&&a.applied==UTILITY&&cls==UTILITY);
-    old=sets;assert(!jbe_checkpoint(&a,1,UTILITY,get,set)&&sets==old);
+    int old_promotion=sets;assert(!jbe_checkpoint(&a,1,UTILITY,get,set)&&sets==old_promotion);
     assert(jbe_checkpoint(&a,0,UTILITY,get,set)==JBE_RESTORED);
     assert(!a.changed&&!a.verified&&!a.applied&&cls==USER&&rel==-2);
     for(int i=0;i<1000;i++){
