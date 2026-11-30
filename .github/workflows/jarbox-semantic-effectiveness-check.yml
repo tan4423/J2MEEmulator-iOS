@@ -1,0 +1,33 @@
+name: JarBox semantic and controlled workload checks
+on:
+  push:
+    branches: [jarbox-v8-semantic-effectiveness]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: python3 -m unittest discover -s tools/tests -p test_game_health.py -v
+      - run: python3 -m unittest discover -s tools/tests -p test_background_trace.py -v
+      - name: Compile and verify controlled workload JAR
+        run: |
+          mkdir -p /tmp/jarbox-effectiveness-classes
+          javac --release 8 -cp J2MEEmulator/Resources/jars/j2me_api.jar -d /tmp/jarbox-effectiveness-classes tools/effectiveness/*.java
+          java -cp /tmp/jarbox-effectiveness-classes JarBoxWorkload
+          jar cfm JarBoxEffectiveness.jar tools/effectiveness/MANIFEST.MF -C /tmp/jarbox-effectiveness-classes .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JarBoxEffectiveness-JAR
+          path: JarBoxEffectiveness.jar
+          if-no-files-found: error
+          retention-days: 7
