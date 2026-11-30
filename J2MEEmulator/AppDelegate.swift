@@ -67,7 +67,7 @@ import UserNotifications
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)
         center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)) { error in
             let failed = error != nil
-            JarBoxFlightRecorder.shared.nativeSample("event=notification_scheduled ok=\(failed ? 0 : 1) games=\(counts.games) tabs=\(counts.tabs)")
+            JarBoxFlightRecorder.shared.nativeSample("event=notification_scheduled ok=\(failed ? 0 : 1) mode=passive games=\(counts.games) tabs=\(counts.tabs)")
             if failed {
                 Task { @MainActor in
                     guard generation == requestGeneration else { return }
