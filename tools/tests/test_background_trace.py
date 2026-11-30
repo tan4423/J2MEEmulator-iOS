@@ -24,10 +24,14 @@ int main(void) {
         jarbox_background_note(&a,2*S);
         assert(jarbox_background_end(&a,15*S,&p));
         assert(p.samples==3 && p.first_ns==2*S && p.last_ns==12*S && p.max_gap_ns==9*S);
+        assert(p.interior_max_ns==9*S && p.gap_bins[13]==1 && p.gap_bins[15]==1);
+        uint64_t n=0;for(unsigned j=0;j<JARBOX_GAP_BINS;j++)n+=p.gap_bins[j];
+        assert(n==2);
         jarbox_background_note(&a,16*S);
         assert(!jarbox_background_end(&a,17*S,&p));
         assert(jarbox_background_end(&b,15*S,&p));
-        assert(p.samples==0 && p.max_gap_ns==14*S);
+        assert(p.samples==0 && p.max_gap_ns==14*S && p.interior_max_ns==0);
+        for(unsigned j=0;j<JARBOX_GAP_BINS;j++)assert(p.gap_bins[j]==0);
         assert(jarbox_background_begin(&a,20*S));
         jarbox_background_note(&a,19*S);
         assert(jarbox_background_end(&a,21*S,&p) && p.samples==0);
@@ -56,6 +60,12 @@ class BackgroundTraceTest(unittest.TestCase):
         self.assertIn("JarBoxBackgroundDiagnostics.end()",scene)
         self.assertIn("jvm_bridge_background_tokens",scene)
         self.assertIn("INCOMPLETE_NO_RESUME_RECORDED",scene)
+        self.assertIn("JarBoxBackgroundDiagnostics.finishABForeground()",scene)
+        self.assertIn("PAIRED_WINDOWS_RECORDED",scene)
+        self.assertIn("no_gameplay_equivalence_verdict=1",scene)
+        self.assertIn("p95_ms_upper",scene)
+        self.assertIn("trace_samples",scene)
+        self.assertIn("INVALID_NO_BACKGROUND_TRANSITION",scene)
         bridge=(ROOT/"J2MEEmulator/NativeBridge/jvm_bridge.c").read_text()
         self.assertIn("jvm_bridge_visit_running_vm_for_token(token,bridge_background_sample_visitor,&call)",bridge)
         render=(ROOT/"J2MEEmulator/NativeBridge/j2me_render.m").read_text()

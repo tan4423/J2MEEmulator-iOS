@@ -915,7 +915,11 @@ class GameViewController: UIViewController {
             completion(actions)
         }])
         let log = UIAction(title: "Log JarBox") { [weak self] _ in self?.showDeepHeadlessReport(from: self) }
-        screenMenu.menu = UIMenu(children: [keyboard, proxy, log])
+        let measure = UIAction(title: "Bắt đầu đo A/B Auto") { [weak self] _ in
+            guard let self else { return }
+            JarBoxBackgroundDiagnostics.startAB(owner: self.gameSessionToken)
+        }
+        screenMenu.menu = UIMenu(children: [keyboard, proxy, measure, log])
     }
 
     @objc private func closeTabTapped() {

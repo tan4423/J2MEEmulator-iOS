@@ -240,6 +240,140 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
             (h.exact_nick != 0 ? "\nhealth_nick_\(scope):" + render(game) : "\nhealth_nick_\(scope)=unavailable")
     }
 
+
+    // Explicit paired measurement. Uses the existing owner-leased snapshots
+    // and semantic trace; no new worker, timer, game mutation or QoS policy.
+    private static var abStarts: [UInt64: JarBoxBackgroundSample] = [:]
+    private static var abA: [UInt64: JarBoxCpuWindow] = [:]
+    private static var abTokens: [UInt64] = []
+    private static var abOwner: UInt64 = 0
+    private static var abWaiting = false
+    private static var abValid = false
+    private static var abReport = ""
+    private static var abPowerChanged = false
+
+    private static func runningTokens() -> [UInt64] {
+        var tokens = [UInt64](repeating: 0, count: 64)
+        let capacity = Int32(tokens.count)
+        let count = tokens.withUnsafeMutableBufferPointer {
+            jvm_bridge_background_tokens($0.baseAddress, capacity)
+        }
+        return Array(tokens.prefix(max(0, min(Int(count), tokens.count))).filter { $0 != 0 }).sorted()
+    }
+    static func startAB(owner: UInt64) {
+        guard entered == nil, jvm_bridge_scene_is_active() != 0,
+              owner != 0, owner == jvm_bridge_visible_session_token() else { return }
+        for token in abStarts.keys {
+            var ignored = JarBoxBackgroundSample()
+            _ = jvm_bridge_background_sample(token, 0, &ignored)
+        }
+        abStarts.removeAll()
+        abA.removeAll()
+        abTokens = runningTokens()
+        abOwner = owner
+        abWaiting = false
+        abValid = abTokens.contains(owner)
+        abPowerChanged = false
+        abReport = "JarBox Effectiveness A/B v1\nbuild=\(build)\ntrial=\(UUID().uuidString)\nstatus=FOREGROUND_STARTED\nselected_token=\(owner),tokens=\(abTokens)\n" + environmentLine("A_begin")
+        for token in abTokens {
+            var p = JarBoxBackgroundSample()
+            if jvm_bridge_background_sample(token, 1, &p) != 0 {
+                abStarts[token] = p
+                if (token == owner && p.mode != 0) || (token != owner && p.mode == 0) { abValid = false }
+            } else { abValid = false }
+        }
+        JarBoxFlightRecorder.shared.event("ab_foreground_started", token: owner)
+    }
+    private static func cadence(_ label: String, _ p: JarBoxBackgroundProgress, valid: Bool, count: UInt64) -> String {
+        guard valid, p.end_ns >= p.start_ns else { return "\(label)=unavailable" }
+        let bins = withUnsafeBytes(of: p.gap_bins) { Array($0.bindMemory(to: UInt64.self)) }
+        let bounds = [10,20,30,40,50,75,100,150,200,250,350,500,750,1000,2000]
+        let n = bins.reduce(UInt64(0), +)
+        func quantile(_ percent: UInt64) -> String {
+            guard n > 0 else { return "unavailable" }
+            let rank = (n * percent + 99) / 100
+            var sum: UInt64 = 0
+            for (i, value) in bins.enumerated() {
+                sum += value
+                if sum >= rank { return i < bounds.count ? String(bounds[i]) : ">2000" }
+            }
+            return "unavailable"
+        }
+        func ms(_ value: UInt64) -> String { String(format: "%.3f", Double(value) / 1e6) }
+        let first = p.samples > 0 && p.first_ns >= p.start_ns ? ms(p.first_ns - p.start_ns) : "unavailable"
+        let tail = p.samples > 0 && p.end_ns >= p.last_ns ? ms(p.end_ns - p.last_ns) : "unavailable"
+        let interior = n > 0 ? ms(p.interior_max_ns) : "unavailable"
+        let coverage = count > 0 ? String(format: "%.2f", Double(p.samples) * 100 / Double(count)) : "unavailable"
+        return "\(label):trace_samples=\(p.samples),count_delta=\(count),coverage_pct=\(coverage),interior_intervals=\(n),p50_ms_upper=\(quantile(50)),p95_ms_upper=\(quantile(95)),p99_ms_upper=\(quantile(99)),interior_max_ms=\(interior),first_gap_ms=\(first),tail_gap_ms=\(tail),window_max_ms=\(ms(p.max_gap_ns))"
+    }
+    private static func abWindow(_ name: String, token: UInt64, before: JarBoxBackgroundSample, after: JarBoxBackgroundSample, window: JarBoxCpuWindow) -> String {
+        guard window.valid != 0, window.elapsed_ns > 0,
+              before.cpu.health.profile == after.cpu.health.profile else { return "\(name):token=\(token),status=unavailable" }
+        let h = window.health
+        let seconds = Double(window.elapsed_ns)/1e9
+        let rate: (UInt64) -> String = { String(format: "%.3f", Double($0)/seconds) }
+        let known = h.profile >= 1 && h.profile <= 4
+        let world = h.profile == 2
+        let cpu = window.threads_ok != 0 ? String(format: "%.3f", Double(window.java_ns)/Double(window.elapsed_ns)*100) : "unavailable"
+        let process = window.process_ok != 0 ? String(format: "%.3f", Double(window.process_ns)/Double(window.elapsed_ns)*100) : "unavailable"
+        var lines = ["\(name):token=\(token),profile=\(h.profile),seconds=\(seconds),mode_start=\(before.mode),mode_end=\(after.mode),world_s=\(world ? rate(h.world_ticks) : "unavailable"),auto_s=\(world ? rate(h.auto_calls) : "unavailable"),character_s=\(known ? rate(h.character_updates) : "unavailable"),queue_s=\(known ? rate(h.queue_calls) : "unavailable"),rx_ops_s=\(rate(h.rx_ops)),tx_ops_s=\(rate(h.tx_ops)),rx_bytes_s=\(rate(h.rx_bytes)),tx_bytes_s=\(rate(h.tx_bytes)),rx_end_or_error=\(h.rx_end_or_error),tx_error=\(h.tx_error),connects_ok=\(h.connects_ok),connects_failed=\(h.connects_failed),java_cpu_pct=\(cpu),process_cpu_pct_not_additive=\(process)"]
+        if world {
+            lines.append(cadence("\(name)_world", after.world_progress, valid: before.world_trace_ok != 0 && after.world_trace_ok != 0, count: h.world_ticks))
+            lines.append(cadence("\(name)_auto", after.auto_progress, valid: before.auto_trace_ok != 0 && after.auto_trace_ok != 0, count: h.auto_calls))
+        }
+        lines.append(healthEvents(h, scope: name))
+        // Last state observation may predate this window. Keep timestamps.
+        lines.append(healthEvents(after.cpu.health, scope: name + "_end_cumulative"))
+        return lines.joined(separator: "\n")
+    }
+    static func finishABForeground() {
+        guard !abStarts.isEmpty else { return }
+        abValid = abValid && abTokens == runningTokens() && abOwner == jvm_bridge_visible_session_token()
+        abReport += "\n" + environmentLine("A_end")
+        for token in abTokens {
+            var after = JarBoxBackgroundSample()
+            let ok = jvm_bridge_background_sample(token, 0, &after) != 0
+            guard let before = abStarts[token], ok else {
+                abValid = false
+                abReport += "\nA:token=\(token),status=missing_snapshot"
+                continue
+            }
+            let w = jarbox_cpu_window(before.cpu, after.cpu, before.mode)
+            // Detect a mode change even if the user returned to the same tab.
+            var history = JarBoxCpuSnapshot()
+            let historyOK = jvm_bridge_cpu_snapshot_for_token(token, &history) != 0
+            let modeChanged = historyOK && history.current.start_ns > before.cpu.wall_ns
+            if w.valid == 0 || before.mode != after.mode || modeChanged || before.cpu.health.profile != after.cpu.health.profile { abValid = false }
+            abA[token] = w
+            abReport += "\n" + abWindow("A", token: token, before: before, after: after, window: w)
+        }
+        abStarts.removeAll()
+        abWaiting = true
+        abReport += "\nstatus=WAITING_BACKGROUND"
+        JarBoxFlightRecorder.shared.event("ab_foreground_finished", token: abOwner)
+    }
+    static func cancelABIfNoBackground() {
+        if abWaiting && entered == nil {
+            abWaiting = false
+            abReport += "\nstatus=INVALID_NO_BACKGROUND_TRANSITION"
+            abA.removeAll()
+        }
+    }
+    private static func abRatio(_ token: UInt64, _ b: JarBoxCpuWindow) -> String {
+        guard let a = abA[token], a.valid != 0, b.valid != 0, a.elapsed_ns > 0, b.elapsed_ns > 0,
+              a.health.profile == b.health.profile else { return "AB:token=\(token),status=unavailable" }
+        func ratio(_ x: UInt64, _ y: UInt64) -> String {
+            guard x > 0 else { return "unavailable" }
+            return String(format: "%.2f", Double(y)/Double(x)*Double(a.elapsed_ns)/Double(b.elapsed_ns)*100)
+        }
+        let h = a.health, j = b.health, known = h.profile >= 1 && h.profile <= 4
+        let world = h.profile == 2 ? ratio(h.world_ticks,j.world_ticks) : "unavailable"
+        let auto = h.profile == 2 ? ratio(h.auto_calls,j.auto_calls) : "unavailable"
+        let character = known ? ratio(h.character_updates,j.character_updates) : "unavailable"
+        let queue = known ? ratio(h.queue_calls,j.queue_calls) : "unavailable"
+        return "AB:token=\(token),role_A=\(token == abOwner ? "visible" : "hidden"),A_seconds=\(Double(a.elapsed_ns)/1e9),B_seconds=\(Double(b.elapsed_ns)/1e9),world_B_over_A_pct=\(world),auto_B_over_A_pct=\(auto),character_B_over_A_pct=\(character),queue_B_over_A_pct=\(queue),rx_bytes_B_over_A_pct=\(ratio(h.rx_bytes,j.rx_bytes)),tx_bytes_B_over_A_pct=\(ratio(h.tx_bytes,j.tx_bytes)),interpretation=observed_execution_not_combat_or_exp"
+    }
+
     private static let key = "jarbox.background.report.v1"
     private static let incidentKey = "jarbox.background.incidents.v1"
     private static var entered: Date?
@@ -305,6 +439,7 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
     }
     private static func environmentChanged() {
         JarBoxFlightRecorder.shared.event("power_or_thermal_change")
+        if !abStarts.isEmpty || abWaiting { abPowerChanged = true }
         if entered != nil {
             powerEvidence.observe(thermal: thermalCode(), lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
         }
@@ -348,6 +483,10 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
         }
         let ids = starts.map { String($0.0) }.joined(separator: ",")
         energyStart = starts.map { energyLine($0.0, "begin") }.joined(separator: "\n")
+        if abWaiting {
+            if abTokens != starts.map({ $0.0 }).sorted() || visible != abOwner { abValid = false }
+            abReport += "\n" + environmentStart + "\n" + audioLine("B_begin", audioStart)
+        }
         save("JarBox Background v1\nbuild=\(build)\nstatus=INCOMPLETE_NO_RESUME_RECORDED\nentered=\(entered!)\nvisible_token=\(visible)\ntokens=\(ids)\n\(audioLine("begin", audioStart))\n\(environmentStart)\n\(energyStart)")
     }
     private static func energyLine(_ token: UInt64, _ phase: String) -> String {
@@ -375,11 +514,14 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
                      "wall_seconds=\(seconds)", "sessions=\(starts.count)",
                      audioLine("begin", audioStart),
                      audioLine("end", j2me_audio_background_snapshot())]
+        var paired: [String] = []
+        if abWaiting { abValid = abValid && abTokens == runningTokens() }
         for (token, before) in starts {
             lines.append(energyLine(token, "end"))
             var after = JarBoxBackgroundSample()
             let ok = jvm_bridge_background_sample(token, 0, &after) != 0
             guard let before, ok else {
+                if abWaiting { abValid = false }
                 let stillActive = jvm_bridge_session_is_active_for_token(token) != 0
                 lines.append("token=\(token),status=\(stillActive ? "unavailable" : "retired"),start_sample=\(before == nil ? 0 : 1),end_sample=\(ok ? 1 : 0)")
                 continue
@@ -388,6 +530,11 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
             let valid = before.trace_ok != 0 && after.trace_ok != 0 && p.start_ns != 0
             let cpu = jarbox_cpu_window(before.cpu, after.cpu, before.mode)
             let h = cpu.health
+            if abWaiting {
+                if cpu.valid == 0 || before.mode == 0 || after.mode == 0 || before.cpu.health.profile != after.cpu.health.profile { abValid = false }
+                paired.append(abWindow("B", token: token, before: before, after: after, window: cpu))
+                paired.append(abRatio(token, cpu))
+            }
             let status = cpu.valid == 0 ? "health_window_unavailable" :
                 h.profile == 2 && h.world_ticks > 0 ? "world_updates_observed" :
                 h.profile == 2 ? "no_world_updates_observed" :
@@ -415,6 +562,14 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
             // Process CPU includes every JVM and app/audio/UI overhead.
             // It overlaps across token windows: never sum these values.
             lines.append("gc_cycles_delta=\(delta(before.cpu.gc_cycles,after.cpu.gc_cycles)),gc_aborts_delta=\(delta(before.gc_aborts,after.gc_aborts)),process_cpu_valid=\(cpu.process_ok),process_cpu_ns=\(cpu.process_ns)")
+        }
+        if abWaiting {
+            abReport += "\n" + environmentLine("B_end") + "\n" + audioLine("B_end", j2me_audio_background_snapshot())
+            abReport += "\n" + paired.joined(separator: "\n")
+            abReport += "\nstatus=\(abValid ? "PAIRED_WINDOWS_RECORDED" : "INVALID_OR_INCOMPLETE_PAIR"),power_or_thermal_notification=\(abPowerChanged ? 1 : 0),no_gameplay_equivalence_verdict=1"
+            abWaiting = false
+            abA.removeAll()
+            JarBoxFlightRecorder.shared.event("ab_background_finished", token: abOwner)
         }
         starts.removeAll()
         save(lines.joined(separator: "\n"))
@@ -448,7 +603,8 @@ nonisolated final class JarBoxFlightRecorder: @unchecked Sendable {
         let defaults = UserDefaults.standard
         let background = defaults.string(forKey: key) ?? "Chưa có lần thử tắt màn hình. Hãy khóa máy rồi mở lại."
         let incidents = defaults.stringArray(forKey: incidentKey) ?? []
-        return background + "\n\nRecent lifecycle events (best effort):\n" + incidents.joined(separator: "\n")
+        let paired = abReport.isEmpty ? "" : "\n\n" + abReport
+        return background + paired + "\n\nRecent lifecycle events (best effort):\n" + incidents.joined(separator: "\n")
     }
     // Single user-facing log: live owner snapshots + bounded lifecycle journal
     // + last scene transition evidence. No continuous sample timer.
@@ -517,6 +673,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneDidBecomeActive(_ scene: UIScene) {
         JarBoxFlightRecorder.shared.event("scene_active")
         JarBoxBackgroundDiagnostics.end()
+        JarBoxBackgroundDiagnostics.cancelABIfNoBackground()
         j2me_audio_background_stop()
         JarBoxStatusNotification.clear()
         j2me_render_set_2d_scene_active(1)
@@ -530,6 +687,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneWillResignActive(_ scene: UIScene) {
         JarBoxFlightRecorder.shared.event("scene_inactive")
+        JarBoxBackgroundDiagnostics.finishABForeground()
         // Start before suspension; retain the existing audio eligibility checks.
         if jvm_bridge_background_audio_policy() == 2 {
             _ = j2me_audio_background_start()
