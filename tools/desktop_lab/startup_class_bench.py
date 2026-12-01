@@ -67,12 +67,12 @@ def run(build,repeats=3):
     with tempfile.TemporaryDirectory(prefix="jarbox-class-bench-") as td:
         root=pathlib.Path(td);jar=fixture(root,build,env);rows=[]
         for i in range(repeats):
-            for mode in ("legacy","batch","legacy"):
+            for mode in ("legacy","batch","reserved","reserved","batch","legacy"):
                 work=root/("run-"+str(len(rows)));work.mkdir();save=work/"save";save.mkdir()
-                log=command([build/"jarbox-lab",build/"jars/minijvm_rt.jar",build/"jars/j2me_api.jar",jar,save,work/"trace.csv","240","320","plain"],work,dict(env,JARBOX_LAB_CP_UTF8_LEGACY="1" if mode=="legacy" else "0"),45)
+                log=command([build/"jarbox-lab",build/"jars/minijvm_rt.jar",build/"jars/j2me_api.jar",jar,save,work/"trace.csv","240","320","plain"],work,dict(env,JARBOX_LAB_CP_UTF8_LEGACY="1" if mode=="legacy" else "0", JARBOX_LAB_CP_RESERVE_LEGACY="1" if mode in ("legacy","batch") else "0"),45)
                 rows.append(dict(mode=mode,**parse(log)))
         med={}
-        for mode in ("legacy","batch"):
+        for mode in ("legacy","batch","reserved"):
             group=[r for r in rows if r["mode"]==mode]
             med[mode]={"constructor_ms":statistics.median(r["phase_ns"][3] for r in group)/1e6,
                        "phase_sum_ms":statistics.median(sum(r["phase_ns"].values()) for r in group)/1e6}

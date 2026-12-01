@@ -138,6 +138,8 @@ void arraylist_destroy(ArrayList *arraylist);
  *                       for the new entry.
  */
 int arraylist_push_back_unsafe(ArrayList *arraylist, ArrayListValue data);
+/* Increase backing capacity without changing list contents or length. */
+int arraylist_reserve(ArrayList *arraylist, int capacity);
 
 int arraylist_push_back(ArrayList *arraylist, ArrayListValue data);
 

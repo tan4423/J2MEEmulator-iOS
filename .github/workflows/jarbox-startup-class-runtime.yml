@@ -19,7 +19,7 @@ jobs:
           java-version: '17'
       - run: sudo apt-get update && sudo apt-get install -y libsdl2-dev libcairo2-dev
       - run: bash tools/desktop_lab/build.sh "$RUNNER_TEMP/lab"
-      - name: Startup fixture A/B/A
+      - name: Startup fixture A/B/C/B/A
         run: python3 tools/desktop_lab/startup_class_bench.py "$RUNNER_TEMP/lab" --repeats 3 | tee "$RUNNER_TEMP/startup.json"
       - uses: actions/upload-artifact@v4
         with:
