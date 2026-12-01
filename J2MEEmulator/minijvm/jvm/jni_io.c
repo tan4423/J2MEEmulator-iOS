@@ -542,6 +542,7 @@ static s32 jarbox_socket_connect(Runtime *runtime, s32 timeout_ms, int strict) {
             if(jarbox_net_acquire(runtime->jvm->session,&ctx->fd,&lease)) {
                 int enabled=1;
                 int result=setsockopt(lease.fd,IPPROTO_TCP,TCP_NODELAY,&enabled,sizeof(enabled));
+                jarbox_net_ping_mark(runtime->jvm->session,&lease);
                 jarbox_net_release(&lease);
 #if defined(__APPLE__)
                 fprintf(stderr,"[J2ME NET] TCP_NODELAY %s\n",result==0?"enabled":"not applied");
