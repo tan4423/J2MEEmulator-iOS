@@ -205,6 +205,12 @@ class GameViewController: UIViewController {
     private let screenMenu = UIButton(type: .system)
     private let gameTabScroll = UIScrollView()
     private let gameTabStack = UIStackView()
+    private struct TabStripItem: Equatable {
+        let id: UUID?
+        let title: String
+        let running: Bool
+    }
+    private var renderedTabItems: [TabStripItem]?
     private let tabAddButton = UIButton(type: .system)
     private let tabRemoveButton = UIButton(type: .system)
     private let tabActions = UIStackView()
@@ -445,10 +451,6 @@ class GameViewController: UIViewController {
     // Event-based only. No tab timer, canvas copy, or new native owner.
     private func refreshGameTabStrip() {
         guard layoutMode == .portrait, let library = sessionLibrary else { return }
-        for child in gameTabStack.arrangedSubviews {
-            gameTabStack.removeArrangedSubview(child)
-            child.removeFromSuperview()
-        }
         let tabs = library.gameTabItems(for: self)
         gameTabHeight?.constant = 50
         gameTabScroll.isHidden = false
@@ -458,6 +460,15 @@ class GameViewController: UIViewController {
         tabRemoveButton.isEnabled = tabs.count > 1 && cloneID != nil && ready
         tabAddButton.alpha = tabAddButton.isEnabled ? 1 : 0.35
         tabRemoveButton.alpha = tabRemoveButton.isEnabled ? 1 : 0.35
+        // Revalidate live owners and button readiness on every refresh.
+        // Retain existing controls when the ordered tab model is identical.
+        let items = tabs.map { TabStripItem(id: $0.id, title: $0.title, running: $0.running) }
+        guard renderedTabItems != items else { return }
+        renderedTabItems = items
+        for child in gameTabStack.arrangedSubviews {
+            gameTabStack.removeArrangedSubview(child)
+            child.removeFromSuperview()
+        }
         var selectedButton: UIButton?
         for tab in tabs {
             let selected = tab.id == cloneID
@@ -504,7 +515,8 @@ class GameViewController: UIViewController {
     }
 
     func gameTabStateDidChange() {
-        guard isViewLoaded, view.window != nil, !libraryIsPresented else { return }
+        guard isViewLoaded, view.window != nil, !libraryIsPresented,
+              !parkedTreoActive else { return }
         refreshGameTabStrip()
     }
 
@@ -1704,11 +1716,13 @@ class GameViewController: UIViewController {
             guard self.ownsLiveGameSession() else { return }
             // Select the exact previously parked VM before waking its Treo
             // state. Never create/reload a Java heap just to show a tab.
+            guard jvm_bridge_visible_session_token() == 0 else { return }
+            bindGameFrameView(self.emulatorView, token: self.gameSessionToken)
             guard jvm_bridge_focus_session(self.gameSessionToken) != 0 else {
+                unbindGameFrameView(token: self.gameSessionToken)
                 NSLog("[JarBoxVM][Focus] failed token=%llu", self.gameSessionToken)
                 return
             }
-            bindGameFrameView(self.emulatorView, token: self.gameSessionToken)
             stopParkedTreo()
             if self.deferredGameAlert {
                 self.deferredGameAlert = false
@@ -1719,8 +1733,12 @@ class GameViewController: UIViewController {
     }
 
     private func restoreManagedGameFocus() {
-        guard ownsLiveGameSession(),
-              jvm_bridge_focus_session(self.gameSessionToken) != 0 else {
+        // Publish only a weak token route while no other tab owns focus.
+        // Native owner checks still reject every frame until focus succeeds.
+        let eligible = ownsLiveGameSession() && jvm_bridge_visible_session_token() == 0
+        if eligible { bindGameFrameView(self.emulatorView, token: gameSessionToken) }
+        guard eligible, jvm_bridge_focus_session(self.gameSessionToken) != 0 else {
+            if eligible { unbindGameFrameView(token: gameSessionToken) }
             NSLog("[JarBoxVM][Focus] failed managed token=%llu", gameSessionToken)
             if !holdsNativeGameSession() {
                 dismissEndedGame()
@@ -1732,7 +1750,6 @@ class GameViewController: UIViewController {
         }
         activeGameViewController = self
         libraryIsPresented = false
-        bindGameFrameView(self.emulatorView, token: gameSessionToken)
         stopParkedTreo()
         if deferredGameAlert {
             deferredGameAlert = false
