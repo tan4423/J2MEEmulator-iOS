@@ -393,7 +393,7 @@ void zip_classpath_cache_trim(void) {
     }
 }
 
-s32 zip_classpath_loadfile_profiled(const char *jarpath, const char *filename, ByteBuf *buf, int *hit_kind) {
+s32 zip_classpath_loadfile_stat(const char *jarpath, const char *filename, ByteBuf *buf, int *hit_kind, const struct stat *initial) {
     if (hit_kind) *hit_kind = 0;
     if (!jarpath || !filename || !buf) return -1;
     if (pthread_mutex_trylock(&jarbox_classpath_lock) != 0)
@@ -404,7 +404,9 @@ s32 zip_classpath_loadfile_profiled(const char *jarpath, const char *filename, B
     JarBoxClasspathReader *reader = NULL;
     int fallback = 1;
     s32 ret = -1;
-    if (stat(jarpath, &before) != 0 || !S_ISREG(before.st_mode) ||
+    if (initial) before = *initial;
+    else if (stat(jarpath, &before) != 0) goto done;
+    if (!S_ISREG(before.st_mode) ||
         before.st_size <= 0 || before.st_size > JARBOX_CLASSPATH_CACHE_MAX_BYTES)
         goto done;
 
@@ -492,6 +494,10 @@ done:
     jarbox_classpath_trim_locked();
     pthread_mutex_unlock(&jarbox_classpath_lock);
     return fallback ? zip_loadfile(jarpath, filename, buf) : ret;
+}
+
+s32 zip_classpath_loadfile_profiled(const char *jarpath, const char *filename, ByteBuf *buf, int *hit_kind) {
+    return zip_classpath_loadfile_stat(jarpath, filename, buf, hit_kind, NULL);
 }
 #else
 void zip_classpath_cache_trim(void) {}
