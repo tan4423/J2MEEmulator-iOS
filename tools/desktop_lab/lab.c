@@ -476,15 +476,8 @@ FN(copyArea){sink_read(J(0));LOCK;Surface*s=get(J(0));region(s,s,I(2),I(3),I(4),
 static uint32_t premul(uint32_t v){unsigned a=v>>24;return (a<<24)|((((v>>16)&255)*a+127)/255<<16)|((((v>>8)&255)*a+127)/255<<8)|((v&255)*a+127)/255;}
 FN(drawRGB){if(sink_draw(J(0)))OK;Instance*a=R(2);int o=I(3),stride=I(4),w=I(7),h=I(8);if(range(a,o,stride,w,h)){LOCK;Surface*s=get(J(0));if(s){cairo_surface_t*t=cairo_image_surface_create(CAIRO_FORMAT_ARGB32,w,h);if(cairo_surface_status(t)==CAIRO_STATUS_SUCCESS){for(int y=0;y<h;y++)for(int x=0;x<w;x++){uint32_t v=((uint32_t*)a->arr_body)[(int64_t)o+(int64_t)y*stride+x];put(t,x,y,I(9)?premul(v):v|0xff000000u);}cairo_surface_mark_dirty(t);blit(s,t,w,h,I(5),I(6));}else unsupported("drawRGB allocation");cairo_surface_destroy(t);}UNLOCK;}OK;}
 FN(getImageRGB){sink_read(J(0));Instance*a=R(2);int o=I(3),stride=I(4),x=I(5),y=I(6),w=I(7),h=I(8);if(range(a,o,stride,w,h)){LOCK;Surface*s=get(J(0));if(s&&x>=0&&y>=0&&x<=sw(s)-w&&y<=sh(s)-h){cairo_surface_flush(s->s);for(int j=0;j<h;j++)for(int i=0;i<w;i++)((uint32_t*)a->arr_body)[(int64_t)o+(int64_t)j*stride+i]=pixel(s->s,x+i,y+j);}UNLOCK;}OK;}
-/* Framebuffer generation, upload and present-return only. No claim that
- * a particular damage glyph is visible or that the panel scanned it out. */
-static void latency_frame_event(int kind,uint64_t generation,uint64_t world,int result){
-    if(!lat_enabled||!generation)return;
-    pthread_mutex_lock(&lat_lock);
-    latency_append_locked(kind,1,-256,result,0,-1,0,world,generation);
-    pthread_mutex_unlock(&lat_lock);
-}
-FN(flushToScreen){if(sink_draw(J(0)))OK;LOCK;Surface*s=get(J(0));if(s&&show_canvas&&sw(s)==width&&sh(s)==height){cairo_surface_flush(s->s);for(int y=0;y<height;y++)memcpy(frame+(size_t)y*width,cairo_image_surface_get_data(s->s)+(size_t)y*cairo_image_surface_get_stride(s->s),(size_t)width*4);dirty=1;atomic_fetch_add(&frames,1);if(lat_enabled){++lat_frame_gen;lat_frame_world=jwo_epoch(atomic_load_explicit(&world_state,memory_order_acquire));latency_frame_event(LAT_FRAME_COPY,lat_frame_gen,lat_frame_world,0);}}UNLOCK;OK;}
+static void latency_frame_copied(void);
+FN(flushToScreen){if(sink_draw(J(0)))OK;LOCK;Surface*s=get(J(0));if(s&&show_canvas&&sw(s)==width&&sh(s)==height){cairo_surface_flush(s->s);for(int y=0;y<height;y++)memcpy(frame+(size_t)y*width,cairo_image_surface_get_data(s->s)+(size_t)y*cairo_image_surface_get_stride(s->s),(size_t)width*4);dirty=1;atomic_fetch_add(&frames,1);latency_frame_copied();}UNLOCK;OK;}
 FN(profilePaintBegin){treo_vm_paint_sample_begin();PJ(ns(CLOCK_THREAD_CPUTIME_ID));OK;}
 FN(profilePaintEnd){int sampled=treo_vm_paint_sample_end();flush_deep_counts();uint64_t e=ns(CLOCK_THREAD_CPUTIME_ID),b=J(0);if(b&&e>=b){atomic_fetch_add(&paints,1);atomic_fetch_add(&paint_cpu,e-b);treo_vm_paint_sample_note_duration(sampled,e-b);}OK;}
 FN(isStopRequested){PI(atomic_load(&stop_requested));OK;}
@@ -658,6 +651,20 @@ static void latency_append_locked(int kind,int phase,int cmd,int result,int valu
     if(!worker_id)worker_id=atomic_fetch_add(&next_worker,1)+1;
     if(lat_write-lat_read>=LAT_CAP)++lat_lost;
     else {lat_rows[lat_write%LAT_CAP]=(LabLatencyRow){ns(CLOCK_MONOTONIC),lat_write+1,group,world,tag,worker_id,phase,kind,cmd,result,value,pc};++lat_write;}
+}
+/* Framebuffer generation, upload and present-return only. No claim that
+ * a particular damage glyph is visible or that the panel scanned it out. */
+static void latency_frame_event(int kind,uint64_t generation,uint64_t world,int result){
+    if(!lat_enabled||!generation)return;
+    pthread_mutex_lock(&lat_lock);
+    latency_append_locked(kind,1,-256,result,0,-1,0,world,generation);
+    pthread_mutex_unlock(&lat_lock);
+}
+static void latency_frame_copied(void){
+    if(!lat_enabled)return;
+    ++lat_frame_gen;
+    lat_frame_world=jwo_epoch(atomic_load_explicit(&world_state,memory_order_acquire));
+    latency_frame_event(LAT_FRAME_COPY,lat_frame_gen,lat_frame_world,0);
 }
 /* Record the committed map/zone observer transition, including the preceding
  * epoch. Group is nonzero only inside the audited receive dispatcher. */
