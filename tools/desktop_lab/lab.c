@@ -489,13 +489,15 @@ FN(startupPhase){
     fprintf(stderr,"LAB_STARTUP phase=%d ns=%lld\n",I(0),(long long)J(1));
 #if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
     JarBoxSession *s=r->jvm->session;
-    if(s)fprintf(stderr,"LAB_CLASS_STARTUP phase=%d parse_calls=%llu parse_wall_ns=%llu parse_cpu_ns=%llu prepare_calls=%llu prepare_wall_ns=%llu prepare_cpu_ns=%llu\n",I(0),
+    if(s)fprintf(stderr,"LAB_CLASS_STARTUP phase=%d parse_calls=%llu parse_wall_ns=%llu parse_cpu_ns=%llu prepare_calls=%llu prepare_wall_ns=%llu prepare_cpu_ns=%llu pool_cpu_ns=%llu optimize_cpu_ns=%llu\n",I(0),
         (unsigned long long)__atomic_load_n(&s->lab_class_parse_calls,__ATOMIC_RELAXED),
         (unsigned long long)__atomic_load_n(&s->lab_class_parse_wall_ns,__ATOMIC_RELAXED),
         (unsigned long long)__atomic_load_n(&s->lab_class_parse_cpu_ns,__ATOMIC_RELAXED),
         (unsigned long long)__atomic_load_n(&s->lab_class_prepare_calls,__ATOMIC_RELAXED),
         (unsigned long long)__atomic_load_n(&s->lab_class_prepare_wall_ns,__ATOMIC_RELAXED),
-        (unsigned long long)__atomic_load_n(&s->lab_class_prepare_cpu_ns,__ATOMIC_RELAXED));
+        (unsigned long long)__atomic_load_n(&s->lab_class_prepare_cpu_ns,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&s->lab_class_pool_cpu_ns,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&s->lab_class_optimize_cpu_ns,__ATOMIC_RELAXED));
 #endif
     OK;
 }

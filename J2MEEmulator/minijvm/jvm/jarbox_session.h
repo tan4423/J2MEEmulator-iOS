@@ -43,6 +43,7 @@ typedef struct JarBoxSession {
 #if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
     uint64_t lab_class_parse_calls, lab_class_parse_wall_ns, lab_class_parse_cpu_ns;
     uint64_t lab_class_prepare_calls, lab_class_prepare_wall_ns, lab_class_prepare_cpu_ns;
+    uint64_t lab_class_pool_cpu_ns, lab_class_optimize_cpu_ns;
 #endif
     // Per-VM experiment evidence. Hot interpreter counters publish in batches.
     uint64_t const_arith_fusions, const_branch_fusions, decoded_int_calls;

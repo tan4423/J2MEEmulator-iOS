@@ -62,6 +62,14 @@ void _annotations_destroy(RuntimeVisibleAnnotationsAttr *annotations);
  * zero-free input. Malformed/truncated input and failed growth use the
  * original loop. Each class still owns a separate mutable Utf8String. */
 static void jarbox_parse_cp_utf8(ByteBuf *buf, Utf8String *dst, s32 size) {
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+    static _Thread_local int legacy = -1;
+    if (legacy < 0) {
+        const char *mode = getenv("JARBOX_LAB_CP_UTF8_LEGACY");
+        legacy = mode && !strcmp(mode, "1");
+    }
+    if (!legacy)
+#endif
     if (dst && dst->length == 0 && size > 0 &&
         bytebuf_hasmore(buf, (u32)size) &&
         !memchr(buf->buf + buf->rp, 0, (size_t)size)) {
@@ -2113,6 +2121,22 @@ void _class_optimize(JClass *clazz) {
 }
 
 
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+/* Inclusive timing: recursive preparation can load another class.
+ * These sums are not additive critical-path durations. */
+static _Thread_local JarBoxSession *jarbox_class_profile_session;
+static uint64_t jarbox_class_profile_clock(clockid_t clock) {
+    struct timespec t;
+    if (clock_gettime(clock, &t) != 0) return 0;
+    return (uint64_t)t.tv_sec * UINT64_C(1000000000) + (uint64_t)t.tv_nsec;
+}
+static void jarbox_class_profile_add(uint64_t *counter, uint64_t start, clockid_t clock) {
+    uint64_t end = jarbox_class_profile_clock(clock);
+    if (start && end >= start)
+        __atomic_fetch_add(counter, end - start, __ATOMIC_RELAXED);
+}
+#endif
+
 /* Parse Class File */
 s32 _LOAD_CLASS_FROM_BYTES(JClass *_this, ByteBuf *buf) {
     ClassFileFormat *cff = &(_this->cff);
@@ -2140,7 +2164,14 @@ s32 _LOAD_CLASS_FROM_BYTES(JClass *_this, ByteBuf *buf) {
     s2c.c0 = (c8) bytebuf_read(buf);
     cff->constant_pool_count = s2c.s;
     /* constant pool table */
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+    uint64_t pool0 = jarbox_class_profile_clock(CLOCK_THREAD_CPUTIME_ID);
+#endif
     _parse_constant_pool(_this, buf, cff->constant_pool_count);
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+    if (jarbox_class_profile_session)
+        jarbox_class_profile_add(&jarbox_class_profile_session->lab_class_pool_cpu_ns, pool0, CLOCK_THREAD_CPUTIME_ID);
+#endif
     /* access flag */
     //fread(short_tmp, 2, 1, fp);
     s2c.c1 = (c8) bytebuf_read(buf);
@@ -2193,26 +2224,19 @@ s32 _LOAD_CLASS_FROM_BYTES(JClass *_this, ByteBuf *buf) {
 
     //fclose(fp);
 
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+    uint64_t optimize0 = jarbox_class_profile_clock(CLOCK_THREAD_CPUTIME_ID);
+#endif
     _class_optimize(_this);
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+    if (jarbox_class_profile_session)
+        jarbox_class_profile_add(&jarbox_class_profile_session->lab_class_optimize_cpu_ns, optimize0, CLOCK_THREAD_CPUTIME_ID);
+#endif
 
     _this->status = CLASS_STATUS_LOADED;
     return 0;
 }
 
-#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
-/* Inclusive timing: recursive preparation can load another class.
- * These sums are not additive critical-path durations. */
-static uint64_t jarbox_class_profile_clock(clockid_t clock) {
-    struct timespec t;
-    if (clock_gettime(clock, &t) != 0) return 0;
-    return (uint64_t)t.tv_sec * UINT64_C(1000000000) + (uint64_t)t.tv_nsec;
-}
-static void jarbox_class_profile_add(uint64_t *counter, uint64_t start, clockid_t clock) {
-    uint64_t end = jarbox_class_profile_clock(clock);
-    if (start && end >= start)
-        __atomic_fetch_add(counter, end - start, __ATOMIC_RELAXED);
-}
-#endif
 
 JClass *class_parse(Instance *loader, ByteBuf *bytebuf, Runtime *runtime) {
     JClass *tmpclazz = NULL, *tmp_for_del = NULL;
@@ -2227,11 +2251,14 @@ JClass *class_parse(Instance *loader, ByteBuf *bytebuf, Runtime *runtime) {
         jarbox_prepared_profile = jvm->session ? &profile : NULL;
 #endif
 #if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+        JarBoxSession *previous_class_session = jarbox_class_profile_session;
+        jarbox_class_profile_session = jvm->session;
         uint64_t wall0 = jarbox_class_profile_clock(CLOCK_MONOTONIC);
         uint64_t cpu0 = jarbox_class_profile_clock(CLOCK_THREAD_CPUTIME_ID);
 #endif
         s32 iret = tmp_for_del->_load_class_from_bytes(tmp_for_del, bytebuf);//load file
 #if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+        jarbox_class_profile_session = previous_class_session;
         if (jvm->session) {
             jarbox_class_profile_add(&jvm->session->lab_class_parse_cpu_ns, cpu0, CLOCK_THREAD_CPUTIME_ID);
             jarbox_class_profile_add(&jvm->session->lab_class_parse_wall_ns, wall0, CLOCK_MONOTONIC);

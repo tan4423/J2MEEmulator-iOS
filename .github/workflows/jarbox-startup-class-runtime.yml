@@ -1,0 +1,27 @@
+name: JarBox startup class runtime
+on:
+  push:
+    branches: [jarbox-startup-class-safe-v2]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: sudo apt-get update && sudo apt-get install -y libsdl2-dev libcairo2-dev
+      - run: bash tools/desktop_lab/build.sh "$RUNNER_TEMP/lab"
+      - name: Startup fixture A/B/A
+        run: python3 tools/desktop_lab/startup_class_bench.py "$RUNNER_TEMP/lab" --repeats 3 | tee "$RUNNER_TEMP/startup.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: startup-class-runtime-result
+          path: ${{ runner.temp }}/startup.json
