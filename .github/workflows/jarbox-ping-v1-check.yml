@@ -1,0 +1,29 @@
+name: JarBox Ping V1 focused checks
+on:
+  push:
+    branches: [jarbox-ping-v1]
+    paths:
+      - 'J2MEEmulator/minijvm/utils/https/mbedtls/library/net_sockets.c'
+      - 'J2MEEmulator/minijvm/jvm/jni_io.c'
+      - 'J2MEEmulator/minijvm/jvm/jarbox_net_lifecycle.h'
+      - 'J2MEEmulator/NativeBridge/jvm_bridge.*'
+      - 'J2MEEmulator/UI/EmulatorView.swift'
+      - 'tools/tests/test_ping_v1.py'
+      - '.github/workflows/jarbox-ping-v1-check.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ping:
+    runs-on: macos-26
+    timeout-minutes: 8
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check passive RTT and public iOS SDK API
+        run: python3 -m unittest discover -s tools/tests -p test_ping_v1.py -v
+      - name: Parse real Swift canvas overlay
+        run: xcrun swiftc -frontend -parse J2MEEmulator/UI/EmulatorView.swift
