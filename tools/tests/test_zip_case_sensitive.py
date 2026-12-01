@@ -29,9 +29,15 @@ typedef int64_t s64;
 typedef uint32_t u32;
 typedef char c8;
 typedef struct { u32 _alloc_size, rp, wp; c8 *buf; } ByteBuf;
-static unsigned stat_calls;
+static unsigned stat_calls, replace_on_stat;
+static const char *replace_source, *replace_target;
 static int measured_stat(const char *path, struct stat *st) {
     ++stat_calls;
+    if (replace_on_stat && stat_calls==replace_on_stat &&
+        replace_target && !strcmp(path,replace_target)) {
+        if (rename(replace_source,replace_target)!=0) abort();
+        replace_on_stat=0;
+    }
     return stat(path, st);
 }
 #define stat(path, st) measured_stat(path, st)
@@ -60,8 +66,15 @@ static void *allocate_probe(s32 size, void *context) {
     p->size=size;
     return p->fail || size>(s32)sizeof(p->bytes) ? NULL : p->bytes;
 }
+#if defined(__APPLE__) || defined(__linux__)
+static void *allocate_unlocked(s32 size, void *context) {
+    if (pthread_mutex_trylock(&jarbox_classpath_lock)!=0) return NULL;
+    pthread_mutex_unlock(&jarbox_classpath_lock);
+    return allocate_probe(size,context);
+}
+#endif
 int main(int argc, char **argv) {
-    CHECK(argc == 7);
+    CHECK(argc == 8);
     const char *jar = argv[1];
     ByteBuf b = {1, 0, 0, malloc(1)};
     CHECK(b.buf != NULL);
@@ -274,6 +287,17 @@ int main(int argc, char **argv) {
     CHECK(pthread_mutex_lock(&jarbox_classpath_lock)==0);
     CHECK(zip_classpath_loadfile_alloc(jar,"a.class",allocate_probe,&q,&hit_kind,&hit_bytes)==0 && hit_kind==0);
     CHECK(pthread_mutex_unlock(&jarbox_classpath_lock)==0);
+    CHECK(zip_classpath_loadfile_alloc(jar,"a.class",allocate_unlocked,&q,&hit_kind,&hit_bytes)==0 && hit_kind==1);
+    // Replace after cached bytes have been copied but before final validation.
+    replace_source=argv[7];replace_target=jar;replace_on_stat=stat_calls+2;
+    CHECK(zip_classpath_loadfile_alloc(jar,"a.class",allocate_unlocked,&q,&hit_kind,&hit_bytes)==0 && hit_kind==0);
+    CHECK(!replace_on_stat && q.size==4 && !memcmp(q.bytes,"late",4));
+    CHECK(zip_classpath_loadfile_alloc(jar,"a.class",allocate_unlocked,&q,&hit_kind,&hit_bytes)==0 && hit_kind==0);
+    CHECK(zip_classpath_loadfile_alloc(jar,"a.class",allocate_unlocked,&q,&hit_kind,&hit_bytes)==0 && hit_kind==1);
+    // Oversize resource uses original direct allocation route once.
+    calls=q.calls;
+    CHECK(zip_classpath_loadfile_alloc(jar,"large",allocate_probe,&q,&hit_kind,&hit_bytes)==-1 &&
+          q.calls==calls+1 && q.size==JARBOX_CLASSPATH_DATA_MAX_ENTRY+1 && hit_kind==0);
 #endif
     zip_classpath_cache_trim();
     free(b.buf);
@@ -319,6 +343,10 @@ class ZipCaseSensitiveTest(unittest.TestCase):
                 extra = path / f"extra-{i}.jar"
                 shutil.copyfile(replacement, extra)
                 extras.append(str(extra))
+            late = path / "late.jar"
+            with zipfile.ZipFile(late, "w", zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr("a.class", b"late")
+                archive.writestr("large", b"x" * (256 * 1024 + 1))
             c = path / "test.c"
             c.write_text(PREAMBLE + source[start:end] + PROGRAM, encoding="utf-8")
             exe = path / "test"
@@ -326,7 +354,7 @@ class ZipCaseSensitiveTest(unittest.TestCase):
                                     str(c), str(UTILS / "miniz.c"), "-o", str(exe)],
                                    capture_output=True, text=True, timeout=60)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
-            run = subprocess.run([str(exe), str(jar), str(replacement), *extras], capture_output=True, text=True, timeout=10)
+            run = subprocess.run([str(exe), str(jar), str(replacement), *extras, str(late)], capture_output=True, text=True, timeout=10)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr +
                              f" C check line (mod 256): {run.returncode}")
 
