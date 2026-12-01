@@ -38,7 +38,10 @@ class IOSCandidateTest(unittest.TestCase):
             select_validation(recipe, 'unknown')
 
     def test_actual_recipe_fast_removes_only_suite(self):
-        import yaml
+        try:
+            import yaml
+        except ImportError:
+            self.skipTest('PyYAML unavailable; candidate workflow installs it')
         root = Path(__file__).resolve().parents[2]
         recipe, _ = prepare(yaml.safe_load((root / 'codemagic.yaml').read_text()), 'energy', {})
         self.assertEqual(recipe.count(FULL_SUITE), 1)
