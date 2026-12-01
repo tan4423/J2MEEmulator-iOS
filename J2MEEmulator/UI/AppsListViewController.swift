@@ -1000,6 +1000,24 @@ class AppsListViewController: UIViewController,
     private var springboardVisible = false
     private var gamePresentationInFlight = false
     private var gameTabTransitionCover: UIView?
+    // Presentation preferences belong to the installed JAR, not its JVMs.
+    // No persisted clone state, polling, or references to native owners.
+    private var gameTabScrollOffsets: [String: CGFloat] = [:]
+    private var gamePadModes: [String: GameViewController.PadMode] = [:]
+
+    func sharedTabScrollOffset(for path: String) -> CGFloat? {
+        gameTabScrollOffsets[path]
+    }
+    func rememberTabScrollOffset(_ x: CGFloat, for path: String) {
+        guard x.isFinite else { return }
+        gameTabScrollOffsets[path] = max(0, x)
+    }
+    func sharedPadMode(for path: String) -> GameViewController.PadMode {
+        gamePadModes[path] ?? .directions
+    }
+    func rememberPadMode(_ mode: GameViewController.PadMode, for path: String) {
+        gamePadModes[path] = mode
+    }
     private var pendingTabMutation: UUID?
     private var foregroundTabDeletion: (ticket: UUID, path: String, id: UUID, token: UInt64)?
     private var pendingMutationNotice: String?
@@ -1107,6 +1125,12 @@ class AppsListViewController: UIViewController,
         cover.removeFromSuperview()
         let visible = springboardVisible && presentedViewController == nil &&
             viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive
+        // A failed handoff returns to the library. Refresh only there;
+        // normal A -> B navigation need not rebuild hidden library cells.
+        if presentedViewController == nil {
+            updateStuckSessionButton()
+            springboardCollectionView.reloadData()
+        }
         setSpringboardMotion(visible, reason: "tab handoff complete")
     }
 
@@ -1931,6 +1955,9 @@ class AppsListViewController: UIViewController,
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.apps = scannedApps
+                let installedPaths = Set(scannedApps.map { $0.path })
+                self.gameTabScrollOffsets = self.gameTabScrollOffsets.filter { installedPaths.contains($0.key) }
+                self.gamePadModes = self.gamePadModes.filter { installedPaths.contains($0.key) }
                 self.springboardCollectionView.reloadData()
                 self.emptyStateLabel.isHidden = !scannedApps.isEmpty
                 print("[Swift] Found \(scannedApps.count) MIDlet JARs in \(gamesDir)")
