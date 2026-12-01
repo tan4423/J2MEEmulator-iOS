@@ -48,12 +48,21 @@ def run(build):
             z.writestr("META-INF/MANIFEST.MF","Manifest-Version: 1.0\nMIDlet-Name: StartupLoaderFixture\nMIDlet-Version: 1.0\nMIDlet-Vendor: JarBox\nMIDlet-1: StartupLoaderFixture,,StartupLoaderFixture\n\n")
             z.writestr("oracle.txt",b"Q")
             for p in sorted(classes.glob("*.class")):z.write(p,p.name)
-        for mode in MODES:
-            work=root/str(len(rows));work.mkdir();save=work/"save";save.mkdir()
-            log=command([build/"jarbox-lab",build/"jars/minijvm_rt.jar",build/"jars/j2me_api.jar",jar,save,work/"trace.csv","240","320","plain"],work,dict(env,JARBOX_LAB_STARTUP_CAUSAL="full",JARBOX_LAB_LOADER=mode),45)
+        failures={}
+        for index,mode in enumerate(MODES):
+            if mode in failures:continue
+            work=root/str(index);work.mkdir();save=work/"save";save.mkdir()
+            print("LOADER_LANE "+mode,flush=True,file=__import__("sys").stderr)
+            try:
+                log=command([build/"jarbox-lab",build/"jars/minijvm_rt.jar",build/"jars/j2me_api.jar",jar,save,work/"trace.csv","240","320","plain"],work,dict(env,JARBOX_LAB_STARTUP_CAUSAL="full",JARBOX_LAB_LOADER=mode),45)
+            except RuntimeError as e:
+                failures[mode]=str(e)
+                print("LOADER_LANE_FAILURE "+mode+" "+str(e),flush=True,file=__import__("sys").stderr)
+                continue
             phases=re.findall(r"(?m)^LAB_STARTUP phase=([1-4]) ns=(\d+)$",log)
             if len(phases)!=4 or {int(p) for p,v in phases}!={1,2,3,4} or log.count("STARTUP_LOADER_ORACLE")!=1 or "LAB_EXIT rc=0 failed=0" not in log:raise ValueError("fixture oracle "+mode)
             rows.append(dict(mode=mode,phases_ns={int(p):int(v) for p,v in phases},**parse_loader(log,mode)))
+    if failures:raise ValueError("loader lanes failed: "+json.dumps(failures,sort_keys=True))
     med={k:{f:statistics.median(r[f] for r in rows if r["mode"]==k) for f in ("native_hits","fallbacks","trace_requests","trace_frames","objects","arrays")} for k in dict.fromkeys(MODES)}
     for k in med:med[k]["constructor_ns"]=statistics.median(r["phases_ns"][3] for r in rows if r["mode"]==k)
     return {"state":"PASS","source_sha":(build/"source-commit.txt").read_text().strip(),"median":med,"samples":rows,"scope":"Synthetic inheritance/interface/class identity/missing class/resource oracle. Direct native app classpath may change delegation order; desktop only. Lazy reproduces existing iOS external-linking policy, not all iOS runtime behavior."}
