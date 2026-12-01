@@ -1,34 +1,25 @@
 name: JarBox iOS candidate validation
 on:
-  workflow_dispatch:
-    inputs:
-      configuration:
-        description: 'Matched UltraSleep control or Energy'
-        type: choice
-        options: [energy, control]
-        default: energy
-      validation:
-        description: 'Fast development build or full host regression'
-        type: choice
-        options: [full, fast]
-        default: full
+  push:
+    branches: [jarbox-build-v11-startup]
+    paths: ['.github/workflows/jarbox-ios-candidate.yml']
 permissions:
   contents: read
 jobs:
   ios-candidate:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        configuration: ${{ fromJSON(format('["{0}"]', inputs.configuration)) }}
+        configuration: [energy]
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       CONFIGURATION: ${{ matrix.configuration }}
-      VALIDATION: ${{ inputs.validation }}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: 696560c39da8c69c295967e200718cd3ba0ae1f7
           persist-credentials: false
       - uses: actions/setup-java@v4
         with:
@@ -41,14 +32,21 @@ jobs:
         run: |
           python3 -m pip install PyYAML==6.0.2
           python3 -m unittest discover -s tools/tests -p test_ios_candidate_ci.py
-          python3 tools/run_ios_candidate_ci.py --configuration "$CONFIGURATION" --validation "$VALIDATION" --plan
+          python3 tools/run_ios_candidate_ci.py --configuration "$CONFIGURATION" --validation fast --plan
           xcodebuild -version
           /usr/libexec/java_home -v 17
+      - name: Focused startup and GUI checks
+        run: |
+          set -e
+          xcrun swiftc -frontend -parse J2MEEmulator/UI/GameViewController.swift J2MEEmulator/SceneDelegate.swift
+          for f in test_fast_gui_handoff.py test_zip_case_sensitive.py test_classpath_read.py test_startup_field_layout.py test_startup_lazy_linking.py test_direct_startup.py test_ping_v1.py; do
+            python3 -m unittest discover -s tools/tests -p "$f" -v
+          done
       - name: Run same checked-in Codemagic recipe with isolated flags
-        run: python3 tools/run_ios_candidate_ci.py --configuration "$CONFIGURATION" --validation "$VALIDATION"
+        run: python3 tools/run_ios_candidate_ci.py --configuration "$CONFIGURATION" --validation fast
       - uses: actions/upload-artifact@v4
         with:
-          name: jarbox-ios-${{ env.CONFIGURATION }}-${{ env.VALIDATION }}-${{ github.sha }}
+          name: jarbox-ios-${{ env.CONFIGURATION }}-fast-696560c39da8c69c295967e200718cd3ba0ae1f7
           path: |
             J2ME-Treo-jar-cpu-audit-unsigned.ipa
             JarBox-symbols.zip
