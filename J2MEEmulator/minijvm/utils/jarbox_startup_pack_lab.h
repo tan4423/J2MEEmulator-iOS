@@ -149,6 +149,8 @@ int zip_classpath_cache_pack_load(const char *jarpath,const char *packpath) {
         if(!reader->path||strcmp(reader->path,jarpath)||!jarbox_classpath_same_file(&reader->identity,&before)){
             jarbox_classpath_close(reader);
             *reader=fresh;
+            // miniz file callback context points to its owning archive.
+            reader->archive.m_pIO_opaque=&reader->archive;
             memset(&fresh,0,sizeof fresh);opened=0;
         }
         pos=JB_PACK_HEADER;result=0;

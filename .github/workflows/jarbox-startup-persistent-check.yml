@@ -22,7 +22,7 @@ jobs:
       - name: Persistent raw cache and fallback runtime
         run: |
           set -o pipefail
-          python3 -I -c 'import sys,runpy,pathlib; p=pathlib.Path("tools/desktop_lab").resolve(); sys.path.insert(0,str(p)); runpy.run_path(str(p/"startup_pack_bench.py"),run_name="__main__")' "$RUNNER_TEMP/lab" --repeats 3 | tee "$RUNNER_TEMP/pack.json"
+          python3 -I -c 'import sys,runpy,pathlib; p=pathlib.Path("tools/desktop_lab").resolve(); sys.path.append(str(p)); runpy.run_path(str(p/"startup_pack_bench.py"),run_name="__main__")' "$RUNNER_TEMP/lab" --repeats 3 | tee "$RUNNER_TEMP/pack.json"
           test -s "$RUNNER_TEMP/pack.json"
       - name: Focused regression
         run: |
