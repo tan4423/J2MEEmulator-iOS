@@ -48,7 +48,12 @@ class EmulatorView: UIView {
     // J2ME virtual canvas size
     var canvasWidth: Int = 240
     var canvasHeight: Int = 320
-    var inputSessionToken: UInt64 = 0
+    var inputSessionToken: UInt64 = 0 {
+        didSet { if oldValue != inputSessionToken { resetPing() } }
+    }
+    private let pingLabel = UILabel()
+    private var pingSampleTime: CFTimeInterval = 0
+    private var pingNeedsBaseline = true
     private var activePointers: [ObjectIdentifier: (Int, Int)] = [:]
 
     override init(frame: CGRect) {
@@ -68,6 +73,61 @@ class EmulatorView: UIView {
         contentMode = .scaleAspectFit
         isMultipleTouchEnabled = true
         isUserInteractionEnabled = true
+        pingLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        pingLabel.textColor = UIColor(red: 0.32, green: 1, blue: 0.25, alpha: 1)
+        pingLabel.layer.shadowColor = UIColor.black.cgColor
+        pingLabel.layer.shadowOpacity = 1
+        pingLabel.layer.shadowRadius = 1
+        pingLabel.layer.shadowOffset = .zero
+        pingLabel.isUserInteractionEnabled = false
+        pingLabel.isAccessibilityElement = false
+        pingLabel.text = "-- ms"
+        pingLabel.isHidden = true
+        addSubview(pingLabel)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard canvasWidth > 0, canvasHeight > 0 else { return }
+        let scale = min(bounds.width / CGFloat(canvasWidth), bounds.height / CGFloat(canvasHeight))
+        let x = (bounds.width - CGFloat(canvasWidth) * scale) / 2
+        let y = (bounds.height - CGFloat(canvasHeight) * scale) / 2
+        pingLabel.frame = CGRect(x: x + 5, y: y + 3, width: 100, height: 15)
+    }
+
+    override var isHidden: Bool {
+        didSet { if oldValue != isHidden { resetPing() } }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        resetPing()
+    }
+
+    private func resetPing() {
+        pingSampleTime = 0
+        pingNeedsBaseline = true
+        pingLabel.text = "-- ms"
+        pingLabel.isHidden = true
+    }
+
+    // Use the existing accepted foreground frame cadence. No timer, display
+    // link, worker or periodic sampling in parked/hidden sessions.
+    private func updatePingForFrame(token: UInt64) {
+        guard !isHidden, window != nil, UIApplication.shared.applicationState == .active else {
+            if !pingLabel.isHidden { resetPing() }
+            return
+        }
+        let now = CACurrentMediaTime()
+        let elapsed = now - pingSampleTime
+        guard elapsed >= 1 || pingNeedsBaseline else { return }
+        let reset = pingNeedsBaseline || elapsed > 2.5
+        let ms = jvm_bridge_ping_ms_for_token(token, reset ? 1 : 0)
+        pingSampleTime = now
+        pingNeedsBaseline = false
+        let next = ms >= 0 ? "\(ms) ms" : "-- ms"
+        if pingLabel.text != next { pingLabel.text = next }
+        pingLabel.isHidden = false
     }
 
     /// Called once when the first frame is rendered, then nilled out.
@@ -77,7 +137,7 @@ class EmulatorView: UIView {
     var onFrame: ((CGImage) -> Void)?
 
     /// Update the displayed image from a CGImage.
-    func clearPendingGameFrame() { latestFrame.clearPending() }
+    func clearPendingGameFrame() { latestFrame.clearPending(); resetPing() }
 
     nonisolated func displayImage(_ cgImage: CGImage, ownerKey: UInt64, token: UInt64) {
         // Native Canvas already checked its own Treo mode. No process-global
@@ -95,6 +155,7 @@ class EmulatorView: UIView {
                   j2me_render_visible_owner_key() == frame.ownerKey,
                   treo_mode_for_token(frame.token) == 0 else { return }
             self.layer.contents = frame.image
+            self.updatePingForFrame(token: frame.token)
             treo_render_profile_submitted()
             self.onFrame?(frame.image)
             if let cb = self.onFirstFrame {
