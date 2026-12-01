@@ -1,0 +1,25 @@
+name: JarBox GUI fast handoff checks
+on:
+  push:
+    branches: [jarbox-gui-fast-handoff-v1]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  gui:
+    runs-on: macos-26
+    timeout-minutes: 10
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Parse changed Swift UI source
+        run: xcrun swiftc -frontend -parse J2MEEmulator/UI/GameViewController.swift J2MEEmulator/UI/AppsListViewController.swift
+      - name: Run focused GUI and ownership regression checks
+        run: |
+          set -e
+          for f in test_fast_gui_handoff.py test_game_tab_strip.py test_tab_exit_navigation.py test_parked_transition_guard.py test_library_session_navigation.py test_parked_game_library.py test_canvas_frame_destination.py test_multivm_frame_ownership.py test_multivm_focus_policy.py test_multivm_focus_cleanup_serialization.py test_ping_v1.py; do
+            python3 -m unittest discover -s tools/tests -p "$f" -v
+          done
