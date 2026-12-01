@@ -5,6 +5,7 @@ SAN=${1:-asan}; ITER=${2:-5}; SUITE=${3:-lifecycle}
 OPT=-O1; LIMIT=120
 case "$SUITE" in
   lifecycle) EXTRA=""; SCENARIOS="pair stop_a restart";;
+  prepared_reuse) EXTRA=""; SCENARIOS="prepared_reuse";;
   residual|residual_draw) EXTRA="-DJARBOX_HOST_RESIDUAL_TEST=1"; SCENARIOS="residual_diff residual_native_diff";;
   residual_resume) EXTRA="-DJARBOX_HOST_RESIDUAL_TEST=1"; SCENARIOS="residual_resume_diff";;
   residual_read) EXTRA="-DJARBOX_HOST_RESIDUAL_TEST=1"; SCENARIOS="residual_native_diff";;
