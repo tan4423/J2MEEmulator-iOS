@@ -76,6 +76,7 @@ static inline void jb_budget_end(int phase,uint64_t gc_cpu,uint64_t gc_cycles) {
     if(!b->active)return;
     uint64_t w=jb_budget_now(CLOCK_MONOTONIC),c=jb_budget_now(CLOCK_THREAD_CPUTIME_ID);
     jb_budget_charge(b,w,c);b->active=0;
+    if(gc_cpu<b->gc_cpu_start||gc_cycles<b->gc_cycles_start)b->invalid=1;
     static const char *names[JB_N]={"other","class_io","class_parse","class_prepare","zip","alloc","image","suspend","sleep","wait","gc_request"};
     fprintf(stderr,"LAB_STARTUP_BUDGET phase=%d valid=%d wall_ns=%llu cpu_ns=%llu\n",phase,
         !b->invalid&&!b->depth&&b->current==JB_OTHER,
@@ -90,7 +91,6 @@ static inline void jb_budget_end(int phase,uint64_t gc_cpu,uint64_t gc_cycles) {
         phase,(unsigned long long)JB_ALLOC_SAMPLE_PERIOD,(unsigned long long)b->alloc_calls,
         (unsigned long long)b->alloc_sampled_calls,(unsigned long long)b->alloc_sample_wall_ns,
         (unsigned long long)b->alloc_sample_cpu_ns,(unsigned long long)ew,(unsigned long long)ec);
-    if(gc_cpu<b->gc_cpu_start||gc_cycles<b->gc_cycles_start)b->invalid=1;
     fprintf(stderr,"LAB_STARTUP_GC_WORKER phase=%d cpu_ns=%llu cycles=%llu\n",phase,
         (unsigned long long)(gc_cpu>=b->gc_cpu_start?gc_cpu-b->gc_cpu_start:0),
         (unsigned long long)(gc_cycles>=b->gc_cycles_start?gc_cycles-b->gc_cycles_start:0));
