@@ -38,11 +38,34 @@ static void bytebuf_expand(ByteBuf *buf, u32 size) {
 """
 PROGRAM = r"""
 #define CHECK(x) do { if (!(x)) return __LINE__; } while (0)
+typedef struct {
+    char bytes[1024];
+    int calls, size, fail;
+} AllocProbe;
+static void *allocate_probe(s32 size, void *context) {
+    AllocProbe *p=context;
+    ++p->calls;
+    p->size=size;
+    return p->fail || size>(s32)sizeof(p->bytes) ? NULL : p->bytes;
+}
 int main(int argc, char **argv) {
     CHECK(argc == 7);
     const char *jar = argv[1];
     ByteBuf b = {1, 0, 0, malloc(1)};
     CHECK(b.buf != NULL);
+    AllocProbe p={0};
+    CHECK(zip_loadfile_alloc(jar, "a.class", allocate_probe, &p)==0);
+    CHECK(p.calls==1 && p.size==3 && memcmp(p.bytes,"low",3)==0);
+    CHECK(zip_loadfile_alloc(jar, "/A.class", allocate_probe, &p)==0);
+    CHECK(p.calls==2 && p.size==5 && memcmp(p.bytes,"UPPER",5)==0);
+    CHECK(zip_loadfile_alloc(jar, "A.CLASS", allocate_probe, &p)==-1 && p.calls==2);
+    CHECK(zip_loadfile_alloc(jar, "empty", allocate_probe, &p)==0 && p.size==0 && p.calls==3);
+    p.fail=1;
+    CHECK(zip_loadfile_alloc(jar, "a.class", allocate_probe, &p)==-1 && p.calls==4);
+    p.fail=0;
+    CHECK(zip_loadfile_alloc(jar, "large", allocate_probe, &p)==0 && p.size==1024);
+    CHECK(p.bytes[0]=='x' && p.bytes[1023]=='x');
+    CHECK(zip_loadfile_alloc(jar, "large", NULL, &p)==-1);
     CHECK(zip_loadfile(jar, "a.class", &b) == 0);
     CHECK(b.wp == 3 && memcmp(b.buf, "low", 3) == 0);
     CHECK(zip_loadfile(jar, "/A.class", &b) == 0);
