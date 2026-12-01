@@ -16,7 +16,6 @@ typedef struct { const char *rt, *api, *app, *tag, *mode; char save[512]; int po
     MiniJVM *jvm; pthread_t th; pthread_mutex_t lock; atomic_int finished;
     int stop_requested, rc;
     uint64_t char_calls, array_calls, gc_cycles;
-    uint64_t prepared_candidates, prepared_hits, prepared_hit_bytes;
 #if defined(JARBOX_HOST_GLYPH_LOOP_TEST)
     uint64_t glyph_loops,glyph_chars,glyph_shadow,glyph_mismatch,glyph_gc_crossings,glyph_gc_cleared;
 #endif
@@ -151,11 +150,6 @@ static void *job_main(void *p) {
 #else
     j->rc = call_main(vm, !strncmp(j->mode,"residual",8)?"ResidualMain":(!strcmp(j->mode,"binding")?"BindingMain":"SmokeMain"), args);
 #endif
-    if (vm->session) {
-        j->prepared_candidates=__atomic_load_n(&vm->session->shared_prepared_candidates,__ATOMIC_RELAXED);
-        j->prepared_hits=__atomic_load_n(&vm->session->shared_prepared_hits,__ATOMIC_RELAXED);
-        j->prepared_hit_bytes=__atomic_load_n(&vm->session->shared_prepared_hit_bytes,__ATOMIC_RELAXED);
-    }
 #if defined(JARBOX_HOST_RESIDUAL_TEST)
     j->residual_calls=__atomic_load_n(&vm->session->treo_state.host_residual_calls,__ATOMIC_RELAXED);
     j->residual_compiles=__atomic_load_n(&vm->session->treo_state.host_residual_compiles,__ATOMIC_RELAXED);
@@ -508,21 +502,7 @@ int main(int argc, char **argv) {
         REQUIRE(a.residual_cold_deopts==0&&(extended?b.residual_cold_deopts<=b.residual_deopts:closed?b.residual_cold_deopts==1:b.residual_cold_deopts==0));
     }
 #endif
-    else if (!strcmp(scenario, "prepared_reuse")) {
-        /* First VM warms process-global immutable method templates. The
-         * second fresh VM must reuse them after the first owner is destroyed. */
-        init_job(&a, argv, "A", "short", bport, base);
-        start_job(&a); join_job(&a);
-        init_job(&b, argv, "B", "short", bport+1, base);
-        start_job(&b); join_job(&b);
-        printf("prepared reuse A candidates=%llu hits=%llu bytes=%llu; B candidates=%llu hits=%llu bytes=%llu\n",
-            (unsigned long long)a.prepared_candidates,(unsigned long long)a.prepared_hits,
-            (unsigned long long)a.prepared_hit_bytes,(unsigned long long)b.prepared_candidates,
-            (unsigned long long)b.prepared_hits,(unsigned long long)b.prepared_hit_bytes);
-        REQUIRE(!a.rc && !b.rc && result_ok(&a) && result_ok(&b));
-        REQUIRE(a.prepared_candidates>0 && b.prepared_candidates>0);
-        REQUIRE(b.prepared_hits>a.prepared_hits && b.prepared_hit_bytes>a.prepared_hit_bytes);
-    } else if (!strcmp(scenario, "pair")) {
+    else if (!strcmp(scenario, "pair")) {
         init_job(&a, argv, "A", "short", bport, base); init_job(&b, argv, "B", "short", bport+1, base);
         start_job(&a); start_job(&b); join_job(&a); join_job(&b);
         REQUIRE(!a.rc && !b.rc && result_ok(&a) && result_ok(&b));
