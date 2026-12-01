@@ -14,7 +14,7 @@ def command(args,cwd,env,timeout):
 def fixture(root,build,env):
     lines=["import javax.microedition.midlet.MIDlet;",
            "public final class StartupClassFixture extends MIDlet {",
-           "public static class Base { int base=17; public int value(){return base;} }",
+           "public static class Base { int base=17; public int value(){return base;} public int table(int x){return -1;} }",
            "public StartupClassFixture() throws Exception {",
            "for(int i=0;i<"+str(COUNT)+";i++){",
            'Class c=Class.forName("StartupClassFixture$C"+i);',
