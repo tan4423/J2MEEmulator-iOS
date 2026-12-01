@@ -1,28 +1,25 @@
 name: JarBox iOS candidate validation
 on:
-  workflow_dispatch:
-    inputs:
-      configuration:
-        description: 'Matched UltraSleep control or Energy'
-        type: choice
-        options: [energy, control]
-        default: energy
+  push:
+    branches: [jarbox-build-v10-startup]
+    paths: ['.github/workflows/jarbox-ios-candidate.yml']
 permissions:
   contents: read
 jobs:
   ios-candidate:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        configuration: ${{ fromJSON(format('["{0}"]', inputs.configuration)) }}
+        configuration: [energy]
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       CONFIGURATION: ${{ matrix.configuration }}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: f3151fc9c2d802ddf7696bb7303aae298daa7948
           persist-credentials: false
       - uses: actions/setup-java@v4
         with:
@@ -42,7 +39,7 @@ jobs:
         run: python3 tools/run_ios_candidate_ci.py --configuration "$CONFIGURATION"
       - uses: actions/upload-artifact@v4
         with:
-          name: jarbox-ios-${{ env.CONFIGURATION }}-${{ github.sha }}
+          name: jarbox-ios-${{ env.CONFIGURATION }}-f3151fc9c2d802ddf7696bb7303aae298daa7948
           path: |
             J2ME-Treo-jar-cpu-audit-unsigned.ipa
             JarBox-symbols.zip
