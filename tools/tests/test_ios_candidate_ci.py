@@ -5,7 +5,7 @@ from pathlib import Path
 from zipfile import ZipFile
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from run_ios_candidate_ci import ENERGY, prepare, verify_ipa
+from run_ios_candidate_ci import ENERGY, FULL_SUITE, prepare, verify_ipa, select_validation
 
 def config():
     return {'workflows': {'jit-probe-unsigned': {
@@ -24,6 +24,26 @@ class IOSCandidateTest(unittest.TestCase):
         with self.assertRaises(ValueError): prepare(c,'headless',{})
         c['workflows']['jit-probe-unsigned']['environment']['vars']['JARBOX_OLD_EXPERIMENT']='0'
         with self.assertRaises(ValueError): prepare(c,'energy',{})
+
+    def test_validation_lanes(self):
+        recipe = 'set -euo pipefail\n' + FULL_SUITE + '\n' + 'javac patch.java\nxcodebuild build\nverify_ipa\nverify_dsym\n'
+        self.assertEqual(select_validation(recipe, 'full'), recipe)
+        fast = select_validation(recipe, 'fast')
+        expected = recipe.replace(FULL_SUITE, "echo '[JarBoxCI] validation=fast; full host suite not run in this job'")
+        self.assertEqual(fast, expected)
+        for bad in (recipe.replace(FULL_SUITE, 'true'), recipe + FULL_SUITE + '\n'):
+            with self.assertRaises(ValueError):
+                select_validation(bad, 'fast')
+        with self.assertRaises(ValueError):
+            select_validation(recipe, 'unknown')
+
+    def test_actual_recipe_fast_removes_only_suite(self):
+        import yaml
+        root = Path(__file__).resolve().parents[2]
+        recipe, _ = prepare(yaml.safe_load((root / 'codemagic.yaml').read_text()), 'energy', {})
+        self.assertEqual(recipe.count(FULL_SUITE), 1)
+        self.assertEqual(select_validation(recipe, 'fast'), recipe.replace(
+            FULL_SUITE, "echo '[JarBoxCI] validation=fast; full host suite not run in this job'"))
 
     def test_archive(self):
         with tempfile.TemporaryDirectory() as d:
