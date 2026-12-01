@@ -361,6 +361,19 @@ static s32 n_pollInputEvent(Runtime *runtime, JClass *clazz) {
     return RUNTIME_STATUS_NORMAL;
 }
 
+// Only the iOS bridge exports the full-session recorder callback.
+#if defined(__APPLE__) && __JVM_OS_IOS__
+extern void jarbox_flight_startup_sample(uint64_t token, const char *line);
+#endif
+static void startup_flight_sample(Runtime *runtime, const char *line) {
+#if defined(__APPLE__) && __JVM_OS_IOS__
+    if (!jarbox_native_heap_key_for_runtime(runtime) || !runtime->jvm || !runtime->jvm->session) return;
+    uint64_t token = __atomic_load_n(&runtime->jvm->session->token, __ATOMIC_ACQUIRE);
+    if (token) jarbox_flight_startup_sample(token, line);
+#else
+    (void)runtime; (void)line;
+#endif
+}
 // One event per launcher phase. Use only fixed labels and elapsed time.
 static s32 n_startupPhase(Runtime *runtime, JClass *clazz) {
     int phase = localvar_getInt(runtime->localvar, 0);
@@ -372,6 +385,10 @@ static s32 n_startupPhase(Runtime *runtime, JClass *clazz) {
         snprintf(event, sizeof(event), "startup_java_%s_ms=%.1f", name,
                  (double)elapsed / 1000000.0);
         jvm_bridge_note_net_trace(event);
+        char phase_event[128];
+        snprintf(phase_event, sizeof(phase_event), "phase=%s elapsed_ns=%lld",
+                 name, (long long)elapsed);
+        startup_flight_sample(runtime, phase_event);
         if ((phase == 3 || phase == 4) && runtime->jvm && runtime->jvm->session) {
             JarBoxSession *session = runtime->jvm->session;
             char image_event[160];
@@ -382,6 +399,7 @@ static s32 n_startupPhase(Runtime *runtime, JClass *clazz) {
                      (unsigned long long)__atomic_load_n(&session->startup_image_hits, __ATOMIC_RELAXED),
                      (double)__atomic_load_n(&session->startup_image_decode_ns, __ATOMIC_RELAXED) / 1000000.0);
             jvm_bridge_note_net_trace(image_event);
+            startup_flight_sample(runtime, image_event);
             // Cumulative per-session snapshots, no per-resource log lines.
             char shared_event[384];
             snprintf(shared_event, sizeof(shared_event),
@@ -395,6 +413,7 @@ static s32 n_startupPhase(Runtime *runtime, JClass *clazz) {
                      (unsigned long long)__atomic_load_n(&session->shared_prepared_hits, __ATOMIC_RELAXED),
                      (unsigned long long)__atomic_load_n(&session->shared_prepared_hit_bytes, __ATOMIC_RELAXED));
             jvm_bridge_note_net_trace(shared_event);
+            startup_flight_sample(runtime, shared_event);
         }
     }
     return RUNTIME_STATUS_NORMAL;
