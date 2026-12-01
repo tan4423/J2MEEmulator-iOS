@@ -2980,7 +2980,23 @@ static inline void jbh_static_write(Runtime *r,MethodInfo *m,FieldInfo *f,int va
 #define JBH_AFTER_CALL(r,m,ret) ((void)0)
 #define JBH_STATIC_WRITE(r,m,f,value) ((void)0)
 #endif
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+/* Wrap the original implementation to cover early returns as well as its
+ * normal cleanup path. Only the desktop research build includes this. */
+static s32 startup_probe_inner(MethodInfo *method, Runtime *pruntime);
 s32 execute_method_impl(MethodInfo *method, Runtime *pruntime) {
+    extern unsigned jarbox_lab_startup_begin(MethodInfo *,Runtime *,uint64_t *,uint64_t *);
+    extern void jarbox_lab_startup_end(MethodInfo *,unsigned,uint64_t,uint64_t,int);
+    uint64_t wall=0,cpu=0;
+    unsigned kind=jarbox_lab_startup_begin(method,pruntime,&wall,&cpu);
+    s32 result=startup_probe_inner(method,pruntime);
+    if(kind)jarbox_lab_startup_end(method,kind,wall,cpu,result);
+    return result;
+}
+static s32 startup_probe_inner(MethodInfo *method, Runtime *pruntime) {
+#else
+s32 execute_method_impl(MethodInfo *method, Runtime *pruntime) {
+#endif
 #if __JVM_OS_IOS__
     unsigned jbh_diag_role=0;int jbh_diag_arg=-1;
     if((method->game_health_role&15u)>=JBH_ROUTE && pruntime && pruntime->jvm->session &&
