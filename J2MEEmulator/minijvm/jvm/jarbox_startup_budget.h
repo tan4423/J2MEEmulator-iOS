@@ -13,6 +13,7 @@ enum { JB_OTHER, JB_CLASS_IO, JB_CLASS_PARSE, JB_CLASS_PREPARE, JB_ZIP,
 typedef struct {
     uint64_t wall[JB_N],cpu[JB_N],calls[JB_N];
     uint64_t wall0,cpu0,last_wall,last_cpu;
+    uint64_t alloc_calls,alloc_sampled_calls,alloc_sample_wall_ns,alloc_sample_cpu_ns;
     int active,current,depth,invalid;
 } JBStartupBudget;
 extern _Thread_local JBStartupBudget jb_startup_budget;
@@ -41,6 +42,27 @@ static inline void jb_budget_leave(JBBudgetScope *s) {
     jb_budget_charge(b,jb_budget_now(CLOCK_MONOTONIC),jb_budget_now(CLOCK_THREAD_CPUTIME_ID));
     b->current=s->previous;--b->depth;
 }
+#define JB_ALLOC_SAMPLE_PERIOD UINT64_C(128)
+typedef struct {int enabled;uint64_t wall0,cpu0;} JBBudgetAllocSample;
+static inline JBBudgetAllocSample jb_budget_alloc_sample_begin(void) {
+    JBStartupBudget *b=&jb_startup_budget;
+    if(!b->active)return (JBBudgetAllocSample){0,0,0};
+    ++b->alloc_calls;
+    if((b->alloc_calls-1)%JB_ALLOC_SAMPLE_PERIOD)return (JBBudgetAllocSample){0,0,0};
+    uint64_t w=jb_budget_now(CLOCK_MONOTONIC),c=jb_budget_now(CLOCK_THREAD_CPUTIME_ID);
+    if(!w||!c){b->invalid=1;return (JBBudgetAllocSample){0,0,0};}
+    ++b->alloc_sampled_calls;
+    return (JBBudgetAllocSample){1,w,c};
+}
+static inline void jb_budget_alloc_sample_leave(JBBudgetAllocSample *s) {
+    if(!s->enabled)return;
+    JBStartupBudget *b=&jb_startup_budget;
+    uint64_t w=jb_budget_now(CLOCK_MONOTONIC),c=jb_budget_now(CLOCK_THREAD_CPUTIME_ID);
+    if(!w||!c||w<s->wall0||c<s->cpu0){b->invalid=1;return;}
+    b->alloc_sample_wall_ns+=w-s->wall0;
+    b->alloc_sample_cpu_ns+=c-s->cpu0;
+}
+#define JB_ALLOC_SAMPLE_SCOPE JBBudgetAllocSample jb_alloc_sample __attribute__((cleanup(jb_budget_alloc_sample_leave)))=jb_budget_alloc_sample_begin()
 static inline void jb_budget_begin(void) {
     JBStartupBudget *b=&jb_startup_budget;
     memset(b,0,sizeof *b);b->active=1;
@@ -59,7 +81,14 @@ static inline void jb_budget_end(int phase) {
         (unsigned long long)(w>=b->wall0?w-b->wall0:0),(unsigned long long)(c>=b->cpu0?c-b->cpu0:0));
     for(int i=0;i<JB_N;i++)
         fprintf(stderr,"LAB_STARTUP_BUCKET phase=%d name=%s wall_ns=%llu cpu_ns=%llu calls=%llu\n",phase,names[i],
-            (unsigned long long)b->wall[i],(unsigned long long)b->cpu[i],(unsigned long long)b->calls[i]);
+            (unsigned long long)b->wall[i],(unsigned long long)b->cpu[i],
+            (unsigned long long)(i==JB_ALLOC?b->alloc_calls:b->calls[i]));
+    uint64_t ew=b->alloc_sampled_calls?b->alloc_sample_wall_ns*b->alloc_calls/b->alloc_sampled_calls:0;
+    uint64_t ec=b->alloc_sampled_calls?b->alloc_sample_cpu_ns*b->alloc_calls/b->alloc_sampled_calls:0;
+    fprintf(stderr,"LAB_STARTUP_ALLOC_SAMPLE phase=%d period=%llu calls=%llu sampled_calls=%llu sample_wall_ns=%llu sample_cpu_ns=%llu estimated_wall_ns=%llu estimated_cpu_ns=%llu\n",
+        phase,(unsigned long long)JB_ALLOC_SAMPLE_PERIOD,(unsigned long long)b->alloc_calls,
+        (unsigned long long)b->alloc_sampled_calls,(unsigned long long)b->alloc_sample_wall_ns,
+        (unsigned long long)b->alloc_sample_cpu_ns,(unsigned long long)ew,(unsigned long long)ec);
 }
 #define JB_BUDGET_SCOPE(kind) JBBudgetScope jb_budget_scope __attribute__((cleanup(jb_budget_leave)))=jb_budget_enter(kind)
 #else

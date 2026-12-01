@@ -1417,8 +1417,8 @@ s32 check_suspend_and_pause(Runtime *runtime) {
 
 //===============================    实例化数组  ==================================
 Instance *jarray_create_by_class(Runtime *runtime, s32 count, JClass *clazz) {
-    JB_BUDGET_SCOPE(JB_ALLOC);
     if (count < 0)return NULL;
+    JB_ALLOC_SAMPLE_SCOPE;
     s32 typeIdx = clazz->mb.arr_type_index;
     s32 width = DATA_TYPE_BYTES[typeIdx];
     s32 insSize = instance_base_size() + (width * count);
@@ -1556,7 +1556,7 @@ s32 instance_base_size() {
 }
 
 Instance *instance_create(Runtime *runtime, JClass *clazz) {
-    JB_BUDGET_SCOPE(JB_ALLOC);
+    JB_ALLOC_SAMPLE_SCOPE;
     s32 insSize = instance_base_size() + clazz->field_instance_len;
     Instance *ins = jvm_calloc(insSize);
     ins->mb.type = MEM_TYPE_INS;
