@@ -71,6 +71,29 @@ s32 zip_loadfile_to_mem(char const *jarpath, char const *filename, c8 *buf, s64 
     return ret;
 }
 
+/* One open/lookup for the size and bytes; no shared reader lock, no
+ * intermediate decoded buffer. The allocator may enter Java allocation,
+ * so the archive is private and never published to the classpath cache. */
+s32 zip_loadfile_alloc(const char *jarpath, const char *filename,
+                       void *(*allocate)(s32 size, void *context), void *context) {
+    if (!allocate) return -1;
+    mz_zip_archive archive = {0};
+    mz_zip_archive_file_stat stat = {0};
+    int index = jarbox_zip_find_entry(&archive, jarpath, filename, &stat);
+    if (index < 0) return -1;
+    s32 ret = -1;
+    if (stat.m_uncomp_size <= INT32_MAX) {
+        s32 size = (s32)stat.m_uncomp_size;
+        void *destination = allocate(size, context);
+        if (destination &&
+            mz_zip_reader_extract_to_mem(&archive, (mz_uint)index,
+                                         destination, (size_t)size, 0))
+            ret = 0;
+    }
+    mz_zip_reader_end(&archive);
+    return ret;
+}
+
 s64 zip_get_file_unzip_size(char const *jarpath, char const *filename) {
     mz_zip_archive archive = {0};
     mz_zip_archive_file_stat stat = {0};
