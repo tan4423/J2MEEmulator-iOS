@@ -31,6 +31,9 @@ int jarbox_net_shutdown_fd(int *fd, int direction);
 typedef struct { int fd; void *entry; } JarBoxNetLease;
 int jarbox_net_acquire(JarBoxSession *owner,int *fd,JarBoxNetLease *lease);
 void jarbox_net_release(JarBoxNetLease *lease);
+/* Passive RTT for a unique outbound TCP connection; -1 unavailable. */
+void jarbox_net_ping_mark(JarBoxSession *owner,const JarBoxNetLease *lease);
+int jarbox_net_ping_ms(JarBoxSession *owner,int reset);
 /* Thread-local, nested request scope; nonzero failure stays sticky until end.
  * No Java references or payloads retained. 1=connect timeout, 2=read timeout. */
 int jarbox_net_http_begin(JarBoxSession *owner, int connect_ms, int read_ms);
