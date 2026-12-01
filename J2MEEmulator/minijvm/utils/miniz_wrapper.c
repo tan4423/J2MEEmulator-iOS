@@ -493,7 +493,7 @@ static s32 jarbox_classpath_read(const char *jarpath, const char *filename, Byte
 done:
     jarbox_classpath_trim_locked();
     pthread_mutex_unlock(&jarbox_classpath_lock);
-    return fallback && allow_fallback ? zip_loadfile(jarpath, filename, buf) : ret;
+    return fallback ? (allow_fallback ? zip_loadfile(jarpath, filename, buf) : -1) : ret;
 }
 
 s32 zip_classpath_loadfile_stat(const char *jarpath, const char *filename, ByteBuf *buf, int *hit_kind, const struct stat *initial) {
