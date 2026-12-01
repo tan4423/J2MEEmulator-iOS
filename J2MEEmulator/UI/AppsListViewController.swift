@@ -1085,15 +1085,11 @@ class AppsListViewController: UIViewController,
         cover.backgroundColor = .black
         cover.isOpaque = true
         cover.accessibilityViewIsModal = true
-        cover.translatesAutoresizingMaskIntoConstraints = false
+        // A transient full-container cover needs no constraint graph or
+        // synchronous layout of the hidden library during every handoff.
+        cover.frame = container.bounds
+        cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         container.addSubview(cover)
-        NSLayoutConstraint.activate([
-            cover.topAnchor.constraint(equalTo: container.topAnchor),
-            cover.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            cover.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            cover.trailingAnchor.constraint(equalTo: container.trailingAnchor)
-        ])
-        container.layoutIfNeeded()
         if let source, source.window != nil,
            let snapshot = source.snapshotView(afterScreenUpdates: false) {
             snapshot.frame = cover.bounds
@@ -1103,7 +1099,6 @@ class AppsListViewController: UIViewController,
             cover.addSubview(snapshot)
         }
         gameTabTransitionCover = cover
-        container.layoutIfNeeded()
     }
 
     func finishGameTabTransitionIfIdle() {
