@@ -29,6 +29,12 @@ typedef int64_t s64;
 typedef uint32_t u32;
 typedef char c8;
 typedef struct { u32 _alloc_size, rp, wp; c8 *buf; } ByteBuf;
+static unsigned stat_calls;
+static int measured_stat(const char *path, struct stat *st) {
+    ++stat_calls;
+    return stat(path, st);
+}
+#define stat(path, st) measured_stat(path, st)
 static int fail_expand = 0;
 static void bytebuf_expand(ByteBuf *buf, u32 size) {
     if (fail_expand) return;
@@ -135,6 +141,19 @@ int main(int argc, char **argv) {
     CHECK(jarbox_classpath_miss_count == 1);
     CHECK(zip_classpath_loadfile_profiled(jar, "/a.class", &b, &hit_kind) == 0 && hit_kind == 1);
     CHECK(zip_classpath_loadfile_profiled(jar, "/A.CLASS", &b, &hit_kind) == -1 && hit_kind == 2);
+    // Count real calls through the same production code, not estimates.
+    struct stat initial;
+    unsigned before_calls=stat_calls;
+    CHECK(stat(jar,&initial)==0);
+    CHECK(zip_classpath_loadfile_profiled(jar,"a.class",&b,&hit_kind)==0 && hit_kind==1);
+    CHECK(stat_calls-before_calls==3);
+    before_calls=stat_calls;
+    CHECK(stat(jar,&initial)==0);
+    CHECK(zip_classpath_loadfile_stat(jar,"a.class",&b,&hit_kind,&initial)==0 && hit_kind==1);
+    CHECK(stat_calls-before_calls==2);
+    CHECK(b.wp==3 && memcmp(b.buf,"low",3)==0);
+    CHECK(zip_classpath_loadfile_stat(jar,"A.CLASS",&b,&hit_kind,&initial)==-1 && hit_kind==2);
+
     // A failed allocation/extraction is not proof of absence.
     ByteBuf small = {1, 0, 0, malloc(1)};
     CHECK(small.buf != NULL);
@@ -187,7 +206,17 @@ int main(int argc, char **argv) {
     CHECK(zip_classpath_loadfile_profiled(jar, "a.class", &b, &hit_kind) == 0 && hit_kind == 0);
     CHECK(pthread_mutex_unlock(&jarbox_classpath_lock) == 0);
 #endif
+#if defined(__APPLE__) || defined(__linux__)
+    // The directory check happened before replacement. Never publish
+    // cached bytes using that obsolete same-call identity.
+    struct stat stale;
+    CHECK(stat(jar,&stale)==0);
+#endif
     CHECK(rename(argv[2], jar) == 0);
+#if defined(__APPLE__) || defined(__linux__)
+    CHECK(zip_classpath_loadfile_stat(jar,"a.class",&b,&hit_kind,&stale)==0 && hit_kind==0);
+    CHECK(b.wp==7 && memcmp(b.buf,"new-low",7)==0);
+#endif
     CHECK(zip_classpath_loadfile_profiled(jar, "a.class", &b, &hit_kind) == 0 && hit_kind == 0);
     CHECK(b.wp == 7 && memcmp(b.buf, "new-low", 7) == 0);
     CHECK(zip_classpath_loadfile(jar, "A.class", &b) == -1);
