@@ -77,6 +77,8 @@ void jarbox_lab_worker_entry(const char *name){
 _Atomic int jarbox_lab_paint_profile_enabled;
 int jarbox_lab_effect_enabled;
 static int trace_graph; // launch profile, immutable after startup
+static _Atomic int startup_probe_done;
+static _Thread_local unsigned startup_probe_depth;
 enum { EFFECT_CAP=4096 };
 typedef struct {uint64_t seq,mono;unsigned worker;int pc,write,value;char method[192];} Effect;
 static Effect effects[EFFECT_CAP],effect_snapshot[EFFECT_CAP];
@@ -489,7 +491,11 @@ FN(pollInputEvent){
     PR(a);OK;
 }
 FN(netTraceStage){int stage=I(0);if(stage>=0&&stage<32)atomic_fetch_add(&net_stages[stage],1);OK;}
-FN(startupPhase){fprintf(stderr,"LAB_STARTUP phase=%d ns=%lld\n",I(0),(long long)J(1));OK;}
+FN(startupPhase){
+    fprintf(stderr,"LAB_STARTUP phase=%d ns=%lld\n",I(0),(long long)J(1));
+    if(I(0)==4)atomic_store_explicit(&startup_probe_done,1,memory_order_release);
+    OK;
+}
 FN(reportLaunchError){/* Do not persist exception strings that may contain credentials. */unsupported("MIDlet launch/lifecycle failure");OK;}
 /* These hooks describe the explicitly selected compatible/full-paint baseline.
    No headless authorization is granted by the lab. */
@@ -689,6 +695,26 @@ static void latency_note(int kind,int phase,int cmd,int result) {
 static int latency_method(MethodInfo *m,const char *cl,const char *name,const char *desc) {
     return m&&m->_this_class&&utf8_equals_c(m->_this_class->name,cl)&&
         utf8_equals_c(m->name,name)&&utf8_equals_c(m->descriptor,desc);
+}
+/* Research-only: disjoint direct calls on the MIDlet constructor worker.
+ * No game state, strings, packets or method arguments are recorded. */
+unsigned jarbox_lab_startup_begin(MethodInfo *m,Runtime *p,uint64_t *wall,uint64_t *cpu) {
+    if(atomic_load_explicit(&startup_probe_done,memory_order_acquire))return 0;
+    unsigned kind=0;
+    if(!startup_probe_depth&&latency_method(m,"GameMidlet","<init>","()V"))kind=1;
+    else if(startup_probe_depth==1&&p&&latency_method(p->method,"GameMidlet","<init>","()V"))kind=2;
+    if(!kind)return 0;
+    ++startup_probe_depth;
+    *wall=ns(CLOCK_MONOTONIC);*cpu=ns(CLOCK_THREAD_CPUTIME_ID);
+    return kind;
+}
+void jarbox_lab_startup_end(MethodInfo *m,unsigned kind,uint64_t wall,uint64_t cpu,int result) {
+    uint64_t w=ns(CLOCK_MONOTONIC),c=ns(CLOCK_THREAD_CPUTIME_ID);
+    if(startup_probe_depth)--startup_probe_depth;
+    char name[192];
+    if(wall&&cpu&&w>=wall&&c>=cpu&&method_name(m,name,sizeof(name)))
+        fprintf(stderr,"LAB_STARTUP_DETAIL kind=%u method=%s wall_ns=%llu cpu_ns=%llu result=%d\n",
+                kind,name,(unsigned long long)(w-wall),(unsigned long long)(c-cpu),result);
 }
 static int latency_command(Instance *msg) {
     if(!msg||msg->mb.type!=MEM_TYPE_INS||!msg->mb.clazz)return -256;
