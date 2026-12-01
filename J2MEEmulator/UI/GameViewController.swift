@@ -357,6 +357,7 @@ class GameViewController: UIViewController {
         if let x = sessionLibrary?.sharedTabScrollOffset(for: jarPath) {
             restoreTabScrollOffset(x)
         }
+        revealSelectedTabAfterHandoff()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -548,6 +549,44 @@ class GameViewController: UIViewController {
         if abs(gameTabScroll.contentOffset.x - target) > 0.5 {
             gameTabScroll.setContentOffset(CGPoint(x: target, y: gameTabScroll.contentOffset.y), animated: false)
         }
+    }
+
+    // Minimal horizontal movement: retain manual scroll if the selected
+    // cell is fully visible, otherwise align its nearest clipped edge.
+    // Run at handoff, never on periodic state refresh.
+    private static func tabRevealOffset(current: CGFloat, viewport: CGFloat,
+                                        content: CGFloat, left: CGFloat, right: CGFloat) -> CGFloat {
+        guard current.isFinite, viewport.isFinite, content.isFinite,
+              left.isFinite, right.isFinite, viewport > 0, content >= 0,
+              right >= left else { return current }
+        let limit = max(0, content - viewport)
+        let base = min(max(0, current), limit)
+        let target: CGFloat
+        if right - left > viewport || left < base {
+            target = left
+        } else if right > base + viewport {
+            target = right - viewport
+        } else {
+            target = base
+        }
+        return min(max(0, target), limit)
+    }
+
+    private func revealSelectedTabAfterHandoff() {
+        guard layoutMode == .portrait, !libraryIsPresented,
+              let items = renderedTabItems,
+              let index = items.firstIndex(where: { $0.id == cloneID }),
+              tabStripButtons.indices.contains(index) else { return }
+        view.layoutIfNeeded()
+        let button = tabStripButtons[index]
+        let rect = gameTabScroll.convert(button.bounds, from: button)
+        let current = gameTabScroll.contentOffset.x
+        let target = Self.tabRevealOffset(current: current,
+                                         viewport: gameTabScroll.bounds.width,
+                                         content: gameTabScroll.contentSize.width,
+                                         left: rect.minX, right: rect.maxX)
+        restoreTabScrollOffset(target)
+        rememberTabScrollOffset()
     }
 
     private func rememberTabScrollOffset() {
