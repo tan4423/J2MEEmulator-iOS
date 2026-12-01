@@ -14,6 +14,7 @@ PRE = r"""
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <sys/stat.h>
 typedef int32_t s32;
 typedef uint32_t u32;
 typedef uint64_t u64;
@@ -36,7 +37,19 @@ typedef struct { JarBoxSession *session; } MiniJVM;
 typedef struct { MiniJVM *jvm; ArrayList *classpath; } PeerClassLoader;
 static int zip_calls;
 static Utf8String *arraylist_get_value(ArrayList *a,int i){return a->items[i];}
+#if defined(__APPLE__) || defined(__linux__)
+static int classpath_stat_calls;
+static int classpath_stat(const char *p,struct stat *s){
+    ++classpath_stat_calls;
+    if(!strcmp(p,"miss")||!strcmp(p,"hit")){
+        memset(s,0,sizeof(*s));s->st_mode=0100000;return 0;
+    }
+    return stat(p,s);
+}
+#define stat(p,s) classpath_stat(p,s)
+#else
 static int isDir(Utf8String *u){return u->text[0]=='/';}
+#endif
 static Utf8String *utf8_create_copy(Utf8String *u){Utf8String *p=malloc(sizeof(*p));assert(p);*p=*u;return p;}
 static int utf8_pushback(Utf8String *u,char c){size_t n=strlen(u->text);assert(n+1<sizeof(u->text));u->text[n]=c;u->text[n+1]=0;return 1;}
 static void utf8_append(Utf8String *u,Utf8String *v){assert(strlen(u->text)+strlen(v->text)<sizeof(u->text));strcat(u->text,v->text);}
@@ -47,6 +60,12 @@ static s32 zip_classpath_loadfile_profiled(const char *jar,const char *name,Byte
     if(!strcmp(jar,"miss")){*hit=2;memcpy(b->buf,"stale",5);b->wp=5;b->rp=1;return -1;}
     assert(!strcmp(jar,"hit"));*hit=1;memcpy(b->buf,"ZIP",3);b->wp=3;return 0;
 }
+#if defined(__APPLE__) || defined(__linux__)
+static s32 zip_classpath_loadfile_stat(const char *jar,const char *name,ByteBuf *b,int *hit,const struct stat *initial){
+    assert(initial && S_ISREG(initial->st_mode));
+    return zip_classpath_loadfile_profiled(jar,name,b,hit);
+}
+#endif
 """
 MAIN = r"""
 int main(int argc,char **argv){
@@ -89,6 +108,11 @@ int main(int argc,char **argv){
     assert(session.shared_zip_probes==7000&&session.shared_zip_hits==1000);
     assert(session.shared_zip_negative_hits==6000&&session.shared_zip_hit_bytes==3000);
     assert(!other.shared_zip_probes&&!other.shared_zip_hits);
+#if defined(__APPLE__) || defined(__linux__)
+    // Three successful ZIP probes, two ZIP misses + directory, then two misses.
+    // OOM fails before stat. Exactly one classification per visited path.
+    assert(classpath_stat_calls==8000);
+#endif
     puts("1000 classpath and file fault-injection batches PASS");
 }
 """
