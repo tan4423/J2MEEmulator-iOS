@@ -1282,11 +1282,18 @@ class GameViewController: UIViewController {
 
     private func finishStartupWatchdog(readySurface: String? = nil) {
         if let began = startupBeganAt, let readySurface {
-            let elapsedMs = (ProcessInfo.processInfo.systemUptime - began) * 1000
+            let now = ProcessInfo.processInfo.systemUptime
+            let elapsedMs = (now - began) * 1000
             startupFirstSurface = String(format: "%@ %.1fms", readySurface, elapsedMs)
-            if let requested = startupRequestedAt {
-                startupRequestToSurface = String(format: "%.1fms", (ProcessInfo.processInfo.systemUptime - requested) * 1000)
+            let requestedMs = startupRequestedAt.map { (now - $0) * 1000 }
+            if let requestedMs {
+                startupRequestToSurface = String(format: "%.1fms", requestedMs)
             }
+            // A single structured, non-durable sample per launch. Measure
+            // accepted surface, not login readiness or physical scan-out.
+            let requestField = requestedMs.map { String(format: "%.1f", $0) } ?? "unknown"
+            JarBoxFlightRecorder.shared.nativeSample(
+                "event=startup_surface token=\(gameSessionToken) surface=\(readySurface) admission_ms=\(startupAdmissionMs) launch_to_surface_ms=\(String(format: "%.1f", elapsedMs)) request_to_surface_ms=\(requestField)")
             NSLog("[JarBoxVM][Startup] first_surface=%@", startupFirstSurface)
             JarBoxBackgroundDiagnostics.recordIncident("first_surface", token: gameSessionToken)
         }
@@ -1355,6 +1362,8 @@ class GameViewController: UIViewController {
 
     nonisolated private static func noteStartupPhase(_ phase: String, since started: TimeInterval, token: UInt64) {
         let ms = (ProcessInfo.processInfo.systemUptime - started) * 1000
+        JarBoxFlightRecorder.shared.nativeSample(
+            "event=startup_phase token=\(token) phase=\(phase) ms=\(String(format: "%.1f", ms))")
         let prior = jvm_bridge_push_java_thread_token(token)
         defer { jvm_bridge_pop_java_thread_token(prior) }
         String(format: "startup_%@_ms=%.1f", phase, ms).withCString { jvm_bridge_note_net_trace($0) }
