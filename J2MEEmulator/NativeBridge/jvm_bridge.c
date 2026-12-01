@@ -1205,6 +1205,24 @@ static void bridge_health_snapshot(MiniJVM *vm,void *arg) {
     *(JarBoxGameHealth *)arg=jbh_snapshot(&vm->session->treo_state.game_health);
 }
 #endif
+#if __JVM_OS_IOS__
+typedef struct { int reset,ms; } BridgePing;
+static void bridge_ping_sample(MiniJVM *vm,void *arg) {
+    BridgePing *p=arg;
+    p->ms=jarbox_net_ping_ms(vm->session,p->reset);
+}
+#endif
+int jvm_bridge_ping_ms_for_token(uint64_t token,int reset) {
+#if __JVM_OS_IOS__
+    if(!token||jvm_bridge_visible_session_token()!=token||!jvm_bridge_scene_is_active())return -1;
+    BridgePing p={reset,-1};
+    if(!jvm_bridge_visit_running_vm_for_token(token,bridge_ping_sample,&p)||
+       jvm_bridge_visible_session_token()!=token)return -1;
+    return p.ms;
+#else
+    (void)token;(void)reset;return -1;
+#endif
+}
 int jvm_bridge_health_snapshot_for_token(uint64_t token,JarBoxGameHealth *out) {
     if(!out)return 0;
     memset(out,0,sizeof(*out));
