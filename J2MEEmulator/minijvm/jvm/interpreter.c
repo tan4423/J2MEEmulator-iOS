@@ -7642,6 +7642,12 @@ s32 execute_method_impl(MethodInfo *method, Runtime *pruntime) {
 #if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
                                 extern void jarbox_lab_int_field(Runtime *, Instance *, int, int, int);
                                 if (jarbox_lab_effect_enabled) jarbox_lab_int_field(runtime,ins,offset,ival1,1);
+                                /* Only the two audited HP dispatch commands can reach this observer.
+                                   lab_latency_event is the entry token of this Java invocation. */
+                                if (lab_latency_event == ((5<<10)|255) || lab_latency_event == ((5<<10)|307)) {
+                                    extern void jarbox_lab_latency_hp_write(Runtime *, Instance *, int, int);
+                                    jarbox_lab_latency_hp_write(runtime,ins,offset,ival1);
+                                }
 #endif
                                 runtime->pc += 3;
 #if _JVM_DEBUG_LOG_LEVEL > 5
