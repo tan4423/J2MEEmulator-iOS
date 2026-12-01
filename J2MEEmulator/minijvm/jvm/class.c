@@ -144,35 +144,23 @@ s32 class_prepar(Instance *loader, JClass *clazz, Runtime *runtime) {
     s32 static_len = 0;
     s32 instance_len = 0;
     s32 field_count = clazz->fieldPool.field_used;
-    s32 *mem_align_order = jvm_calloc(field_count * sizeof(s32));//fieldwidth order 8,4,2,1
-    s32 order_idx = 0;
-    s32 datawidth = 8;//
-    //memory align begin
-    //Arrange the 8-byte member first, followed by the 4-byte member, then the 2-byte member, and finally the 1-byte member
-    while (datawidth > 0) {
+    // Stable 8/4/2/1 layout: assign offsets while visiting the same
+    // ordered field sequence. No temporary per-class permutation array.
+    // DATA_TYPE_BYTES for valid Java fields is always 1, 2, 4 or 8.
+    for (s32 datawidth = 8; datawidth > 0; datawidth /= 2) {
         for (i = 0; i < field_count; i++) {
-            s32 width = DATA_TYPE_BYTES[f[i].datatype_idx];
-            if (width == datawidth) {
-                mem_align_order[order_idx] = i;
-                order_idx++;
+            FieldInfo *fi = &f[i];
+            if (DATA_TYPE_BYTES[fi->datatype_idx] != datawidth) continue;
+            if (fi->access_flags & ACC_STATIC) {
+                fi->offset = static_len;
+                static_len += datawidth;
+            } else {
+                fi->offset = instance_len;
+                instance_len += datawidth;
             }
+            fi->_this_class = clazz;
         }
-        datawidth /= 2;
     }
-    for (i = 0; i < field_count; i++) {
-        FieldInfo *fi = &f[mem_align_order[i]];
-        s32 width = DATA_TYPE_BYTES[fi->datatype_idx];
-        if (fi->access_flags & ACC_STATIC) {//Static variables
-            fi->offset = static_len;
-            static_len += width;
-        } else {//Instance variables
-            fi->offset = instance_len;
-            instance_len += width;
-        }
-        fi->_this_class = clazz;
-    }
-
-    jvm_free(mem_align_order);
     s32 align = 8;
     static_len = static_len / align * align + ((static_len % align) > 0 ? align : 0); // 8 byte align
     instance_len = instance_len / align * align + ((instance_len % align) > 0 ? align : 0); // 8 byte align
