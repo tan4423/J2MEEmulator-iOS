@@ -109,11 +109,19 @@ static int wsa_init_done = 0;
 #include <pthread.h>
 #include <stdlib.h>
 #include <time.h>
+#if defined(__APPLE__)
+#include <netinet/tcp.h>
+#include <stddef.h>
+#endif
 typedef struct JarBoxNetFd {
     struct JarBoxNetFd *next, *hash_next;
     JarBoxSession *owner;
     int fd;
     unsigned leases, closing;
+#if defined(__APPLE__)
+    unsigned ping_candidate;
+    uint64_t ping_rxpackets, ping_last_poll_ms, ping_last_progress_ms;
+#endif
 } JarBoxNetFd;
 static JarBoxNetFd *jarbox_net_fds;
 #define JBN_FD_BUCKETS 256u
@@ -249,6 +257,9 @@ static int jarbox_net_register(int fd) {
     entry->owner = jarbox_net_scope.owner;
     entry->fd = fd;
     entry->leases=entry->closing=0;
+#if defined(__APPLE__)
+    entry->ping_candidate=0;entry->ping_rxpackets=entry->ping_last_poll_ms=entry->ping_last_progress_ms=0;
+#endif
     entry->next = jarbox_net_fds;
     jarbox_net_fds = entry;
     unsigned bucket=jarbox_net_bucket(fd);
@@ -280,6 +291,61 @@ int jarbox_net_acquire(JarBoxSession *owner,int *fd,JarBoxNetLease *lease) {
     }
     pthread_mutex_unlock(&jarbox_net_lock);
     return lease->fd>=0;
+}
+/* Mark only an outbound TCP Java connection, not an HTTP scoped request,
+ * listener, UDP or TLS duplicate. Called once on successful connect. */
+void jarbox_net_ping_mark(JarBoxSession *owner, const JarBoxNetLease *lease) {
+#if defined(__APPLE__)
+    if(!owner||!lease||!lease->entry||jarbox_http_current())return;
+    pthread_mutex_lock(&jarbox_net_lock);
+    JarBoxNetFd *p=lease->entry;
+    if(p->owner==owner&&!p->closing)p->ping_candidate=1;
+    pthread_mutex_unlock(&jarbox_net_lock);
+#else
+    (void)owner;(void)lease;
+#endif
+}
+/* Only the visible frame consumer calls this, at most once per second.
+ * No network operation, no extra descriptor, no wait for registry lock.
+ * Receive packet progress is a liveness proxy, not an RTT-sample timestamp. */
+int jarbox_net_ping_ms(JarBoxSession *owner,int reset) {
+#if defined(__APPLE__) && defined(TCP_CONNECTION_INFO)
+    if(!owner||jarbox_net_owner_stopped(owner)||pthread_mutex_trylock(&jarbox_net_lock))return -1;
+    int result=-1;
+    JarBoxNetFd *chosen=NULL;
+    if(jarbox_net_owner_stopped(owner))goto done;
+    for(JarBoxNetFd *p=jarbox_net_fds;p;p=p->next){
+        if(p->owner!=owner||p->closing||!p->ping_candidate)continue;
+        if(chosen)goto done; /* ambiguous: never pick the fastest socket */
+        chosen=p;
+    }
+    if(!chosen)goto done;
+    struct tcp_connection_info info={0};
+    socklen_t size=sizeof(info);
+    struct timespec now;
+    if(clock_gettime(CLOCK_MONOTONIC,&now)!=0)goto done;
+    uint64_t ms=(uint64_t)now.tv_sec*1000u+(uint64_t)now.tv_nsec/1000000u;
+    if(getsockopt(chosen->fd,IPPROTO_TCP,TCP_CONNECTION_INFO,&info,&size)!=0||
+       size<offsetof(struct tcp_connection_info,tcpi_rxpackets)+sizeof(info.tcpi_rxpackets)||
+       info.tcpi_state!=4||!info.tcpi_srtt){ /* Darwin TCPS_ESTABLISHED */
+        chosen->ping_last_poll_ms=chosen->ping_last_progress_ms=0;
+        goto done;
+    }
+    if(reset||!chosen->ping_last_poll_ms||ms<chosen->ping_last_poll_ms||ms-chosen->ping_last_poll_ms>2500){
+        chosen->ping_last_progress_ms=0;
+    }else if(info.tcpi_rxpackets!=chosen->ping_rxpackets){
+        chosen->ping_last_progress_ms=ms;
+    }
+    chosen->ping_rxpackets=info.tcpi_rxpackets;
+    chosen->ping_last_poll_ms=ms;
+    if(chosen->ping_last_progress_ms&&ms-chosen->ping_last_progress_ms<=5000&&info.tcpi_srtt<=INT_MAX)
+        result=(int)info.tcpi_srtt; /* Darwin already reports ms */
+done:
+    pthread_mutex_unlock(&jarbox_net_lock);
+    return result;
+#else
+    (void)owner;(void)reset;return -1;
+#endif
 }
 void jarbox_net_release(JarBoxNetLease *lease) {
     JarBoxNetFd *entry=lease->entry;
@@ -516,6 +582,8 @@ int jarbox_net_duplicate_for_tls(int fd) { return fd; }
 int jarbox_net_acquire(JarBoxSession *owner,int *fd,JarBoxNetLease *lease) {
     (void)owner;*lease=(JarBoxNetLease){fd?*fd:-1,NULL};return lease->fd>=0;
 }
+void jarbox_net_ping_mark(JarBoxSession *owner,const JarBoxNetLease *lease) {(void)owner;(void)lease;}
+int jarbox_net_ping_ms(JarBoxSession *owner,int reset) {(void)owner;(void)reset;return -1;}
 void jarbox_net_release(JarBoxNetLease *lease) {*lease=(JarBoxNetLease){-1,NULL};}
 int jarbox_net_shutdown_fd(int *fd, int direction) {
     return fd && *fd >= 0 ? shutdown(*fd, direction) : -1;
