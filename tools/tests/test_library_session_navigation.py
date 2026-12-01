@@ -78,6 +78,7 @@ class Library {
     let springboardCollectionView = Collection()
     var activeCount = 0
     var canPresentGame = true
+    var gameTabTransitionCover: AnyObject?
     var presentedViewController: AnyObject?
     var managedGames: [GameViewController] = []
     weak var parkedGameController: GameViewController?
