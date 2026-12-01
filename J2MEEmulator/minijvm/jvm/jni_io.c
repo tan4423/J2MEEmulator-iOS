@@ -1247,9 +1247,7 @@ s32 org_mini_net_SocketNative_sslc_write(Runtime *runtime, JClass *clazz) {
 
 s32 isDir(Utf8String *path) {
     struct stat buf;
-    stat(utf8_cstr(path), &buf);
-    s32 a = S_ISDIR(buf.st_mode);
-    return a;
+    return stat(utf8_cstr(path), &buf) == 0 && S_ISDIR(buf.st_mode);
 }
 
 extern Utf8String *os_get_tmp_dir();
