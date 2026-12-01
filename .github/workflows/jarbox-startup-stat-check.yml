@@ -1,0 +1,23 @@
+name: JarBox startup classpath metadata check
+on:
+  push:
+    branches: [jarbox-startup-stat-v3]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  zip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Actual miniz regression and metadata count
+        run: python3 -m unittest discover -s tools/tests -p test_zip_case_sensitive.py -v
+      - name: Existing startup contracts
+        run: |
+          set -e
+          for f in test_classpath_read.py test_startup_lazy_linking.py test_direct_startup.py; do
+            python3 -m unittest discover -s tools/tests -p "$f" -v
+          done
