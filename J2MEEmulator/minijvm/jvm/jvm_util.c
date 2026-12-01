@@ -2290,7 +2290,13 @@ ByteBuf *load_file_from_classpath(PeerClassLoader *cloader, Utf8String *path) {
         if (!bytebuf) bytebuf = bytebuf_create(16);
         if (!bytebuf) break;
         bytebuf->rp = bytebuf->wp = 0;
+#if defined(__APPLE__) || defined(__linux__)
+        struct stat initial;
+        const int have_stat = stat(utf8_cstr(pClassPath), &initial) == 0;
+        if (have_stat && S_ISDIR(initial.st_mode)) {
+#else
         if (isDir(pClassPath)) { //form file
+#endif
             Utf8String *filepath = utf8_create_copy(pClassPath);
             if (!filepath) continue;
             utf8_pushback(filepath, '/');
@@ -2299,7 +2305,12 @@ ByteBuf *load_file_from_classpath(PeerClassLoader *cloader, Utf8String *path) {
             utf8_destroy(filepath);
         } else { //from jar
             int hit_kind = 0;
+#if defined(__APPLE__) || defined(__linux__)
+            iret = zip_classpath_loadfile_stat(utf8_cstr(pClassPath), utf8_cstr(path), bytebuf,
+                                                &hit_kind, have_stat ? &initial : NULL);
+#else
             iret = zip_classpath_loadfile_profiled(utf8_cstr(pClassPath), utf8_cstr(path), bytebuf, &hit_kind);
+#endif
             ++probes;
             if (hit_kind == 1) { ++hits; hit_bytes += bytebuf->wp; }
             else if (hit_kind == 2) ++negative_hits;
