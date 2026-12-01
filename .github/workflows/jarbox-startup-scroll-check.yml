@@ -1,0 +1,25 @@
+name: JarBox Startup Scroll V2 checks
+on:
+  push:
+    branches: [jarbox-startup-scroll-v2]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: macos-26
+    timeout-minutes: 10
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Parse updated Swift UI and recorder
+        run: xcrun swiftc -frontend -parse J2MEEmulator/UI/GameViewController.swift J2MEEmulator/SceneDelegate.swift
+      - name: Focused regression
+        run: |
+          set -e
+          for f in test_fast_gui_handoff.py test_game_tab_strip.py test_tab_exit_navigation.py test_library_session_navigation.py test_parked_transition_guard.py test_canvas_frame_destination.py test_multivm_frame_ownership.py test_startup_lazy_linking.py test_direct_startup.py test_startup_cancel_checkpoint.py test_native_startup_rollback.py test_ping_v1.py; do
+            python3 -m unittest discover -s tools/tests -p "$f" -v
+          done
