@@ -5,6 +5,7 @@
 #include "garbage.h"
 #include "jvm_util.h"
 #include "jarbox_startup_budget.h"
+#include "jarbox_startup_causal.h"
 #include <math.h>
 #if defined(TREO_IOS_GAME_JIT) && __JVM_OS_IOS__
 #include "../../NativeBridge/jvm_bridge.h"
@@ -1508,6 +1509,7 @@ s32 java_io_Throwable_buildStackElement(Runtime *runtime, JClass *clazz) {
 //    if (ins_thread) {
 //        Runtime *trun = (Runtime *) jthread_get_stackframe_value(runtime->jvm, ins_thread);
 //        if (trun) {
+    jb_causal_trace(getLastSon(runtime));
     ins = build_stack_element(runtime, getLastSon(runtime));
 //        }
 //    }

@@ -11,6 +11,7 @@
 #include "../utils/miniz_wrapper.h"
 #include "jvm_util.h"
 #include "jarbox_startup_budget.h"
+#include "jarbox_startup_causal.h"
 #include <stdint.h>
 #include <stdatomic.h>
 #include <time.h>
@@ -32,6 +33,7 @@
 
 #if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
 _Thread_local JBStartupBudget jb_startup_budget;
+_Thread_local JBCausal jb_causal;
 #endif
 static FILE *logfile = NULL;
 static s64 last_flush = 0;
@@ -1421,6 +1423,7 @@ Instance *jarray_create_by_class(Runtime *runtime, s32 count, JClass *clazz) {
     s32 typeIdx = clazz->mb.arr_type_index;
     s32 width = DATA_TYPE_BYTES[typeIdx];
     s32 insSize = instance_base_size() + (width * count);
+    jb_causal_alloc(runtime,1);
     JB_ALLOC_SAMPLE_SCOPE(JB_ALLOC_ARRAY,insSize);
     Instance *arr = jvm_calloc(insSize);
     jb_budget_alloc_sample_after_malloc(&jb_alloc_sample);
@@ -1559,6 +1562,7 @@ s32 instance_base_size() {
 
 Instance *instance_create(Runtime *runtime, JClass *clazz) {
     s32 insSize = instance_base_size() + clazz->field_instance_len;
+    jb_causal_alloc(runtime,0);
     JB_ALLOC_SAMPLE_SCOPE(JB_ALLOC_INSTANCE,insSize);
     Instance *ins = jvm_calloc(insSize);
     jb_budget_alloc_sample_after_malloc(&jb_alloc_sample);
@@ -2356,6 +2360,7 @@ Instance *build_stack_element(Runtime *runtime, Runtime *target) {
     }
 
     if (clazz) {
+        jb_causal_frame();
         ShortCut *shortcut = &runtime->jvm->shortcut;
         Instance *ins = instance_create(runtime, clazz);
         instance_hold_to_thread(ins, runtime);
@@ -2388,7 +2393,7 @@ Instance *build_stack_element(Runtime *runtime, Runtime *target) {
                 setFieldInt(ptr, getLineNumByIndex(target->method->converted_code, (s32) (target->pc - target->method->converted_code->code)));
             }
         }
-        if (target->parent && target->parent->parent) {
+        if (!jb_causal_shallow() && target->parent && target->parent->parent) {
             ptr = getInstanceFieldPtr(ins, shortcut->stacktrace_parent);
             if (ptr) {
                 Instance *parent = build_stack_element(runtime, target->parent);

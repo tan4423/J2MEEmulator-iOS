@@ -1,0 +1,29 @@
+name: JarBox startup causal V6
+on:
+  push:
+    branches: [jarbox-startup-causal-v6]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: sudo apt-get update && sudo apt-get install -y libsdl2-dev libcairo2-dev
+      - run: bash tools/desktop_lab/build.sh "$RUNNER_TEMP/lab"
+      - name: Causal stack trace ablation
+        run: |
+          set -o pipefail
+          python3 -I -c 'import sys,runpy,pathlib; p=pathlib.Path("tools/desktop_lab").resolve(); sys.path.append(str(p)); runpy.run_path(str(p/"startup_causal_bench.py"),run_name="__main__")' "$RUNNER_TEMP/lab" | tee "$RUNNER_TEMP/causal.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: startup-causal-result
+          path: ${{ runner.temp }}/causal.json
