@@ -3,7 +3,7 @@ import argparse,json,os,pathlib,re,statistics,tempfile
 from startup_class_bench import fixture,command,parse
 NAMES=set("other class_io class_parse class_prepare zip alloc image suspend sleep wait gc_request".split())
 def parse_budget(log):
-    roots={};groups={};samples={}
+    roots={};groups={};samples={};gc={}
     for line in log.splitlines():
         a=re.fullmatch(r"LAB_STARTUP_BUDGET phase=([34]) valid=([01]) wall_ns=(\d+) cpu_ns=(\d+)",line)
         if a:
@@ -15,18 +15,23 @@ def parse_budget(log):
             p,k,w,c,n=b.groups();g=groups.setdefault(int(p),{})
             if k in g:raise ValueError("duplicate bucket")
             g[k]={"wall_ns":int(w),"cpu_ns":int(c),"calls":int(n)}
+        gcm=re.fullmatch(r"LAB_STARTUP_GC_WORKER phase=([34]) cpu_ns=(\d+) cycles=(\d+)",line)
+        if gcm:
+            p,c,n=map(int,gcm.groups())
+            if p in gc:raise ValueError("duplicate GC worker snapshot")
+            gc[p]={"cpu_ns":c,"cycles":n}
         q=re.fullmatch(r"LAB_STARTUP_ALLOC_SAMPLE phase=([34]) period=(\d+) calls=(\d+) sampled_calls=(\d+) sample_wall_ns=(\d+) sample_cpu_ns=(\d+) estimated_wall_ns=(\d+) estimated_cpu_ns=(\d+)",line)
         if q:
             p,period,calls,sampled,sw,sc,ew,ec=map(int,q.groups())
             if p in samples or period!=128 or sampled>calls or (calls and not sampled):raise ValueError("invalid allocation sample")
             if ew!=(sw*calls//sampled if sampled else 0) or ec!=(sc*calls//sampled if sampled else 0):raise ValueError("invalid allocation estimate")
             samples[p]={"period":period,"calls":calls,"sampled_calls":sampled,"sample_wall_ns":sw,"sample_cpu_ns":sc,"estimated_wall_ns":ew,"estimated_cpu_ns":ec}
-    if set(roots)!={3,4} or set(groups)!=set(roots) or set(samples)!=set(roots):raise ValueError("missing budget")
+    if set(roots)!={3,4} or set(groups)!=set(roots) or set(samples)!=set(roots) or set(gc)!=set(roots):raise ValueError("missing budget")
     for p,r in roots.items():
         g=groups[p]
         if set(g)!=NAMES or any(sum(x[k] for x in g.values())!=r[k] for k in ("wall_ns","cpu_ns")):raise ValueError("nonexclusive accounting")
         if g["alloc"]["calls"]!=samples[p]["calls"] or g["alloc"]["wall_ns"] or g["alloc"]["cpu_ns"]:raise ValueError("allocation sample must remain nonexclusive")
-    return {str(p):dict(roots[p],buckets=groups[p],allocation_sample=samples[p]) for p in roots}
+    return {str(p):dict(roots[p],buckets=groups[p],allocation_sample=samples[p],gc_worker=gc[p]) for p in roots}
 
 def run(build,repeats=3):
     build=pathlib.Path(build).resolve()

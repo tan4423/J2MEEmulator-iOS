@@ -493,11 +493,13 @@ FN(startupPhase){
 #if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
     const char *budget=getenv("JARBOX_LAB_STARTUP_BUDGET");
     int budget_enabled=budget&&!strcmp(budget,"1");
-    if(budget_enabled&&(I(0)==3||I(0)==4))jb_budget_end(I(0));
+    JarBoxSession *s=r->jvm->session;
+    uint64_t gc_cpu=s?__atomic_load_n(&s->treo_state.gc_worker_cpu_ns,__ATOMIC_RELAXED):0;
+    uint64_t gc_cycles=s?__atomic_load_n(&s->treo_state.gc_worker_cycles,__ATOMIC_RELAXED):0;
+    if(budget_enabled&&(I(0)==3||I(0)==4))jb_budget_end(I(0),gc_cpu,gc_cycles);
 #endif
     fprintf(stderr,"LAB_STARTUP phase=%d ns=%lld\n",I(0),(long long)J(1));
 #if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
-    JarBoxSession *s=r->jvm->session;
     if(s)fprintf(stderr,"LAB_CLASS_STARTUP phase=%d parse_calls=%llu parse_wall_ns=%llu parse_cpu_ns=%llu prepare_calls=%llu prepare_wall_ns=%llu prepare_cpu_ns=%llu pool_cpu_ns=%llu optimize_cpu_ns=%llu prepared_candidates=%llu prepared_hits=%llu prepared_hit_bytes=%llu\n",I(0),
         (unsigned long long)__atomic_load_n(&s->lab_class_parse_calls,__ATOMIC_RELAXED),
         (unsigned long long)__atomic_load_n(&s->lab_class_parse_wall_ns,__ATOMIC_RELAXED),
@@ -510,7 +512,7 @@ FN(startupPhase){
         (unsigned long long)__atomic_load_n(&s->shared_prepared_candidates,__ATOMIC_RELAXED),
         (unsigned long long)__atomic_load_n(&s->shared_prepared_hits,__ATOMIC_RELAXED),
         (unsigned long long)__atomic_load_n(&s->shared_prepared_hit_bytes,__ATOMIC_RELAXED));
-    if(budget_enabled&&(I(0)==2||I(0)==3))jb_budget_begin();
+    if(budget_enabled&&(I(0)==2||I(0)==3))jb_budget_begin(gc_cpu,gc_cycles);
 #endif
     OK;
 }

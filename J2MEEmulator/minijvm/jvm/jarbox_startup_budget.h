@@ -14,6 +14,7 @@ typedef struct {
     uint64_t wall[JB_N],cpu[JB_N],calls[JB_N];
     uint64_t wall0,cpu0,last_wall,last_cpu;
     uint64_t alloc_calls,alloc_sampled_calls,alloc_sample_wall_ns,alloc_sample_cpu_ns;
+    uint64_t gc_cpu_start,gc_cycles_start;
     int active,current,depth,invalid;
 } JBStartupBudget;
 extern _Thread_local JBStartupBudget jb_startup_budget;
@@ -63,14 +64,14 @@ static inline void jb_budget_alloc_sample_leave(JBBudgetAllocSample *s) {
     b->alloc_sample_cpu_ns+=c-s->cpu0;
 }
 #define JB_ALLOC_SAMPLE_SCOPE JBBudgetAllocSample jb_alloc_sample __attribute__((cleanup(jb_budget_alloc_sample_leave)))=jb_budget_alloc_sample_begin()
-static inline void jb_budget_begin(void) {
+static inline void jb_budget_begin(uint64_t gc_cpu,uint64_t gc_cycles) {
     JBStartupBudget *b=&jb_startup_budget;
-    memset(b,0,sizeof *b);b->active=1;
+    memset(b,0,sizeof *b);b->active=1;b->gc_cpu_start=gc_cpu;b->gc_cycles_start=gc_cycles;
     b->wall0=b->last_wall=jb_budget_now(CLOCK_MONOTONIC);
     b->cpu0=b->last_cpu=jb_budget_now(CLOCK_THREAD_CPUTIME_ID);
     if(!b->wall0||!b->cpu0)b->invalid=1;
 }
-static inline void jb_budget_end(int phase) {
+static inline void jb_budget_end(int phase,uint64_t gc_cpu,uint64_t gc_cycles) {
     JBStartupBudget *b=&jb_startup_budget;
     if(!b->active)return;
     uint64_t w=jb_budget_now(CLOCK_MONOTONIC),c=jb_budget_now(CLOCK_THREAD_CPUTIME_ID);
@@ -89,6 +90,10 @@ static inline void jb_budget_end(int phase) {
         phase,(unsigned long long)JB_ALLOC_SAMPLE_PERIOD,(unsigned long long)b->alloc_calls,
         (unsigned long long)b->alloc_sampled_calls,(unsigned long long)b->alloc_sample_wall_ns,
         (unsigned long long)b->alloc_sample_cpu_ns,(unsigned long long)ew,(unsigned long long)ec);
+    if(gc_cpu<b->gc_cpu_start||gc_cycles<b->gc_cycles_start)b->invalid=1;
+    fprintf(stderr,"LAB_STARTUP_GC_WORKER phase=%d cpu_ns=%llu cycles=%llu\n",phase,
+        (unsigned long long)(gc_cpu>=b->gc_cpu_start?gc_cpu-b->gc_cpu_start:0),
+        (unsigned long long)(gc_cycles>=b->gc_cycles_start?gc_cycles-b->gc_cycles_start:0));
 }
 #define JB_BUDGET_SCOPE(kind) JBBudgetScope jb_budget_scope __attribute__((cleanup(jb_budget_leave)))=jb_budget_enter(kind)
 #else
