@@ -13,6 +13,10 @@
 #include "garbage.h"
 #include "jvm_util.h"
 #include "jarbox_startup_budget.h"
+#include "jarbox_startup_zipmeta_lab.h"
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+_Thread_local JBZipMetaLab jb_zipmeta_lab;
+#endif
 #include "socket_compat.h"
 #include "jarbox_net_lifecycle.h"
 #include "../utils/miniz_wrapper.h"
@@ -2023,6 +2027,11 @@ s32 org_mini_zip_ZipFile_getEntryIndex0(Runtime *runtime, JClass *clazz) {
     s32 ret = -1;
     if (zip_path_arr && name_arr) {
 
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+        if(jb_zipmeta_lab.active)++jb_zipmeta_lab.index_calls;
+        if(jb_zipmeta_enabled())ret=zip_classpath_get_file_index(zip_path_arr->arr_body,name_arr->arr_body);
+        else
+#endif
         ret = zip_get_file_index(zip_path_arr->arr_body, name_arr->arr_body);
 
     }
@@ -2040,6 +2049,11 @@ s32 org_mini_zip_ZipFile_getEntrySize0(Runtime *runtime, JClass *clazz) {
     s64 ret = -1;
     if (zip_path_arr && name_arr) {
 
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+        if(jb_zipmeta_lab.active)++jb_zipmeta_lab.size_calls;
+        if(jb_zipmeta_enabled())ret=zip_classpath_get_file_unzip_size(zip_path_arr->arr_body,name_arr->arr_body);
+        else
+#endif
         ret = zip_get_file_unzip_size(zip_path_arr->arr_body, name_arr->arr_body);
 
     }

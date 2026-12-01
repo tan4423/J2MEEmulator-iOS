@@ -123,6 +123,20 @@ int main(int argc, char **argv) {
     CHECK(zip_loadfile(jar, "large", &b) == 0 && b.wp == 1024);
     CHECK(b.buf[0] == 'x' && b.buf[1023] == 'x');
     int hit_kind = 99;
+    // Metadata lookup must not populate decoded data or negative byte cache.
+    CHECK(zip_classpath_get_file_index(jar,"a.class")==zip_get_file_index(jar,"a.class"));
+    CHECK(zip_classpath_get_file_index(jar,"/A.class")==zip_get_file_index(jar,"A.class"));
+    CHECK(zip_classpath_get_file_index(jar,"dup.class")==zip_get_file_index(jar,"dup.class"));
+    CHECK(zip_classpath_get_file_index(jar,"A.CLASS")==-1);
+    CHECK(zip_classpath_get_file_unzip_size(jar,"A.class")==5);
+    CHECK(zip_classpath_get_file_unzip_size(jar,"empty")==0);
+    CHECK(zip_classpath_get_file_unzip_size(jar,"A.CLASS")==-1);
+#if defined(__APPLE__) || defined(__linux__)
+    CHECK(!jarbox_classpath_data_count&&!jarbox_classpath_miss_count);
+    CHECK(pthread_mutex_lock(&jarbox_classpath_lock)==0);
+    CHECK(zip_classpath_get_file_unzip_size(jar,"A.class")==5);
+    CHECK(pthread_mutex_unlock(&jarbox_classpath_lock)==0);
+#endif
     // Cold byte read and cold absence are not reported as cache hits.
     CHECK(zip_classpath_loadfile_profiled(jar, "a.class", &b, &hit_kind) == 0 && hit_kind == 0);
     CHECK(zip_classpath_loadfile_profiled(jar, "A.CLASS", &b, &hit_kind) == -1 && hit_kind == 0);
@@ -298,6 +312,12 @@ int main(int argc, char **argv) {
     calls=q.calls;
     CHECK(zip_classpath_loadfile_alloc(jar,"large",allocate_probe,&q,&hit_kind,&hit_bytes)==-1 &&
           q.calls==calls+1 && q.size==JARBOX_CLASSPATH_DATA_MAX_ENTRY+1 && hit_kind==0);
+    // Metadata observes a replacement during a warm read and falls back.
+    replace_source=argv[3];replace_target=jar;replace_on_stat=stat_calls+2;
+    CHECK(zip_classpath_get_file_unzip_size(jar,"a.class")==7);
+    CHECK(!replace_on_stat);
+    CHECK(zip_classpath_get_file_index(jar,"A.CLASS")>=0);
+    CHECK(zip_classpath_get_file_index(jar,"A.class")==-1);
 #endif
     zip_classpath_cache_trim();
     free(b.buf);

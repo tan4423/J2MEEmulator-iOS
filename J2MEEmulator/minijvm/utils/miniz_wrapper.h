@@ -24,6 +24,8 @@ s32 zip_classpath_loadfile_profiled(const char *jarpath, const char *filename, B
 // still checks archive identity after extraction/cache copy.
 s32 zip_classpath_loadfile_stat(const char *jarpath, const char *filename, ByteBuf *buf, int *hit_kind, const struct stat *initial);
 #endif
+s32 zip_classpath_get_file_index(const char *jarpath,const char *filename);
+s64 zip_classpath_get_file_unzip_size(const char *jarpath,const char *filename);
 void zip_classpath_cache_trim(void);
 void zip_classpath_cache_invalidate(const char *jarpath);
 #if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB

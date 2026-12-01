@@ -21,6 +21,7 @@
 #include "jvm_util.h"
 #include "jarbox_startup_budget.h"
 #include "jarbox_startup_causal.h"
+#include "jarbox_startup_zipmeta_lab.h"
 #include "garbage.h"
 #include "arraylist.h"
 #include "mbedtls/sha256.h"
@@ -497,7 +498,7 @@ FN(startupPhase){
     JarBoxSession *s=r->jvm->session;
     uint64_t gc_cpu=s?__atomic_load_n(&s->treo_state.gc_worker_cpu_ns,__ATOMIC_RELAXED):0;
     uint64_t gc_cycles=s?__atomic_load_n(&s->treo_state.gc_worker_cycles,__ATOMIC_RELAXED):0;
-    if(I(0)==3)jb_causal_end();
+    if(I(0)==3){jb_causal_end();jb_zipmeta_end();}
     if(budget_enabled&&(I(0)==3||I(0)==4))jb_budget_end(I(0),gc_cpu,gc_cycles);
     if(budget_enabled&&I(0)==4)jb_budget_clock_calibrate();
 #endif
@@ -516,7 +517,7 @@ FN(startupPhase){
         (unsigned long long)__atomic_load_n(&s->shared_prepared_hits,__ATOMIC_RELAXED),
         (unsigned long long)__atomic_load_n(&s->shared_prepared_hit_bytes,__ATOMIC_RELAXED));
     if(budget_enabled&&(I(0)==2||I(0)==3))jb_budget_begin(gc_cpu,gc_cycles);
-    if(I(0)==2)jb_causal_begin();
+    if(I(0)==2){jb_causal_begin();jb_zipmeta_begin();}
 #endif
     OK;
 }

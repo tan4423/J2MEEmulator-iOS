@@ -393,6 +393,47 @@ void zip_classpath_cache_trim(void) {
     }
 }
 
+/* Caller owns the cache lock and has validated the file's admission size. */
+static JarBoxClasspathReader *jarbox_classpath_admit_locked(const char *jarpath, struct stat before) {
+    JarBoxClasspathReader *reader=NULL;
+    struct stat after;
+    for (unsigned n = 0; n < JARBOX_CLASSPATH_CACHE_SLOTS; ++n) {
+        JarBoxClasspathReader *candidate = &jarbox_classpath_cache[n];
+        if (candidate->path && strcmp(candidate->path, jarpath) == 0) {
+            if (jarbox_classpath_same_file(&candidate->identity, &before)) {
+                reader = candidate;
+            } else {
+                jarbox_classpath_close(candidate);
+            }
+            break;
+        }
+    }
+    if (!reader) {
+        reader = jarbox_classpath_victim();
+        jarbox_classpath_close(reader);
+        size_t len = strlen(jarpath) + 1;
+        char *copy = malloc(len);
+        if (!copy) return NULL;
+        memcpy(copy, jarpath, len);
+        if (!mz_zip_reader_init_file(&reader->archive, jarpath,
+                                    MZ_ZIP_FLAG_DO_NOT_SORT_CENTRAL_DIRECTORY)) {
+            free(copy);
+            memset(reader, 0, sizeof(*reader));
+            return NULL;
+        }
+        reader->path = copy;
+        reader->identity = before;
+        if (mz_zip_reader_get_num_files(&reader->archive) > 20000 ||
+            stat(jarpath, &after) != 0 || !jarbox_classpath_same_file(&before, &after)) {
+            jarbox_classpath_close(reader);
+            return NULL;
+        }
+        jarbox_name_index_build(&reader->names,&reader->archive);
+    }
+
+    return reader;
+}
+
 static s32 jarbox_classpath_read(const char *jarpath, const char *filename, ByteBuf *buf, int *hit_kind, const struct stat *initial, u32 limit, int allow_fallback) {
     if (hit_kind) *hit_kind = 0;
     if (!jarpath || !filename || !buf) return -1;
@@ -410,39 +451,8 @@ static s32 jarbox_classpath_read(const char *jarpath, const char *filename, Byte
         before.st_size <= 0 || before.st_size > JARBOX_CLASSPATH_CACHE_MAX_BYTES)
         goto done;
 
-    for (unsigned n = 0; n < JARBOX_CLASSPATH_CACHE_SLOTS; ++n) {
-        JarBoxClasspathReader *candidate = &jarbox_classpath_cache[n];
-        if (candidate->path && strcmp(candidate->path, jarpath) == 0) {
-            if (jarbox_classpath_same_file(&candidate->identity, &before)) {
-                reader = candidate;
-            } else {
-                jarbox_classpath_close(candidate);
-            }
-            break;
-        }
-    }
-    if (!reader) {
-        reader = jarbox_classpath_victim();
-        jarbox_classpath_close(reader);
-        size_t len = strlen(jarpath) + 1;
-        char *copy = malloc(len);
-        if (!copy) goto done;
-        memcpy(copy, jarpath, len);
-        if (!mz_zip_reader_init_file(&reader->archive, jarpath,
-                                    MZ_ZIP_FLAG_DO_NOT_SORT_CENTRAL_DIRECTORY)) {
-            free(copy);
-            memset(reader, 0, sizeof(*reader));
-            goto done;
-        }
-        reader->path = copy;
-        reader->identity = before;
-        if (mz_zip_reader_get_num_files(&reader->archive) > 20000 ||
-            stat(jarpath, &after) != 0 || !jarbox_classpath_same_file(&before, &after)) {
-            jarbox_classpath_close(reader);
-            goto done;
-        }
-        jarbox_name_index_build(&reader->names,&reader->archive);
-    }
+    reader=jarbox_classpath_admit_locked(jarpath,before);
+    if(!reader)goto done;
 
     // Cache hits avoid both the ZIP name lookup and decompression. A
     // private caller buffer is required because class parsing may mutate it.
@@ -494,6 +504,51 @@ done:
     jarbox_classpath_trim_locked();
     pthread_mutex_unlock(&jarbox_classpath_lock);
     return fallback ? (allow_fallback ? zip_loadfile(jarpath, filename, buf) : -1) : ret;
+}
+
+/* Query metadata without extraction or Java allocation. A verified absence
+ * is distinct from failure/lock contention, which uses the original reader.
+ * Only the desktop startup experiment routes Java calls here for now. */
+static int jarbox_classpath_metadata(const char *jarpath,const char *filename,s32 *index_out,s64 *size_out) {
+    if(!jarpath||!filename)return 0;
+    if(pthread_mutex_trylock(&jarbox_classpath_lock)!=0)return 0;
+    jarbox_classpath_trim_locked();
+    struct stat before,after;
+    int valid=0;
+    if(stat(jarpath,&before)!=0||!S_ISREG(before.st_mode)||before.st_size<=0||
+       before.st_size>JARBOX_CLASSPATH_CACHE_MAX_BYTES)goto done;
+    JarBoxClasspathReader *reader=jarbox_classpath_admit_locked(jarpath,before);
+    if(!reader)goto done;
+    const char *entry=filename[0]=='/'?filename+1:filename;
+    int index=jarbox_name_index_find(&reader->names,entry);
+    if(index==-2){
+        index=mz_zip_reader_locate_file(&reader->archive,entry,NULL,MZ_ZIP_FLAG_CASE_SENSITIVE);
+        if(index<0&&mz_zip_get_last_error(&reader->archive)!=MZ_ZIP_FILE_NOT_FOUND)goto done;
+    }
+    s64 size=-1;
+    if(index>=0){
+        mz_zip_archive_file_stat info={0};
+        if(!mz_zip_reader_file_stat(&reader->archive,(mz_uint)index,&info))goto done;
+        if(info.m_uncomp_size<=INT32_MAX)size=(s64)info.m_uncomp_size;
+    }
+    if(stat(jarpath,&after)!=0||!jarbox_classpath_same_file(&before,&after)){
+        jarbox_classpath_close(reader);
+        goto done;
+    }
+    *index_out=index;*size_out=size;
+    jarbox_classpath_touch(reader);valid=1;
+done:
+    jarbox_classpath_trim_locked();
+    pthread_mutex_unlock(&jarbox_classpath_lock);
+    return valid;
+}
+s32 zip_classpath_get_file_index(const char *jarpath,const char *filename) {
+    s32 index=-1;s64 size=-1;
+    return jarbox_classpath_metadata(jarpath,filename,&index,&size)?index:zip_get_file_index(jarpath,filename);
+}
+s64 zip_classpath_get_file_unzip_size(const char *jarpath,const char *filename) {
+    s32 index=-1;s64 size=-1;
+    return jarbox_classpath_metadata(jarpath,filename,&index,&size)?size:zip_get_file_unzip_size(jarpath,filename);
 }
 
 s32 zip_classpath_loadfile_stat(const char *jarpath, const char *filename, ByteBuf *buf, int *hit_kind, const struct stat *initial) {
@@ -549,6 +604,8 @@ s32 zip_classpath_loadfile_profiled(const char *jarpath, const char *filename, B
 #include "jarbox_startup_pack_lab.h"
 #endif
 #else
+s32 zip_classpath_get_file_index(const char *p,const char *n){return zip_get_file_index(p,n);}
+s64 zip_classpath_get_file_unzip_size(const char *p,const char *n){return zip_get_file_unzip_size(p,n);}
 void zip_classpath_cache_trim(void) {}
 void zip_classpath_cache_invalidate(const char *jarpath) { (void)jarpath; }
 s32 zip_classpath_loadfile_alloc(const char *jarpath, const char *filename,
