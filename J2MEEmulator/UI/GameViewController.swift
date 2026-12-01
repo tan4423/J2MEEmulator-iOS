@@ -193,7 +193,7 @@ class GameViewController: UIViewController {
     // Controls — created based on layoutMode
     private var joystickView: JoystickView?
     private var numpadView: NumpadView?
-    private enum PadMode { case directions, numbers, hidden }
+    enum PadMode { case directions, numbers, hidden }
     private var padMode: PadMode = .directions
     private var directionalPad: JarBoxDirectionalPad?
     private var portraitPanel: UIView?
@@ -211,6 +211,8 @@ class GameViewController: UIViewController {
         let running: Bool
     }
     private var renderedTabItems: [TabStripItem]?
+    private var tabStripButtons: [UIButton] = []
+    private var tabStripDots: [UIView] = []
     private let tabAddButton = UIButton(type: .system)
     private let tabRemoveButton = UIButton(type: .system)
     private let tabActions = UIStackView()
@@ -309,6 +311,7 @@ class GameViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
+        if let library = sessionLibrary { padMode = library.sharedPadMode(for: jarPath) }
 
         emulatorView.canvasWidth = canvasWidth
         emulatorView.canvasHeight = canvasHeight
@@ -338,12 +341,22 @@ class GameViewController: UIViewController {
             gameIdleTimerPreviouslyDisabled = UIApplication.shared.isIdleTimerDisabled
         }
         UIApplication.shared.isIdleTimerDisabled = true
+        if let library = sessionLibrary {
+            let shared = library.sharedPadMode(for: jarPath)
+            if padMode != shared {
+                padMode = shared
+                applyPadMode()
+            }
+        }
         if sessionLibrary != nil, libraryIsPresented {
             restoreManagedGameFocus()
         } else {
             startGame()
         }
         refreshGameTabStrip()
+        if let x = sessionLibrary?.sharedTabScrollOffset(for: jarPath) {
+            restoreTabScrollOffset(x)
+        }
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -460,26 +473,27 @@ class GameViewController: UIViewController {
         tabRemoveButton.isEnabled = tabs.count > 1 && cloneID != nil && ready
         tabAddButton.alpha = tabAddButton.isEnabled ? 1 : 0.35
         tabRemoveButton.alpha = tabRemoveButton.isEnabled ? 1 : 0.35
-        // Revalidate live owners and button readiness on every refresh.
-        // Retain existing controls when the ordered tab model is identical.
+        // A JAR's ordered identities are stable across ordinary focus and
+        // readiness changes. Rebuild only when that ordered set changes.
         let items = tabs.map { TabStripItem(id: $0.id, title: $0.title, running: $0.running) }
         guard renderedTabItems != items else { return }
+        let rebuild = renderedTabItems?.map { $0.id } != items.map { $0.id }
+        let previousOffset = renderedTabItems == nil ? library.sharedTabScrollOffset(for: jarPath) : gameTabScroll.contentOffset.x
         renderedTabItems = items
-        for child in gameTabStack.arrangedSubviews {
-            gameTabStack.removeArrangedSubview(child)
-            child.removeFromSuperview()
-        }
-        var selectedButton: UIButton?
-        for tab in tabs {
-            let selected = tab.id == cloneID
-            let button = UIButton(type: .system)
-            button.setTitle(tab.title, for: .normal)
-            button.setTitleColor(.white, for: .normal)
-            button.titleLabel?.font = .systemFont(ofSize: 13, weight: selected ? .semibold : .regular)
-            button.titleLabel?.lineBreakMode = .byTruncatingTail
-            button.contentEdgeInsets = UIEdgeInsets(top: 4, left: 14, bottom: 0, right: 14)
-            button.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-            if tab.running {
+        if rebuild {
+            for child in gameTabStack.arrangedSubviews {
+                gameTabStack.removeArrangedSubview(child)
+                child.removeFromSuperview()
+            }
+            tabStripButtons.removeAll(keepingCapacity: true)
+            tabStripDots.removeAll(keepingCapacity: true)
+            for tab in tabs {
+                let selected = tab.id == cloneID
+                let button = UIButton(type: .system)
+                button.setTitleColor(.white, for: .normal)
+                button.titleLabel?.font = .monospacedDigitSystemFont(ofSize: 13, weight: selected ? .semibold : .regular)
+                button.contentEdgeInsets = UIEdgeInsets(top: 4, left: 4, bottom: 0, right: 4)
+                button.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
                 let dot = UIView()
                 dot.backgroundColor = .systemGreen
                 dot.layer.cornerRadius = 3
@@ -490,28 +504,56 @@ class GameViewController: UIViewController {
                     dot.centerXAnchor.constraint(equalTo: button.centerXAnchor),
                     dot.centerYAnchor.constraint(equalTo: button.topAnchor),
                     dot.widthAnchor.constraint(equalToConstant: 6),
-                    dot.heightAnchor.constraint(equalToConstant: 6)
+                    dot.heightAnchor.constraint(equalToConstant: 6),
+                    button.widthAnchor.constraint(equalToConstant: 44)
                 ])
+                button.backgroundColor = UIColor(white: selected ? 0.30 : 0.13, alpha: 1)
+                button.layer.cornerRadius = 7
+                button.accessibilityTraits = selected ? [.button, .selected] : .button
+                // The displayed index may change; actions capture stable UUID.
+                button.addAction(UIAction { [weak self] _ in
+                    self?.switchGameTab(to: tab.id)
+                }, for: .touchUpInside)
+                gameTabStack.addArrangedSubview(button)
+                tabStripButtons.append(button)
+                tabStripDots.append(dot)
             }
-            button.backgroundColor = UIColor(white: selected ? 0.30 : 0.13, alpha: 1)
-            button.layer.cornerRadius = 7
-            button.accessibilityTraits = selected ? [.button, .selected] : .button
+        }
+        var selectedButton: UIButton?
+        for (index, tab) in tabs.enumerated() {
+            let button = tabStripButtons[index]
+            let selected = tab.id == cloneID
+            let position = String(index + 1)
+            if button.title(for: .normal) != position { button.setTitle(position, for: .normal) }
+            button.accessibilityLabel = tab.title
+            tabStripDots[index].isHidden = !tab.running
             button.accessibilityValue = selected ? "Đang chọn" : (tab.running ? "Đang chạy ẩn" : "Chưa mở")
-            NSLayoutConstraint.activate([
-                button.widthAnchor.constraint(greaterThanOrEqualToConstant: 72),
-                button.widthAnchor.constraint(lessThanOrEqualToConstant: 160)
-            ])
-            button.addAction(UIAction { [weak self] _ in
-                self?.switchGameTab(to: tab.id)
-            }, for: .touchUpInside)
-            gameTabStack.addArrangedSubview(button)
             if selected { selectedButton = button }
         }
-        view.layoutIfNeeded()
-        if let selectedButton {
-            gameTabScroll.scrollRectToVisible(gameTabScroll.convert(selectedButton.bounds, from: selectedButton),
-                                              animated: false)
+        if rebuild {
+            gameTabScroll.layoutIfNeeded()
+            if let previousOffset {
+                restoreTabScrollOffset(previousOffset)
+            } else if let selectedButton {
+                gameTabScroll.scrollRectToVisible(gameTabScroll.convert(selectedButton.bounds, from: selectedButton),
+                                                  animated: false)
+            }
         }
+    }
+
+    private func restoreTabScrollOffset(_ x: CGFloat) {
+        guard layoutMode == .portrait, x.isFinite else { return }
+        let limit = max(0, gameTabScroll.contentSize.width - gameTabScroll.bounds.width)
+        let target = min(max(0, x), limit)
+        if abs(gameTabScroll.contentOffset.x - target) > 0.5 {
+            gameTabScroll.setContentOffset(CGPoint(x: target, y: gameTabScroll.contentOffset.y), animated: false)
+        }
+    }
+
+    private func rememberTabScrollOffset() {
+        guard layoutMode == .portrait, isViewLoaded, !libraryIsPresented,
+              viewIfLoaded?.window != nil else { return }
+        sessionLibrary?.rememberTabScrollOffset(gameTabScroll.contentOffset.x, for: jarPath)
     }
 
     func gameTabStateDidChange() {
@@ -874,8 +916,10 @@ class GameViewController: UIViewController {
     }
 
     private func setPadMode(_ mode: PadMode) {
+        guard ownsVisibleGameSession(), padMode != mode else { return }
         cancelGameInput()
         padMode = mode
+        sessionLibrary?.rememberPadMode(mode, for: jarPath)
         applyPadMode()
     }
 
@@ -943,6 +987,7 @@ class GameViewController: UIViewController {
     private func dismissEndedGame() {
         guard !holdsNativeGameSession(), !endedTabDismissalInFlight else { return }
         endedTabDismissalInFlight = true
+        rememberTabScrollOffset()
         let library = sessionLibrary
         let path = jarPath
         let closing = cloneID
@@ -1383,6 +1428,7 @@ class GameViewController: UIViewController {
             showStuckSessionRecovery()
             return
         }
+        rememberTabScrollOffset()
         gameStopRequested = true
         JarBoxFlightRecorder.shared.event("stop_requested", token: gameSessionToken)
         tabAddButton.isEnabled = false
@@ -1657,6 +1703,7 @@ class GameViewController: UIViewController {
         // park before hiding the game's only visible destination.
         startParkedTreo()
         guard parkedTreoActive else { return }
+        rememberTabScrollOffset()
         finishStartupWatchdog()
 
         if let library = sessionLibrary {
@@ -1716,7 +1763,8 @@ class GameViewController: UIViewController {
             guard self.ownsLiveGameSession() else { return }
             // Select the exact previously parked VM before waking its Treo
             // state. Never create/reload a Java heap just to show a tab.
-            guard jvm_bridge_visible_session_token() == 0 else { return }
+            let visible = jvm_bridge_visible_session_token()
+            guard visible == 0 || visible == self.gameSessionToken else { return }
             bindGameFrameView(self.emulatorView, token: self.gameSessionToken)
             guard jvm_bridge_focus_session(self.gameSessionToken) != 0 else {
                 unbindGameFrameView(token: self.gameSessionToken)
@@ -1735,7 +1783,8 @@ class GameViewController: UIViewController {
     private func restoreManagedGameFocus() {
         // Publish only a weak token route while no other tab owns focus.
         // Native owner checks still reject every frame until focus succeeds.
-        let eligible = ownsLiveGameSession() && jvm_bridge_visible_session_token() == 0
+        let visible = jvm_bridge_visible_session_token()
+        let eligible = ownsLiveGameSession() && (visible == 0 || visible == gameSessionToken)
         if eligible { bindGameFrameView(self.emulatorView, token: gameSessionToken) }
         guard eligible, jvm_bridge_focus_session(self.gameSessionToken) != 0 else {
             if eligible { unbindGameFrameView(token: gameSessionToken) }
