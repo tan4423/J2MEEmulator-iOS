@@ -5,6 +5,7 @@
  */
 #include "jvm.h"
 #include "jvm_util.h"
+#include "jarbox_startup_causal.h"
 #include "garbage.h"
 #include "jit.h"
 
@@ -330,6 +331,8 @@ void class_clinit(JClass *clazz, Runtime *runtime) {
         // entire external dependency graph just to initialize one class.
         // Keep eager linking when the optional native JIT is explicitly on.
         const int defer_external = !treo_game_jit_is_enabled();
+#elif defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+        const int defer_external = jb_loader_lazy();
 #else
         const int defer_external = 0;
 #endif

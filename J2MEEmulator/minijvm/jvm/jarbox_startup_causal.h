@@ -12,10 +12,28 @@ enum { JB_CAUSAL_SLOTS=128, JB_CAUSAL_NAME=192 };
 typedef struct { uint64_t count; unsigned len; unsigned char key[JB_CAUSAL_NAME]; } JBCausalSite;
 typedef struct {
     int active,shallow;
+    uint64_t loader_native_hits,loader_fallbacks;
     uint64_t objects,arrays,requests,frames,alloc_samples,alloc_omitted,trace_samples,trace_omitted;
     JBCausalSite allocations[JB_CAUSAL_SLOTS],traces[JB_CAUSAL_SLOTS];
 } JBCausal;
 extern _Thread_local JBCausal jb_causal;
+/* Process-fixed experiment flags; no effect in iOS. */
+static inline int jb_loader_lazy(void) {
+    static _Thread_local int mode=-1;
+    if(mode<0){const char *s=getenv("JARBOX_LAB_LOADER");mode=s&&(!strcmp(s,"lazy")||!strcmp(s,"direct_lazy"));}
+    return mode;
+}
+static inline int jb_loader_direct(void) {
+    static _Thread_local int mode=-1;
+    if(mode<0){const char *s=getenv("JARBOX_LAB_LOADER");mode=s&&(!strcmp(s,"direct")||!strcmp(s,"direct_lazy"));}
+    return mode;
+}
+static inline void jb_loader_native_hit(Instance *loader) {
+    if(jb_causal.active&&loader)++jb_causal.loader_native_hits;
+}
+static inline void jb_loader_fallback(void) {
+    if(jb_causal.active)++jb_causal.loader_fallbacks;
+}
 static inline int jb_causal_library(const Utf8String *n) {
     if(!n||!n->data)return 1;
     static const char *prefixes[]={"java/","javax/","com/sun/","org/mini/"};
@@ -97,11 +115,14 @@ static inline void jb_causal_end(void) {
     fprintf(stderr,"LAB_CAUSAL mode=%s objects=%llu arrays=%llu requests=%llu frames=%llu\n",
         jb_causal.shallow?"shallow":"full",(unsigned long long)jb_causal.objects,
         (unsigned long long)jb_causal.arrays,(unsigned long long)jb_causal.requests,(unsigned long long)jb_causal.frames);
+    fprintf(stderr,"LAB_LOADER lazy=%d direct=%d native_hits=%llu fallbacks=%llu\n",jb_loader_lazy(),jb_loader_direct(),(unsigned long long)jb_causal.loader_native_hits,(unsigned long long)jb_causal.loader_fallbacks);
     jb_causal_dump_sites("alloc",jb_causal.allocations,jb_causal.alloc_samples,jb_causal.alloc_omitted);
     jb_causal_dump_sites("trace",jb_causal.traces,jb_causal.trace_samples,jb_causal.trace_omitted);
 }
 #else
 #define jb_causal_alloc(r,a) ((void)0)
+#define jb_loader_native_hit(loader) ((void)0)
+#define jb_loader_fallback() ((void)0)
 #define jb_causal_trace(r) ((void)0)
 #define jb_causal_frame() ((void)0)
 #define jb_causal_shallow() (0)

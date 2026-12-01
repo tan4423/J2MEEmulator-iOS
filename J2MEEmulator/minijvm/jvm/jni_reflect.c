@@ -5,6 +5,7 @@
 #include "jvm.h"
 #include "garbage.h"
 #include "jvm_util.h"
+#include "jarbox_startup_causal.h"
 
 
 #ifdef __cplusplus
@@ -570,7 +571,19 @@ s32 org_mini_vm_RefNative_initNativeClassLoader(Runtime *runtime, JClass *clazz)
     PeerClassLoader *cloader = classloader_create(jvm);
     cloader->jloader = jloader;
     cloader->parent = parent;
-
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+    // Diagnostic ablation only. Mirror the standard app loader's local
+    // archive list into its native peer. Custom loaders remain unchanged.
+    // This intentionally tests an alternate delegation order; not a
+    // production implementation. Native misses still use the Java path.
+    if(jb_loader_direct() && jloader && jloader->mb.clazz &&
+       utf8_equals_c(jloader->mb.clazz->name,"sun/misc/Launcher$AppClassLoader")) {
+        Utf8String *key=utf8_create_c(STR_VM_JAVA_CLASS_PATH);
+        Utf8String *cp=key?hashtable_get(jvm->sys_prop,key):NULL;
+        if(cp)classloader_add_jar_path(cloader,cp);
+        if(key)utf8_destroy(key);
+    }
+#endif
     classloaders_add(jvm, cloader);
 
 

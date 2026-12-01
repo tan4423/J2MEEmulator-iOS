@@ -14,6 +14,7 @@
 #include "jvm.h"
 #include "jvm_util.h"
 #include "jarbox_startup_budget.h"
+#include "jarbox_startup_causal.h"
 #include "garbage.h"
 #include "jit.h"
 #include "jarbox_int_leaf.h"
@@ -2365,10 +2366,12 @@ JClass *load_class(Instance *jloader, Utf8String *pClassName, Runtime *runtime) 
             bytebuf = load_file_from_classpath(pcl, clsName);
         }
         if (bytebuf != NULL) {
+            jb_loader_native_hit(jloader);
             tmpclazz = class_parse(jloader, bytebuf, runtime);
             bytebuf_destroy(bytebuf);
         } else if (jloader) { //using appclassloader load
             if (jvm->shortcut.launcher_loadClass) {
+                jb_loader_fallback();
 //                if (utf8_equals_c(pClassName, "test/AppManagerTest")) {
 //                    int debug = 1;
 //                }
