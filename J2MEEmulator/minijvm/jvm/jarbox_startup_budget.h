@@ -120,6 +120,7 @@ static inline void jb_budget_end(int phase,uint64_t gc_cpu,uint64_t gc_cycles) {
 #define JB_BUDGET_SCOPE(kind) JBBudgetScope jb_budget_scope __attribute__((cleanup(jb_budget_leave)))=jb_budget_enter(kind)
 #else
 #define JB_BUDGET_SCOPE(kind) ((void)0)
+enum { JB_ALLOC_INSTANCE, JB_ALLOC_ARRAY, JB_ALLOC_KIND_N };
 typedef struct {int enabled,kind,stage;unsigned long long wall0,cpu0;} JBBudgetAllocSample;
 #define JB_ALLOC_SAMPLE_SCOPE(kind,bytes) JBBudgetAllocSample jb_alloc_sample={0,kind,0,0,0}
 #define jb_budget_alloc_sample_after_malloc(sample) ((void)0)
