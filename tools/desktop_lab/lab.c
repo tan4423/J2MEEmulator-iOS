@@ -651,9 +651,16 @@ static void sample_vm_gc(MiniJVM *vm){
     if(sample)atomic_store(&gc_heap_sample,sample-1);
 }
 static int startup_reuse_fixture;
+static const char *startup_pack_path;
+static int startup_pack_write;
 static void run_vm_once(const char *private_save){
     uint64_t begin=ns(CLOCK_MONOTONIC);
     rc=1;
+    if(startup_pack_path&&!startup_pack_write){
+        uint64_t t=ns(CLOCK_MONOTONIC);
+        int count=zip_classpath_cache_pack_load(game_path,startup_pack_path);
+        fprintf(stderr,"LAB_PACK load count=%d ns=%llu\n",count,(unsigned long long)(ns(CLOCK_MONOTONIC)-t));
+    }
     MiniJVM *vm=jvm_create(); if(!vm)goto done;
     if(!jarbox_native_heap_register_vm(vm)){
         jarbox_session_begin_stop(vm->session);(void)jarbox_session_mark_dead(vm->session);
@@ -686,7 +693,7 @@ static void run_vm_once(const char *private_save){
         pthread_mutex_lock(&vm_lock);active_vm=vm;pthread_mutex_unlock(&vm_lock);
         ArrayList *args=arraylist_create(0);arraylist_push_back(args,game_path);
         rc=call_main(vm,"javax/microedition/shell/MIDletRunner",args);arraylist_destroy(args);
-        if(startup_reuse_fixture) {
+        if(startup_reuse_fixture||startup_pack_path) {
             fflush(stdout); // keep Java oracle before this leg's end marker
             JarBoxSession *s=vm->session;
             fprintf(stderr,"LAB_REUSE_RESULT ns=%llu rc=%d zip_hits=%llu zip_probes=%llu prepared_hits=%llu prepared_candidates=%llu\n",
@@ -695,6 +702,11 @@ static void run_vm_once(const char *private_save){
                 (unsigned long long)__atomic_load_n(&s->shared_zip_probes,__ATOMIC_RELAXED),
                 (unsigned long long)__atomic_load_n(&s->shared_prepared_hits,__ATOMIC_RELAXED),
                 (unsigned long long)__atomic_load_n(&s->shared_prepared_candidates,__ATOMIC_RELAXED));
+        }
+        if(startup_pack_path&&startup_pack_write&&!rc&&!atomic_load(&failed)){
+            uint64_t t=ns(CLOCK_MONOTONIC);
+            int count=zip_classpath_cache_pack_save(game_path,startup_pack_path);
+            fprintf(stderr,"LAB_PACK save count=%d ns=%llu\n",count,(unsigned long long)(ns(CLOCK_MONOTONIC)-t));
         }
         pthread_mutex_lock(&vm_lock);
         sample_vm_gc(vm);
@@ -819,7 +831,16 @@ int main(int argc,char**argv){
     if(startup_reuse_fixture&&(!fixture_ui||trace_graph||logic_mode||
        getenv("JARBOX_LAB_TEST_CONTROL")||getenv("JARBOX_LAB_TEST_SINK")||
        getenv("JARBOX_LAB_TEST_PORT")))return 2;
-    if(startup_reuse_fixture)setvbuf(stdout,NULL,_IONBF,0);
+    startup_pack_path=getenv("JARBOX_LAB_STARTUP_PACK");
+    if(startup_pack_path){
+        const char *mode=getenv("JARBOX_LAB_STARTUP_PACK_MODE");
+        if(!fixture_ui||startup_reuse_fixture||trace_graph||logic_mode||!mode||
+           (strcmp(mode,"read")&&strcmp(mode,"write"))||
+           getenv("JARBOX_LAB_TEST_CONTROL")||getenv("JARBOX_LAB_TEST_SINK")||
+           getenv("JARBOX_LAB_TEST_PORT"))return 2;
+        startup_pack_write=!strcmp(mode,"write");
+    }
+    if(startup_reuse_fixture||startup_pack_path)setvbuf(stdout,NULL,_IONBF,0);
     sink_fixture=fixture_ui&&getenv("JARBOX_LAB_TEST_SINK")!=NULL;
     sink_admitted=sink_fixture||nick_archive(game_path);
     map_fixture=sink_fixture&&getenv("JARBOX_LAB_TEST_MAP")&&strcmp(getenv("JARBOX_LAB_TEST_MAP"),"1")==0;

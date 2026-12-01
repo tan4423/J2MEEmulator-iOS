@@ -26,6 +26,12 @@ s32 zip_classpath_loadfile_stat(const char *jarpath, const char *filename, ByteB
 #endif
 void zip_classpath_cache_trim(void);
 void zip_classpath_cache_invalidate(const char *jarpath);
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+/* Experimental raw entry persistence: only the isolated desktop fixture.
+ * Return positive entry count on success, -1 for unavailable/invalid. */
+int zip_classpath_cache_pack_save(const char *jarpath, const char *packpath);
+int zip_classpath_cache_pack_load(const char *jarpath, const char *packpath);
+#endif
 // Bounded native staging, Java allocation after releasing the cache lock.
 s32 zip_classpath_loadfile_alloc(const char *jarpath, const char *filename,
                                 void *(*allocate)(s32, void *), void *context,

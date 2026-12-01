@@ -545,6 +545,9 @@ void zip_classpath_cache_invalidate(const char *jarpath) {
 s32 zip_classpath_loadfile_profiled(const char *jarpath, const char *filename, ByteBuf *buf, int *hit_kind) {
     return zip_classpath_loadfile_stat(jarpath, filename, buf, hit_kind, NULL);
 }
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+#include "jarbox_startup_pack_lab.h"
+#endif
 #else
 void zip_classpath_cache_trim(void) {}
 void zip_classpath_cache_invalidate(const char *jarpath) { (void)jarpath; }
