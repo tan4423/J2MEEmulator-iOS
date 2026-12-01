@@ -1,0 +1,43 @@
+name: JarBox startup loader bytecode audit
+on:
+  push:
+    branches: [jarbox-startup-loader-audit]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Audit actual bundled runtime classloader bytecode
+        run: |
+          set -euo pipefail
+          rt=J2MEEmulator/Resources/jars/minijvm_rt.jar
+          sha256sum "$rt"
+          javap -classpath "$rt" -c -p 'sun.misc.Launcher' 'sun.misc.Launcher$AppClassLoader' 'sun.misc.Launcher$ExtClassLoader' java.lang.ClassLoader > "$RUNNER_TEMP/loader.txt"
+          cat "$RUNNER_TEMP/loader.txt"
+      - name: Inventory archive overlap
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          from collections import Counter
+          root=Path("J2MEEmulator/Resources/jars")
+          def names(path):
+              with ZipFile(path) as z: return Counter(x.filename for x in z.infolist() if x.filename.endswith(".class"))
+          rt=names(root/"minijvm_rt.jar")
+          api=names(root/"j2me_api.jar")
+          overlap=sorted(rt.keys()&api.keys())
+          print("runtime_classes",len(rt),"api_classes",len(api),"overlap",len(overlap))
+          for name in overlap:print(name)
+          print("duplicate_runtime_entries",sum(n>1 for n in rt.values()))
+          print("duplicate_api_entries",sum(n>1 for n in api.values()))
+          PY
