@@ -2060,6 +2060,8 @@ typedef struct {
 
 static void *jarbox_zip_allocate_java_array(s32 size, void *context) {
     JarBoxZipArray *read = context;
+    // The VM allocation uses a signed 32-bit total including the header.
+    if (size < 0 || size > INT32_MAX - instance_base_size()) return NULL;
     Instance *arr = jarray_create_by_type_index(read->runtime, size, DATATYPE_BYTE);
     if (!arr) return NULL;
     // Keep the Java array alive until extraction completes and the result
