@@ -531,7 +531,7 @@ class GameViewController: UIViewController {
             if selected { selectedButton = button }
         }
         if rebuild {
-            gameTabScroll.layoutIfNeeded()
+            view.layoutIfNeeded()
             if let previousOffset {
                 restoreTabScrollOffset(previousOffset)
             } else if let selectedButton {
