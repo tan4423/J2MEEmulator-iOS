@@ -13,6 +13,7 @@
 #include "../utils/miniz_wrapper.h"
 #include "jvm.h"
 #include "jvm_util.h"
+#include "jarbox_startup_budget.h"
 #include "garbage.h"
 #include "jit.h"
 #include "jarbox_int_leaf.h"
@@ -2256,7 +2257,11 @@ JClass *class_parse(Instance *loader, ByteBuf *bytebuf, Runtime *runtime) {
         uint64_t wall0 = jarbox_class_profile_clock(CLOCK_MONOTONIC);
         uint64_t cpu0 = jarbox_class_profile_clock(CLOCK_THREAD_CPUTIME_ID);
 #endif
-        s32 iret = tmp_for_del->_load_class_from_bytes(tmp_for_del, bytebuf);//load file
+        s32 iret;
+        {
+            JB_BUDGET_SCOPE(JB_CLASS_PARSE);
+            iret = tmp_for_del->_load_class_from_bytes(tmp_for_del, bytebuf);
+        }
 #if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
         jarbox_class_profile_session = previous_class_session;
         if (jvm->session) {
@@ -2286,7 +2291,10 @@ JClass *class_parse(Instance *loader, ByteBuf *bytebuf, Runtime *runtime) {
                 wall0 = jarbox_class_profile_clock(CLOCK_MONOTONIC);
                 cpu0 = jarbox_class_profile_clock(CLOCK_THREAD_CPUTIME_ID);
 #endif
-                class_prepar(loader, tmpclazz, runtime);
+                {
+                    JB_BUDGET_SCOPE(JB_CLASS_PREPARE);
+                    class_prepar(loader, tmpclazz, runtime);
+                }
 #if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
                 if (jvm->session) {
                     jarbox_class_profile_add(&jvm->session->lab_class_prepare_cpu_ns, cpu0, CLOCK_THREAD_CPUTIME_ID);
@@ -2352,7 +2360,10 @@ JClass *load_class(Instance *jloader, Utf8String *pClassName, Runtime *runtime) 
 
 
         utf8_append_c(clsName, ".class");
-        bytebuf = load_file_from_classpath(pcl, clsName);//load class from classloader
+        {
+            JB_BUDGET_SCOPE(JB_CLASS_IO);
+            bytebuf = load_file_from_classpath(pcl, clsName);
+        }
         if (bytebuf != NULL) {
             tmpclazz = class_parse(jloader, bytebuf, runtime);
             bytebuf_destroy(bytebuf);

@@ -10,6 +10,7 @@
 
 #include "../utils/miniz_wrapper.h"
 #include "jvm_util.h"
+#include "jarbox_startup_budget.h"
 #include <stdint.h>
 #include <stdatomic.h>
 #include <time.h>
@@ -29,6 +30,9 @@
 
 //==================================================================================
 
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+_Thread_local JBStartupBudget jb_startup_budget;
+#endif
 static FILE *logfile = NULL;
 static s64 last_flush = 0;
 static _Atomic s64 nano_sec_start_at = 0;
@@ -1237,6 +1241,7 @@ s32 jthread_resume(Runtime *runtime) {
 }
 
 s32 jthread_waitTime(MemoryBlock *mb, Runtime *runtime, s64 waitms) {
+    JB_BUDGET_SCOPE(JB_WAIT);
     if (mb == NULL)return -1;
     if (!mb->thread_lock) jthreadlock_create(runtime, mb);
     ThreadLock *lock = mb->thread_lock;
@@ -1332,6 +1337,7 @@ s32 jthread_wakeup(Runtime *runtime) {
 #endif
 
 s32 jthread_sleep(Runtime *runtime, s64 ms) {
+    JB_BUDGET_SCOPE(JB_SLEEP);
     static const s64 PERIOD = 500;
     jthread_block_enter(runtime);
     u8 thread_status = runtime->thrd_info->thread_status;
@@ -1389,6 +1395,7 @@ s32 check_suspend_and_pause(Runtime *runtime) {
     JavaThreadInfo *threadInfo = runtime->thrd_info;
     MiniJVM *jvm = runtime->jvm;
     if (threadInfo->suspend_count && !threadInfo->no_pause) {
+        JB_BUDGET_SCOPE(JB_SUSPEND);
         vm_share_lock(jvm);
         threadInfo->is_suspend = 1;
         vm_share_notifyall(jvm);
@@ -1410,6 +1417,7 @@ s32 check_suspend_and_pause(Runtime *runtime) {
 
 //===============================    实例化数组  ==================================
 Instance *jarray_create_by_class(Runtime *runtime, s32 count, JClass *clazz) {
+    JB_BUDGET_SCOPE(JB_ALLOC);
     if (count < 0)return NULL;
     s32 typeIdx = clazz->mb.arr_type_index;
     s32 width = DATA_TYPE_BYTES[typeIdx];
@@ -1548,6 +1556,7 @@ s32 instance_base_size() {
 }
 
 Instance *instance_create(Runtime *runtime, JClass *clazz) {
+    JB_BUDGET_SCOPE(JB_ALLOC);
     s32 insSize = instance_base_size() + clazz->field_instance_len;
     Instance *ins = jvm_calloc(insSize);
     ins->mb.type = MEM_TYPE_INS;

@@ -19,6 +19,7 @@
 #include "miniz_wrapper.h"
 #include "jvm.h"
 #include "jvm_util.h"
+#include "jarbox_startup_budget.h"
 #include "garbage.h"
 #include "arraylist.h"
 #include "mbedtls/sha256.h"
@@ -358,13 +359,14 @@ static void blit(Surface *dst,cairo_surface_t *src,int w,int h,double x,double y
 }
 FN(createContext){LOCK;s64 id=create(I(0),I(1),0);UNLOCK;PJ(id);OK;}
 FN(destroyContext){LOCK;Surface *s=get(J(0));if(s&&!s->image)drop(J(0));UNLOCK;OK;}
-FN(createMutableImage){LOCK;s64 id=create(I(0),I(1),1);UNLOCK;PJ(id);OK;}
+FN(createMutableImage){JB_BUDGET_SCOPE(JB_IMAGE);LOCK;s64 id=create(I(0),I(1),1);UNLOCK;PJ(id);OK;}
 typedef struct {const unsigned char *p;size_t left;} Png;
 static cairo_status_t png_read(void *v,unsigned char *out,unsigned n){
     Png *p=v;if(n>p->left)return CAIRO_STATUS_READ_ERROR;
     memcpy(out,p->p,n);p->p+=n;p->left-=n;return CAIRO_STATUS_SUCCESS;
 }
 FN(createImageFromData){
+    JB_BUDGET_SCOPE(JB_IMAGE);
     Instance *a=R(0);int off=I(1),len=I(2);s64 id=0;
     if(array_ok(a,DATATYPE_BYTE)&&off>=0&&len>=24&&off<=a->arr_length&&len<=a->arr_length-off){
         const unsigned char *p=(unsigned char*)a->arr_body+off;
@@ -488,6 +490,11 @@ FN(pollInputEvent){
 }
 FN(netTraceStage){int stage=I(0);if(stage>=0&&stage<32)atomic_fetch_add(&net_stages[stage],1);OK;}
 FN(startupPhase){
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+    const char *budget=getenv("JARBOX_LAB_STARTUP_BUDGET");
+    int budget_enabled=budget&&!strcmp(budget,"1");
+    if(budget_enabled&&(I(0)==3||I(0)==4))jb_budget_end(I(0));
+#endif
     fprintf(stderr,"LAB_STARTUP phase=%d ns=%lld\n",I(0),(long long)J(1));
 #if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
     JarBoxSession *s=r->jvm->session;
@@ -503,6 +510,7 @@ FN(startupPhase){
         (unsigned long long)__atomic_load_n(&s->shared_prepared_candidates,__ATOMIC_RELAXED),
         (unsigned long long)__atomic_load_n(&s->shared_prepared_hits,__ATOMIC_RELAXED),
         (unsigned long long)__atomic_load_n(&s->shared_prepared_hit_bytes,__ATOMIC_RELAXED));
+    if(budget_enabled&&(I(0)==2||I(0)==3))jb_budget_begin();
 #endif
     OK;
 }

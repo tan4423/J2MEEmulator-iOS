@@ -12,6 +12,7 @@
 #endif
 #include "garbage.h"
 #include "jvm_util.h"
+#include "jarbox_startup_budget.h"
 #include "socket_compat.h"
 #include "jarbox_net_lifecycle.h"
 #include "../utils/miniz_wrapper.h"
@@ -2070,6 +2071,7 @@ static void *jarbox_zip_allocate_java_array(s32 size, void *context) {
 }
 
 s32 org_mini_zip_ZipFile_getEntry0(Runtime *runtime, JClass *clazz) {
+    JB_BUDGET_SCOPE(JB_ZIP);
     Instance *zip_path_arr = localvar_getRefer(runtime->localvar, 0);
     Instance *name_arr = localvar_getRefer(runtime->localvar, 1);
     JarBoxZipArray read = { .runtime = runtime };

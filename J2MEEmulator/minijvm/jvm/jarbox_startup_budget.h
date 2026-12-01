@@ -1,0 +1,68 @@
+#ifndef JARBOX_STARTUP_BUDGET_H
+#define JARBOX_STARTUP_BUDGET_H
+/* Diagnostic-only, enabled by the desktop MIDlet phase callback on its
+ * owning thread. Nested scopes charge only the innermost category. No
+ * pointer is retained, no per-event logging, no iOS code generation. */
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+enum { JB_OTHER, JB_CLASS_IO, JB_CLASS_PARSE, JB_CLASS_PREPARE, JB_ZIP,
+       JB_ALLOC, JB_IMAGE, JB_SUSPEND, JB_SLEEP, JB_WAIT, JB_GC_REQUEST, JB_N };
+typedef struct {
+    uint64_t wall[JB_N],cpu[JB_N],calls[JB_N];
+    uint64_t wall0,cpu0,last_wall,last_cpu;
+    int active,current,depth,invalid;
+} JBStartupBudget;
+extern _Thread_local JBStartupBudget jb_startup_budget;
+static inline uint64_t jb_budget_now(clockid_t clock) {
+    struct timespec t;
+    return clock_gettime(clock,&t)==0 ?
+        (uint64_t)t.tv_sec*UINT64_C(1000000000)+(uint64_t)t.tv_nsec : 0;
+}
+static inline void jb_budget_charge(JBStartupBudget *b,uint64_t w,uint64_t c) {
+    if(!w||!c||w<b->last_wall||c<b->last_cpu){b->invalid=1;return;}
+    b->wall[b->current]+=w-b->last_wall;
+    b->cpu[b->current]+=c-b->last_cpu;
+    b->last_wall=w;b->last_cpu=c;
+}
+typedef struct {int enabled,previous;} JBBudgetScope;
+static inline JBBudgetScope jb_budget_enter(int kind) {
+    JBStartupBudget *b=&jb_startup_budget;
+    if(!b->active)return (JBBudgetScope){0,0};
+    JBBudgetScope s={1,b->current};
+    jb_budget_charge(b,jb_budget_now(CLOCK_MONOTONIC),jb_budget_now(CLOCK_THREAD_CPUTIME_ID));
+    b->current=kind;++b->depth;++b->calls[kind];return s;
+}
+static inline void jb_budget_leave(JBBudgetScope *s) {
+    if(!s->enabled)return;
+    JBStartupBudget *b=&jb_startup_budget;
+    jb_budget_charge(b,jb_budget_now(CLOCK_MONOTONIC),jb_budget_now(CLOCK_THREAD_CPUTIME_ID));
+    b->current=s->previous;--b->depth;
+}
+static inline void jb_budget_begin(void) {
+    JBStartupBudget *b=&jb_startup_budget;
+    memset(b,0,sizeof *b);b->active=1;
+    b->wall0=b->last_wall=jb_budget_now(CLOCK_MONOTONIC);
+    b->cpu0=b->last_cpu=jb_budget_now(CLOCK_THREAD_CPUTIME_ID);
+    if(!b->wall0||!b->cpu0)b->invalid=1;
+}
+static inline void jb_budget_end(int phase) {
+    JBStartupBudget *b=&jb_startup_budget;
+    if(!b->active)return;
+    uint64_t w=jb_budget_now(CLOCK_MONOTONIC),c=jb_budget_now(CLOCK_THREAD_CPUTIME_ID);
+    jb_budget_charge(b,w,c);b->active=0;
+    static const char *names[JB_N]={"other","class_io","class_parse","class_prepare","zip","alloc","image","suspend","sleep","wait","gc_request"};
+    fprintf(stderr,"LAB_STARTUP_BUDGET phase=%d valid=%d wall_ns=%llu cpu_ns=%llu\n",phase,
+        !b->invalid&&!b->depth&&b->current==JB_OTHER,
+        (unsigned long long)(w>=b->wall0?w-b->wall0:0),(unsigned long long)(c>=b->cpu0?c-b->cpu0:0));
+    for(int i=0;i<JB_N;i++)
+        fprintf(stderr,"LAB_STARTUP_BUCKET phase=%d name=%s wall_ns=%llu cpu_ns=%llu calls=%llu\n",phase,names[i],
+            (unsigned long long)b->wall[i],(unsigned long long)b->cpu[i],(unsigned long long)b->calls[i]);
+}
+#define JB_BUDGET_SCOPE(kind) JBBudgetScope jb_budget_scope __attribute__((cleanup(jb_budget_leave)))=jb_budget_enter(kind)
+#else
+#define JB_BUDGET_SCOPE(kind) ((void)0)
+#endif
+#endif

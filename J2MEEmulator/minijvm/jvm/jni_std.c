@@ -4,6 +4,7 @@
 #include <time.h>
 #include "garbage.h"
 #include "jvm_util.h"
+#include "jarbox_startup_budget.h"
 #include <math.h>
 #if defined(TREO_IOS_GAME_JIT) && __JVM_OS_IOS__
 #include "../../NativeBridge/jvm_bridge.h"
@@ -721,6 +722,7 @@ s32 java_lang_Runtime_totalMemory(Runtime *runtime, JClass *clazz) {
 }
 
 s32 java_lang_Runtime_gc(Runtime *runtime, JClass *clazz) {
+    JB_BUDGET_SCOPE(JB_GC_REQUEST);
 
     runtime->jvm->collector->lastgc = 0;//active gc now
 
