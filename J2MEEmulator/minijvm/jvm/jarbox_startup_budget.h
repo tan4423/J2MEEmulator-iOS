@@ -93,5 +93,6 @@ static inline void jb_budget_end(int phase) {
 #define JB_BUDGET_SCOPE(kind) JBBudgetScope jb_budget_scope __attribute__((cleanup(jb_budget_leave)))=jb_budget_enter(kind)
 #else
 #define JB_BUDGET_SCOPE(kind) ((void)0)
+#define JB_ALLOC_SAMPLE_SCOPE ((void)0)
 #endif
 #endif
