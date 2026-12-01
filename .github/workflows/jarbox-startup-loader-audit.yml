@@ -22,7 +22,10 @@ jobs:
           set -euo pipefail
           rt=J2MEEmulator/Resources/jars/minijvm_rt.jar
           sha256sum "$rt"
-          javap -classpath "$rt" -c -p 'sun.misc.Launcher' 'sun.misc.Launcher$AppClassLoader' 'sun.misc.Launcher$ExtClassLoader' java.lang.ClassLoader > "$RUNNER_TEMP/loader.txt"
+          mkdir "$RUNNER_TEMP/classes"
+          rt="$(realpath "$rt")"
+          (cd "$RUNNER_TEMP/classes"; jar xf "$rt" 'sun/misc/Launcher.class' 'sun/misc/Launcher$AppClassLoader.class' 'sun/misc/Launcher$ExtClassLoader.class' 'java/lang/ClassLoader.class')
+          javap -c -p "$RUNNER_TEMP/classes/sun/misc/Launcher.class" "$RUNNER_TEMP/classes/sun/misc/Launcher\$AppClassLoader.class" "$RUNNER_TEMP/classes/sun/misc/Launcher\$ExtClassLoader.class" "$RUNNER_TEMP/classes/java/lang/ClassLoader.class" > "$RUNNER_TEMP/loader.txt"
           cat "$RUNNER_TEMP/loader.txt"
       - name: Inventory archive overlap
         run: |
