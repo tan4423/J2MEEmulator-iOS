@@ -20,18 +20,20 @@ def parse_budget(log):
             p,c,n=map(int,gcm.groups())
             if p in gc:raise ValueError("duplicate GC worker snapshot")
             gc[p]={"cpu_ns":c,"cycles":n}
-        q=re.fullmatch(r"LAB_STARTUP_ALLOC_SAMPLE phase=([34]) period=(\d+) calls=(\d+) sampled_calls=(\d+) sample_wall_ns=(\d+) sample_cpu_ns=(\d+) estimated_wall_ns=(\d+) estimated_cpu_ns=(\d+)",line)
+        q=re.fullmatch(r"LAB_STARTUP_ALLOC_SAMPLE phase=([34]) kind=(instance|array) period=(\d+) calls=(\d+) bytes=(\d+) sampled_calls=(\d+) malloc_sample_wall_ns=(\d+) malloc_sample_cpu_ns=(\d+) post_sample_wall_ns=(\d+) post_sample_cpu_ns=(\d+) estimated_malloc_wall_ns=(\d+) estimated_malloc_cpu_ns=(\d+) estimated_post_wall_ns=(\d+) estimated_post_cpu_ns=(\d+)",line)
         if q:
-            p,period,calls,sampled,sw,sc,ew,ec=map(int,q.groups())
-            if p in samples or period!=128 or sampled>calls or (calls and not sampled):raise ValueError("invalid allocation sample")
-            if ew!=(sw*calls//sampled if sampled else 0) or ec!=(sc*calls//sampled if sampled else 0):raise ValueError("invalid allocation estimate")
-            samples[p]={"period":period,"calls":calls,"sampled_calls":sampled,"sample_wall_ns":sw,"sample_cpu_ns":sc,"estimated_wall_ns":ew,"estimated_cpu_ns":ec}
+            p,kind,period,calls,bytes_,sampled,mw,mc,pw,pc,emw,emc,epw,epc=q.groups()
+            p,period,calls,bytes_,sampled,mw,mc,pw,pc,emw,emc,epw,epc=map(int,(p,period,calls,bytes_,sampled,mw,mc,pw,pc,emw,emc,epw,epc))
+            g=samples.setdefault(p,{})
+            if kind in g or period!=128 or sampled>calls or (calls and not sampled):raise ValueError("invalid allocation sample")
+            if emw!=(mw*calls//sampled if sampled else 0) or emc!=(mc*calls//sampled if sampled else 0) or epw!=(pw*calls//sampled if sampled else 0) or epc!=(pc*calls//sampled if sampled else 0):raise ValueError("invalid allocation estimate")
+            g[kind]={"period":period,"calls":calls,"bytes":bytes_,"sampled_calls":sampled,"malloc_sample_wall_ns":mw,"malloc_sample_cpu_ns":mc,"post_sample_wall_ns":pw,"post_sample_cpu_ns":pc,"estimated_malloc_wall_ns":emw,"estimated_malloc_cpu_ns":emc,"estimated_post_wall_ns":epw,"estimated_post_cpu_ns":epc}
     if set(roots)!={3,4} or set(groups)!=set(roots) or set(samples)!=set(roots) or set(gc)!=set(roots):raise ValueError("missing budget")
     for p,r in roots.items():
-        g=groups[p]
+        g=groups[p];s=samples[p]
         if set(g)!=NAMES or any(sum(x[k] for x in g.values())!=r[k] for k in ("wall_ns","cpu_ns")):raise ValueError("nonexclusive accounting")
-        if g["alloc"]["calls"]!=samples[p]["calls"] or g["alloc"]["wall_ns"] or g["alloc"]["cpu_ns"]:raise ValueError("allocation sample must remain nonexclusive")
-    return {str(p):dict(roots[p],buckets=groups[p],allocation_sample=samples[p],gc_worker=gc[p]) for p in roots}
+        if set(s)!={"instance","array"} or g["alloc"]["calls"]!=s["instance"]["calls"]+s["array"]["calls"] or g["alloc"]["wall_ns"] or g["alloc"]["cpu_ns"]:raise ValueError("allocation sample must remain nonexclusive")
+    return {str(p):dict(roots[p],buckets=groups[p],allocation_samples=samples[p],gc_worker=gc[p]) for p in roots}
 
 def run(build,repeats=3):
     build=pathlib.Path(build).resolve()
