@@ -7,6 +7,11 @@ on:
         type: choice
         options: [energy, control]
         default: energy
+      validation:
+        description: 'Fast development build or full host regression'
+        type: choice
+        options: [full, fast]
+        default: full
 permissions:
   contents: read
 jobs:
@@ -20,6 +25,7 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       CONFIGURATION: ${{ matrix.configuration }}
+      VALIDATION: ${{ inputs.validation }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,14 +41,14 @@ jobs:
         run: |
           python3 -m pip install PyYAML==6.0.2
           python3 -m unittest discover -s tools/tests -p test_ios_candidate_ci.py
-          python3 tools/run_ios_candidate_ci.py --configuration "$CONFIGURATION" --plan
+          python3 tools/run_ios_candidate_ci.py --configuration "$CONFIGURATION" --validation "$VALIDATION" --plan
           xcodebuild -version
           /usr/libexec/java_home -v 17
       - name: Run same checked-in Codemagic recipe with isolated flags
-        run: python3 tools/run_ios_candidate_ci.py --configuration "$CONFIGURATION"
+        run: python3 tools/run_ios_candidate_ci.py --configuration "$CONFIGURATION" --validation "$VALIDATION"
       - uses: actions/upload-artifact@v4
         with:
-          name: jarbox-ios-${{ env.CONFIGURATION }}-${{ github.sha }}
+          name: jarbox-ios-${{ env.CONFIGURATION }}-${{ env.VALIDATION }}-${{ github.sha }}
           path: |
             J2ME-Treo-jar-cpu-audit-unsigned.ipa
             JarBox-symbols.zip
