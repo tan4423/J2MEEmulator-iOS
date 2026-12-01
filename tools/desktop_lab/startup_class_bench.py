@@ -1,9 +1,9 @@
-"""Fixed offline startup workload. A/B/A on the same desktop binary."""
+"""Offline startup A/B/C/B/A with a repeated long branch-heavy method."""
 import argparse, json, os, pathlib, re, statistics, subprocess, tempfile, zipfile
 COUNT=120
 PHASE=re.compile(r"LAB_STARTUP phase=([1-4]) ns=(\d+)")
 CLASS=re.compile(r"LAB_CLASS_STARTUP phase=([1-4]) (.+)")
-KEYS=("parse_calls","parse_wall_ns","parse_cpu_ns","prepare_calls","prepare_wall_ns","prepare_cpu_ns","pool_cpu_ns","optimize_cpu_ns")
+KEYS=("parse_calls","parse_wall_ns","parse_cpu_ns","prepare_calls","prepare_wall_ns","prepare_cpu_ns","pool_cpu_ns","optimize_cpu_ns","prepared_candidates","prepared_hits","prepared_hit_bytes")
 
 def command(args,cwd,env,timeout):
     p=subprocess.run([str(a) for a in args],cwd=cwd,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=timeout)
@@ -19,7 +19,7 @@ def fixture(root,build,env):
            "for(int i=0;i<"+str(COUNT)+";i++){",
            'Class c=Class.forName("StartupClassFixture$C"+i);',
            "Base a=(Base)c.newInstance(); Base b=(Base)c.newInstance();",
-           'if(a.value()!=17+i+1 || b.value()!=17+i+2) throw new RuntimeException("class state");',
+           'if(a.value()!=17+i+1 || b.value()!=17+i+2 || a.table(i%64)!=(i%64)+1) throw new RuntimeException("class state");',
            "}",'System.out.println("STARTUP_CLASS_ORACLE '+str(COUNT)+'");','}',
            'protected void startApp(){ notifyDestroyed(); }',
            "protected void pauseApp(){} protected void destroyApp(boolean b){}"]
@@ -29,6 +29,9 @@ def fixture(root,build,env):
         lines.append('public C'+str(i)+'(){local=++seq; if(label().length()!=4 || label().charAt(1)!=0 || label().charAt(2)!=233)throw new RuntimeException("utf8");}')
         lines.append(r'public String label(){return "a\000\u00e9z";}')
         lines.append("public int value(){return base+"+str(i)+"+local;}")
+        lines.append("public int table(int x){switch(x){")
+        for j in range(64): lines.append("case "+str(j)+":return "+str(j+1)+";")
+        lines.append("default:return -1;}}")
         for j in range(12):
             lines.append('public String text'+str(j)+'(){return "metadata_class_'+str(i)+'_method_'+str(j)+'_abcdefghijklmnopqrstuvwxyz_0123456789";}')
         lines.append("}")
@@ -42,7 +45,7 @@ def fixture(root,build,env):
         for f in sorted(classes.rglob("*.class")):z.write(f,f.relative_to(classes).as_posix())
     return jar
 
-def parse(log):
+def parse(log,mode):
     phases={}; details={}
     for line in log.splitlines():
         p=PHASE.fullmatch(line)
@@ -58,6 +61,8 @@ def parse(log):
     if set(phases)!={1,2,3,4} or set(details)!=set(phases):raise ValueError("incomplete startup profile")
     if "STARTUP_CLASS_ORACLE "+str(COUNT) not in log or not re.search(r"LAB_EXIT rc=0 failed=0",log):raise ValueError("fixture oracle failed")
     if details[3]["parse_calls"]<COUNT or details[3]["pool_cpu_ns"]<=0:raise ValueError("profile empty")
+    if mode=="prepared" and details[3]["prepared_hits"]<COUNT-1:raise ValueError("prepared cache did not hit repeated method bodies")
+    if mode!="prepared" and details[3]["prepared_hits"]!=0:raise ValueError("prepared cache unexpectedly enabled")
     return {"phase_ns":phases,"class_at_constructor":details[3],"class_at_start_app":details[4]}
 
 def run(build,repeats=3):
@@ -67,18 +72,20 @@ def run(build,repeats=3):
     with tempfile.TemporaryDirectory(prefix="jarbox-class-bench-") as td:
         root=pathlib.Path(td);jar=fixture(root,build,env);rows=[]
         for i in range(repeats):
-            for mode in ("legacy","batch","reserved","reserved","batch","legacy"):
+            for mode in ("legacy","batch","prepared","prepared","batch","legacy"):
                 work=root/("run-"+str(len(rows)));work.mkdir();save=work/"save";save.mkdir()
-                log=command([build/"jarbox-lab",build/"jars/minijvm_rt.jar",build/"jars/j2me_api.jar",jar,save,work/"trace.csv","240","320","plain"],work,dict(env,JARBOX_LAB_CP_UTF8_LEGACY="1" if mode=="legacy" else "0", JARBOX_LAB_CP_RESERVE_LEGACY="1" if mode in ("legacy","batch") else "0"),45)
-                rows.append(dict(mode=mode,**parse(log)))
+                child=dict(env,
+                    JARBOX_LAB_CP_UTF8_LEGACY="1" if mode=="legacy" else "0",
+                    JARBOX_LAB_PREPARED_CACHE_DISABLED="0" if mode=="prepared" else "1")
+                log=command([build/"jarbox-lab",build/"jars/minijvm_rt.jar",build/"jars/j2me_api.jar",jar,save,work/"trace.csv","240","320","plain"],work,child,45)
+                rows.append(dict(mode=mode,**parse(log,mode)))
         med={}
-        for mode in ("legacy","batch","reserved"):
+        for mode in ("legacy","batch","prepared"):
             group=[r for r in rows if r["mode"]==mode]
             med[mode]={"constructor_ms":statistics.median(r["phase_ns"][3] for r in group)/1e6,
                        "phase_sum_ms":statistics.median(sum(r["phase_ns"].values()) for r in group)/1e6}
-            med[mode].update({k.removesuffix("_ns")+"_ms" if k.endswith("_ns") else k:statistics.median(r["class_at_constructor"][k] for r in group)/(1e6 if k.endswith("_ns") else 1) for k in KEYS})
-        if len({r["class_at_constructor"]["parse_calls"] for r in rows})!=1:raise ValueError("class workload differs")
-        return {"state":"PASS","source_sha":(build/"source-commit.txt").read_text().strip(),"fixture_classes":COUNT,"median":med,"samples":rows,"scope":"Offline synthetic class load/initialization, one desktop binary A/B/A, cumulative class timings at constructor end; inclusive prepare overlaps nested loads. Not actual game or iPhone."}
+            med[mode].update({k:statistics.median(r["class_at_constructor"][k] for r in group)/(1e6 if k.endswith("_ns") else 1) for k in KEYS})
+        return {"state":"PASS","source_sha":(build/"source-commit.txt").read_text().strip(),"fixture_classes":COUNT,"median":med,"samples":rows,"scope":"Offline synthetic class load/initialization, one desktop process per lane, 120 identical branch-heavy methods; verifies table-switch execution and cache hit count. Not actual game or iPhone."}
 
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("build");p.add_argument("--repeats",type=int,default=3)

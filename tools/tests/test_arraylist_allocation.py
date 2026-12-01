@@ -22,8 +22,6 @@ static void *jvm_calloc(u32 n){++allocs;last_size=n;return fail?NULL:calloc(1,n)
 static void jvm_free(void *p){free(p);}
 static void spin_init(int *l,int shared){(void)shared;*l=0;}
 static void spin_destroy(int *l){(void)l;}
-static void spin_lock(int *l){(void)l;}
-static void spin_unlock(int *l){(void)l;}
 """
 MAIN=r"""
 int main(void){
@@ -37,11 +35,6 @@ int main(void){
     int oldalloc=allocs;assert(!_arraylist_insert_impl(l,INT_MAX,&c)&&allocs==oldalloc);
     fail=1;assert(!_arraylist_insert_impl(l,1,&c));assert(l->length==2&&l->_alloced==2&&l->data[0]==&a&&l->data[1]==&b);
     fail=0;assert(_arraylist_insert_impl(l,1,&c));assert(l->length==3&&l->_alloced==4&&l->data[1]==&c&&l->data[2]==&b);
-    assert(arraylist_reserve(l,12)&&l->_alloced==12&&l->length==3);
-    assert(l->data[0]==&a&&l->data[1]==&c&&l->data[2]==&b);
-    assert(arraylist_reserve(l,4)&&l->_alloced==12);
-    oldalloc=allocs;fail=1;assert(!arraylist_reserve(l,24)&&allocs==oldalloc+1);
-    assert(l->_alloced==12&&l->length==3&&l->data[2]==&b);fail=0;
     arraylist_remove_range(l,1,INT_MAX);assert(l->length==3);
     arraylist_remove_range(l,1,1);assert(l->length==2&&l->data[1]==&b);
     arraylist_destroy(l);
@@ -50,7 +43,7 @@ int main(void){
     huge.length=huge._alloced=limit/2+1;fail=1;
     assert(!arraylist_enlarge(&huge));assert(last_size==(u32)((uint64_t)limit*sizeof(void*)));
     assert(huge._alloced==limit/2+1&&huge.data==NULL);
-    puts("arraylist reserve, size bound, fault retention, invalid range and growth PASS");
+    puts("arraylist size bound, fault retention, invalid range and growth PASS");
 }
 """
 class ArrayListAllocationTest(unittest.TestCase):

@@ -121,28 +121,6 @@ static inline int arraylist_enlarge(ArrayList *arraylist) {
     }
 }
 
-int arraylist_reserve(ArrayList *arraylist, int capacity) {
-    if (!arraylist || capacity < 0 || capacity > arraylist_capacity_limit()) return 0;
-    int ok = 1;
-    spin_lock(&arraylist->spinlock);
-    if (capacity > arraylist->_alloced) {
-        const u32 bytes = (u32)((size_t)capacity * sizeof(ArrayListValue));
-        ArrayListValue *data = jvm_calloc(bytes);
-        if (!data) {
-            ok = 0;
-        } else {
-            if (arraylist->length > 0)
-                memcpy(data, arraylist->data,
-                       (size_t)arraylist->length * sizeof(ArrayListValue));
-            jvm_free(arraylist->data);
-            arraylist->data = data;
-            arraylist->_alloced = capacity;
-        }
-    }
-    spin_unlock(&arraylist->spinlock);
-    return ok;
-}
-
 static inline int _arraylist_insert_impl(ArrayList *arraylist, int index, ArrayListValue data) {
 
     int doit = 1;

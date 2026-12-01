@@ -26,6 +26,18 @@ typedef struct JarBoxPreparedCode {
 static JarBoxPreparedCode *jarbox_prepared_buckets[JARBOX_PREPARED_BUCKETS];
 static pthread_mutex_t jarbox_prepared_lock = PTHREAD_MUTEX_INITIALIZER;
 static atomic_uint jarbox_prepared_epoch;
+static int jarbox_prepared_enabled(void) {
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+    static _Thread_local int enabled = -1;
+    if (enabled < 0) {
+        const char *disabled = getenv("JARBOX_LAB_PREPARED_CACHE_DISABLED");
+        enabled = !(disabled && !strcmp(disabled, "1"));
+    }
+    return enabled;
+#else
+    return 1;
+#endif
+}
 static atomic_int jarbox_prepared_trim_pending;
 static size_t jarbox_prepared_bytes;
 static unsigned jarbox_prepared_count;
@@ -65,7 +77,8 @@ static void jarbox_prepared_trim(void) {
     }
 }
 static int jarbox_prepared_lookup(MethodInfo *method, uint64_t hash, unsigned epoch) {
-    if (!hash || !method->pos_2_label || pthread_mutex_trylock(&jarbox_prepared_lock) != 0) return 0;
+    if (!jarbox_prepared_enabled() || !hash || !method->pos_2_label ||
+        pthread_mutex_trylock(&jarbox_prepared_lock) != 0) return 0;
     jarbox_prepared_trim_locked();
     CodeAttribute *ca = method->converted_code;
     JarBoxPreparedCode *e = epoch == atomic_load(&jarbox_prepared_epoch) ?
@@ -92,7 +105,8 @@ static int jarbox_prepared_lookup(MethodInfo *method, uint64_t hash, unsigned ep
     return hit;
 }
 static void jarbox_prepared_publish(MethodInfo *method, uint64_t hash, unsigned epoch) {
-    if (!hash || !method->pos_2_label || epoch != atomic_load(&jarbox_prepared_epoch)) return;
+    if (!jarbox_prepared_enabled() || !hash || !method->pos_2_label ||
+        epoch != atomic_load(&jarbox_prepared_epoch)) return;
     CodeAttribute *ca = method->converted_code;
     Pairlist *labels = method->pos_2_label;
     if (ca->code_length < JARBOX_PREPARED_MIN_CODE || ca->code_length > JARBOX_PREPARED_MAX_CODE ||

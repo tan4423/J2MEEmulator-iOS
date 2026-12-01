@@ -735,68 +735,11 @@ s32 _class_attribute_info_destroy(JClass *clazz) {
     return 0;
 }
 
-/* A bounded, read-only first pass counts the six indexed CP lists. This lets
- * the real parser reserve exact capacities instead of repeatedly doubling
- * and copying pointer arrays. Any unknown/truncated classfile simply keeps
- * the original grow-on-demand path. The source ByteBuf cursor is untouched. */
-static int jarbox_cp_reserve_lists(JClass *clazz, ByteBuf *buf, s32 count) {
-#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
-    const char *legacy = getenv("JARBOX_LAB_CP_RESERVE_LEGACY");
-    if (legacy && !strcmp(legacy, "1")) return 0;
-#endif
-    if (!clazz || !buf || !buf->buf || count < 1 || buf->rp > buf->wp) return 0;
-    u32 pos = buf->rp;
-    const u32 end = buf->wp;
-    s32 utf8 = 0, classes = 0, strings = 0, fields = 0, methods = 0, interfaces = 0;
-    for (s32 i = 1; i < count; ++i) {
-        if (pos >= end) return 0;
-        const u8 tag = (u8)buf->buf[pos++];
-        u32 skip = 0;
-        switch (tag) {
-            case CONSTANT_UTF8: {
-                if (end - pos < 2) return 0;
-                const u32 length = ((u32)(u8)buf->buf[pos] << 8) | (u8)buf->buf[pos + 1];
-                pos += 2;
-                if (length > end - pos) return 0;
-                pos += length;
-                ++utf8;
-                continue;
-            }
-            case CONSTANT_INTEGER:
-            case CONSTANT_FLOAT: skip = 4; break;
-            case CONSTANT_LONG:
-            case CONSTANT_DOUBLE: skip = 8; ++i; break;
-            case CONSTANT_CLASS: skip = 2; ++classes; break;
-            case CONSTANT_STRING_REF: skip = 2; ++strings; break;
-            case CONSTANT_FIELD_REF: skip = 4; ++fields; break;
-            case CONSTANT_METHOD_REF: skip = 4; ++methods; break;
-            case CONSTANT_INTERFACE_METHOD_REF: skip = 4; ++interfaces; break;
-            case CONSTANT_NAME_AND_TYPE: skip = 4; break;
-            case CONSTANT_METHOD_TYPE: skip = 2; break;
-            case CONSTANT_METHOD_HANDLE: skip = 3; break;
-            case CONSTANT_INVOKE_DYNAMIC: skip = 4; break;
-            default: return 0;
-        }
-        if (skip > end - pos) return 0;
-        pos += skip;
-    }
-    /* A failed reserve is deliberately non-fatal: the established parser
-     * and ArrayList growth path remain authoritative. */
-    if (utf8) arraylist_reserve(clazz->constantPool.utf8CP, utf8);
-    if (classes) arraylist_reserve(clazz->constantPool.classRef, classes);
-    if (strings) arraylist_reserve(clazz->constantPool.stringRef, strings);
-    if (fields) arraylist_reserve(clazz->constantPool.fieldRef, fields);
-    if (methods) arraylist_reserve(clazz->constantPool.methodRef, methods);
-    if (interfaces) arraylist_reserve(clazz->constantPool.interfaceMethodRef, interfaces);
-    return 1;
-}
-
 s32 _parse_constant_pool(JClass *_this, ByteBuf *buf, s32 count) {
     u8 tag = 0;
     s32 i = 0;
     u64 offset_start = 0;
     u64 offset_end = 0;
-    jarbox_cp_reserve_lists(_this, buf, count);
     _this->constant_item_ptr = jvm_calloc(count * sizeof(void *));
     _this->constant_item_count = count;
     for (i = 1; i < count; i++) {
