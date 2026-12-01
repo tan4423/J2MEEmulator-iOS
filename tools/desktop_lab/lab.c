@@ -476,7 +476,15 @@ FN(copyArea){sink_read(J(0));LOCK;Surface*s=get(J(0));region(s,s,I(2),I(3),I(4),
 static uint32_t premul(uint32_t v){unsigned a=v>>24;return (a<<24)|((((v>>16)&255)*a+127)/255<<16)|((((v>>8)&255)*a+127)/255<<8)|((v&255)*a+127)/255;}
 FN(drawRGB){if(sink_draw(J(0)))OK;Instance*a=R(2);int o=I(3),stride=I(4),w=I(7),h=I(8);if(range(a,o,stride,w,h)){LOCK;Surface*s=get(J(0));if(s){cairo_surface_t*t=cairo_image_surface_create(CAIRO_FORMAT_ARGB32,w,h);if(cairo_surface_status(t)==CAIRO_STATUS_SUCCESS){for(int y=0;y<h;y++)for(int x=0;x<w;x++){uint32_t v=((uint32_t*)a->arr_body)[(int64_t)o+(int64_t)y*stride+x];put(t,x,y,I(9)?premul(v):v|0xff000000u);}cairo_surface_mark_dirty(t);blit(s,t,w,h,I(5),I(6));}else unsupported("drawRGB allocation");cairo_surface_destroy(t);}UNLOCK;}OK;}
 FN(getImageRGB){sink_read(J(0));Instance*a=R(2);int o=I(3),stride=I(4),x=I(5),y=I(6),w=I(7),h=I(8);if(range(a,o,stride,w,h)){LOCK;Surface*s=get(J(0));if(s&&x>=0&&y>=0&&x<=sw(s)-w&&y<=sh(s)-h){cairo_surface_flush(s->s);for(int j=0;j<h;j++)for(int i=0;i<w;i++)((uint32_t*)a->arr_body)[(int64_t)o+(int64_t)j*stride+i]=pixel(s->s,x+i,y+j);}UNLOCK;}OK;}
-FN(flushToScreen){if(sink_draw(J(0)))OK;LOCK;Surface*s=get(J(0));if(s&&show_canvas&&sw(s)==width&&sh(s)==height){cairo_surface_flush(s->s);for(int y=0;y<height;y++)memcpy(frame+(size_t)y*width,cairo_image_surface_get_data(s->s)+(size_t)y*cairo_image_surface_get_stride(s->s),(size_t)width*4);dirty=1;atomic_fetch_add(&frames,1);}UNLOCK;OK;}
+/* Framebuffer generation, upload and present-return only. No claim that
+ * a particular damage glyph is visible or that the panel scanned it out. */
+static void latency_frame_event(int kind,uint64_t generation,uint64_t world,int result){
+    if(!lat_enabled||!generation)return;
+    pthread_mutex_lock(&lat_lock);
+    latency_append_locked(kind,1,-256,result,0,-1,0,world,generation);
+    pthread_mutex_unlock(&lat_lock);
+}
+FN(flushToScreen){if(sink_draw(J(0)))OK;LOCK;Surface*s=get(J(0));if(s&&show_canvas&&sw(s)==width&&sh(s)==height){cairo_surface_flush(s->s);for(int y=0;y<height;y++)memcpy(frame+(size_t)y*width,cairo_image_surface_get_data(s->s)+(size_t)y*cairo_image_surface_get_stride(s->s),(size_t)width*4);dirty=1;atomic_fetch_add(&frames,1);if(lat_enabled){++lat_frame_gen;lat_frame_world=jwo_epoch(atomic_load_explicit(&world_state,memory_order_acquire));latency_frame_event(LAT_FRAME_COPY,lat_frame_gen,lat_frame_world,0);}}UNLOCK;OK;}
 FN(profilePaintBegin){treo_vm_paint_sample_begin();PJ(ns(CLOCK_THREAD_CPUTIME_ID));OK;}
 FN(profilePaintEnd){int sampled=treo_vm_paint_sample_end();flush_deep_counts();uint64_t e=ns(CLOCK_THREAD_CPUTIME_ID),b=J(0);if(b&&e>=b){atomic_fetch_add(&paints,1);atomic_fetch_add(&paint_cpu,e-b);treo_vm_paint_sample_note_duration(sampled,e-b);}OK;}
 FN(isStopRequested){PI(atomic_load(&stop_requested));OK;}
@@ -623,7 +631,9 @@ enum { LAT_CAP=8192, LAT_ATTACK=1,LAT_QUEUE=2,LAT_SEND=3,LAT_RX=4,
        LAT_DISPATCH=5,LAT_TARGET_OUT=6,LAT_TARGET_IN=7,LAT_EFFECT=8,LAT_SKILL=9,LAT_ACTOR=10,
        LAT_ACTOR_ID=11,LAT_SLOT_TEXT=12,LAT_SLOT_READY=13,LAT_SLOT_PAINT=14,
        LAT_WIRE_SEND=15,LAT_WIRE_RX=16,LAT_WIRE_TARGET=17,LAT_WIRE_FLUSH=18,
-       LAT_INTERACTION_TX=19,LAT_INTERACTION_RX=20,LAT_INTERACTION_FLUSH=21,LAT_WORLD_COMMIT=22,LAT_HP_COMMIT=23,LAT_HP_WIRE=24 };
+       LAT_INTERACTION_TX=19,LAT_INTERACTION_RX=20,LAT_INTERACTION_FLUSH=21,LAT_WORLD_COMMIT=22,LAT_HP_COMMIT=23,LAT_HP_WIRE=24,LAT_SLOT_OUTCOME=25,LAT_FRAME_COPY=26,LAT_FRAME_UPLOAD=27,LAT_FRAME_PRESENT=28 };
+static _Thread_local int lat_slot_active,lat_slot_seen,lat_slot_busy,lat_slot_reads,lat_slot_texts,lat_slot_ready;
+static uint64_t lat_frame_gen,lat_frame_world; /* protected by framebuffer lock */
 static _Thread_local uint64_t lat_interaction_rx_group;
 static _Thread_local int lat_interaction_rx_cmd=-256;
 static _Thread_local uint64_t lat_wire_group;
@@ -752,10 +762,17 @@ void jarbox_lab_latency_array(Runtime *r,Instance *array,int idx,int value,int o
     if(!(create||paint))return;
     uint64_t epoch=jwo_epoch(atomic_load_explicit(&world_state,memory_order_acquire));
     if(!epoch)return;
+    if(op==4&&create&&lat_slot_active&&pc>=11&&pc<18&&latency_static_array(r,array,"i24","[I")){
+        lat_slot_seen|=1<<idx;
+        if(value!=-1)lat_slot_busy|=1<<idx;
+        lat_slot_reads++;
+        return;
+    }
     if(op==1&&create&&latency_static_array(r,array,"d24","[Ljava/lang/String;")){
         pthread_mutex_lock(&lat_lock);
         LatSlot *slot=&lat_slots[idx];
         *slot=(LatSlot){0};
+        if(lat_slot_active)lat_slot_texts++;
         latency_append_locked(LAT_SLOT_TEXT,0,lat_dispatch_cmd,0,idx,pc,lat_dispatch_group,epoch,0);
         pthread_mutex_unlock(&lat_lock);
     }else if(op==2&&create&&pc>=76&&pc<83&&value==0&&
@@ -763,6 +780,7 @@ void jarbox_lab_latency_array(Runtime *r,Instance *array,int idx,int value,int o
         pthread_mutex_lock(&lat_lock);
         LatSlot *slot=&lat_slots[idx];
         *slot=(LatSlot){atomic_fetch_add(&lat_group_seq,1)+1,lat_dispatch_group,epoch,lat_dispatch_cmd,lat_target,0};
+        if(lat_slot_active)lat_slot_ready++;
         latency_append_locked(LAT_SLOT_READY,1,slot->cmd,slot->target,idx,pc,slot->group,epoch,slot->gen);
         pthread_mutex_unlock(&lat_lock);
     }else if(op==3&&paint&&pc>=1023&&pc<1500&&
@@ -900,7 +918,10 @@ int jarbox_lab_latency_enter(MethodInfo *m,Runtime *p) {
             return (LAT_ACTOR<<10)|(lat_dispatch_cmd+256);
         }
         if(latency_method(m,"Class_hac","v1","(Ljava/lang/String;IIIII)V")&&lat_target>=0){
-            latency_note_ex(LAT_EFFECT,0,lat_dispatch_cmd,0,lat_target,pc);return 0;
+            latency_note_ex(LAT_EFFECT,0,lat_dispatch_cmd,0,lat_target,pc);
+            if(lat_slot_active)return 0;
+            lat_slot_active=1;lat_slot_seen=lat_slot_busy=lat_slot_reads=lat_slot_texts=lat_slot_ready=0;
+            return (LAT_SLOT_OUTCOME<<10)|(lat_dispatch_cmd+256);
         }
     } else if(n>=3&&!m->is_static&&
         (latency_method(m,"Class_hda","a","(LClass_hsh;I)V")||latency_method(m,"Class_hda","b","(LClass_hsh;I)V"))&&
@@ -918,6 +939,19 @@ int jarbox_lab_latency_enter(MethodInfo *m,Runtime *p) {
 void jarbox_lab_latency_leave(int event,int result,Runtime *r) {
     if(!event)return;
     int kind=event>>10,cmd=(event&1023)-256;
+    if(kind==LAT_SLOT_OUTCOME){
+        if(lat_slot_active){
+            int outcome=0;
+            if(!result&&lat_slot_texts==1&&lat_slot_ready==1)outcome=1;
+            else if(!result&&lat_slot_reads==5&&lat_slot_seen==31&&lat_slot_busy==31&&!lat_slot_texts&&!lat_slot_ready)outcome=2;
+            uint64_t world=jwo_epoch(atomic_load_explicit(&world_state,memory_order_acquire));
+            pthread_mutex_lock(&lat_lock);
+            latency_append_locked(LAT_SLOT_OUTCOME,1,cmd,result,outcome,lat_slot_seen,lat_dispatch_group,world,(uint64_t)lat_slot_busy);
+            pthread_mutex_unlock(&lat_lock);
+            lat_slot_active=0;
+        }
+        return;
+    }
     if(kind==LAT_INTERACTION_TX){
         if(!result&&r&&r->stack&&stack_size(r->stack)>0&&lat_wire_group)
             latency_interaction_array(r->stack->sp[-1].ins,0,cmd,lat_wire_group);
@@ -1204,8 +1238,9 @@ int main(int argc,char**argv){
             int physical=pointer_down;for(int i=0;i<512&&!physical;i++)physical=pressed[i]!=0;
             ctl_poll(physical);last_control=control_now;
         }
-        LOCK;int draw=dirty;if(draw){SDL_UpdateTexture(tex,NULL,frame,width*4);dirty=0;}UNLOCK;
-        if(draw){SDL_RenderClear(ren);SDL_RenderCopy(ren,tex,NULL,NULL);SDL_RenderPresent(ren);}
+        uint64_t fg=0,fw=0;int upload=0;
+        LOCK;int draw=dirty;if(draw){fg=lat_frame_gen;fw=lat_frame_world;upload=SDL_UpdateTexture(tex,NULL,frame,width*4);dirty=0;latency_frame_event(LAT_FRAME_UPLOAD,fg,fw,upload);}UNLOCK;
+        if(draw){int clear=SDL_RenderClear(ren),copy=SDL_RenderCopy(ren,tex,NULL,NULL);SDL_RenderPresent(ren);latency_frame_event(LAT_FRAME_PRESENT,fg,fw,upload||clear||copy?1:0);}
         uint64_t now=ns(CLOCK_MONOTONIC);if(now-last>=1000000000ull){
             sample();flush_effects();last=now;
             char title[96];
