@@ -2052,23 +2052,34 @@ s32 org_mini_zip_ZipFile_getEntrySize0(Runtime *runtime, JClass *clazz) {
     return 0;
 }
 
+typedef struct {
+    Runtime *runtime;
+    Instance *array;
+    unsigned char empty_destination;
+} JarBoxZipArray;
+
+static void *jarbox_zip_allocate_java_array(s32 size, void *context) {
+    JarBoxZipArray *read = context;
+    Instance *arr = jarray_create_by_type_index(read->runtime, size, DATATYPE_BYTE);
+    if (!arr) return NULL;
+    // Keep the Java array alive until extraction completes and the result
+    // is published onto the operand stack, even on extraction failure.
+    instance_hold_to_thread(arr, read->runtime);
+    read->array = arr;
+    return size ? (void *)arr->arr_body : &read->empty_destination;
+}
+
 s32 org_mini_zip_ZipFile_getEntry0(Runtime *runtime, JClass *clazz) {
     Instance *zip_path_arr = localvar_getRefer(runtime->localvar, 0);
     Instance *name_arr = localvar_getRefer(runtime->localvar, 1);
+    JarBoxZipArray read = { .runtime = runtime };
     s32 ret = -1;
     if (zip_path_arr && name_arr) {
-        s64 filesize = zip_get_file_unzip_size(zip_path_arr->arr_body, name_arr->arr_body);
-        if (filesize >= 0) {
-            Instance *arr = jarray_create_by_type_index(runtime, (s32) filesize, DATATYPE_BYTE);
-            ret = zip_loadfile_to_mem(zip_path_arr->arr_body, name_arr->arr_body, arr->arr_body, filesize);
-            if (ret == 0) {
-                push_ref(runtime->stack, arr);
-            }
-        }
+        ret = zip_loadfile_alloc(zip_path_arr->arr_body, name_arr->arr_body,
+                                 jarbox_zip_allocate_java_array, &read);
     }
-    if (ret) {
-        push_ref(runtime->stack, NULL);
-    }
+    push_ref(runtime->stack, ret == 0 ? read.array : NULL);
+    if (read.array) instance_release_from_thread(read.array, runtime);
 #if _JVM_DEBUG_LOG_LEVEL > 5
     invoke_deepth(runtime);
     jvm_printf("org_mini_zip_ZipFile_getEntry0  \n");
