@@ -643,6 +643,7 @@ static void *run_vm(void *unused){
     vm->garbage_collect_period_ms=500;vm->heap_overload_percent=70;
     size_t len=strlen(api_path)+strlen(game_path)+2;char *cp=malloc(len);
     if(!cp)abort();snprintf(cp,len,"%s:%s",api_path,game_path);
+    jarbox_session_set_startup_archive(vm->session,game_path);
     if(!jvm_init(vm,rt_path,cp)){
         native_reg_lib(vm,methods,sizeof methods/sizeof methods[0]);
         sys_properties_set_c(vm,"os.name","iOS"); /* match game-facing profile, not host OS */

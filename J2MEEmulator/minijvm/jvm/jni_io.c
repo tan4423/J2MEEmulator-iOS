@@ -2075,8 +2075,26 @@ s32 org_mini_zip_ZipFile_getEntry0(Runtime *runtime, JClass *clazz) {
     JarBoxZipArray read = { .runtime = runtime };
     s32 ret = -1;
     if (zip_path_arr && name_arr) {
-        ret = zip_loadfile_alloc(zip_path_arr->arr_body, name_arr->arr_body,
-                                 jarbox_zip_allocate_java_array, &read);
+        JarBoxSession *session = runtime->jvm->session;
+        const char *path = zip_path_arr->arr_body;
+        if (session && session->startup_archive[0] &&
+            strcmp(path, session->startup_archive) == 0) {
+            int hit = 0;
+            u32 bytes = 0;
+            ret = zip_classpath_loadfile_alloc(path, name_arr->arr_body,
+                                               jarbox_zip_allocate_java_array, &read,
+                                               &hit, &bytes);
+            __atomic_fetch_add(&session->shared_zip_probes, 1, __ATOMIC_RELAXED);
+            if (hit == 1) {
+                __atomic_fetch_add(&session->shared_zip_hits, 1, __ATOMIC_RELAXED);
+                __atomic_fetch_add(&session->shared_zip_hit_bytes, bytes, __ATOMIC_RELAXED);
+            } else if (hit == 2) {
+                __atomic_fetch_add(&session->shared_zip_negative_hits, 1, __ATOMIC_RELAXED);
+            }
+        } else {
+            ret = zip_loadfile_alloc(path, name_arr->arr_body,
+                                     jarbox_zip_allocate_java_array, &read);
+        }
     }
     push_ref(runtime->stack, ret == 0 ? read.array : NULL);
     if (read.array) instance_release_from_thread(read.array, runtime);

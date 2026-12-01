@@ -59,6 +59,10 @@ uint8_t *jvm_bridge_flight_gzip(const uint8_t *input,size_t input_size,size_t *o
     return out;
 }
 void jvm_bridge_flight_gzip_free(uint8_t *bytes) {free(bytes);}
+void jvm_bridge_invalidate_startup_archive(const char *jarpath) {
+    zip_classpath_cache_invalidate(jarpath);
+}
+
 void jvm_bridge_trim_classpath_cache(void) {
     zip_classpath_cache_trim();
     jarbox_prepared_code_cache_trim();
@@ -1920,6 +1924,7 @@ static int bridge_init_slot(JarBoxVMContext *slot, const char *res_root, const c
     __atomic_store_n(&slot->jvm->session->treo_state.residual_archive_verified,ninja_core_profile==2,__ATOMIC_RELEASE);
 #endif
 
+    jarbox_session_set_startup_archive(slot->jvm->session, midlet_jar);
     jarbox_session_configure_render_scale(slot->jvm->session, render_3d_scale);
     slot->jvm->jdwp_enable = 0;
     slot->jvm->jdwp_suspend_on_start = 0;

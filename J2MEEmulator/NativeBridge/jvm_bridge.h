@@ -40,6 +40,7 @@ int jvm_bridge_init_for_token(uint64_t token, const char *res_root,
                               int screen_width, int screen_height,
                               int render_3d_scale, int fps_limit);
 int jvm_bridge_run_midlet_for_token(uint64_t token, const char *midlet_jar_path);
+void jvm_bridge_invalidate_startup_archive(const char *jarpath);
 int jvm_bridge_is_stop_requested_for_token(uint64_t token);
 int jvm_bridge_destroy_for_token(uint64_t token);
 int jvm_bridge_finish_session_for_token(uint64_t token);

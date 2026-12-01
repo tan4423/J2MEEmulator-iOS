@@ -25,6 +25,11 @@ s32 zip_classpath_loadfile_profiled(const char *jarpath, const char *filename, B
 s32 zip_classpath_loadfile_stat(const char *jarpath, const char *filename, ByteBuf *buf, int *hit_kind, const struct stat *initial);
 #endif
 void zip_classpath_cache_trim(void);
+void zip_classpath_cache_invalidate(const char *jarpath);
+// Bounded native staging, Java allocation after releasing the cache lock.
+s32 zip_classpath_loadfile_alloc(const char *jarpath, const char *filename,
+                                void *(*allocate)(s32, void *), void *context,
+                                int *hit_kind, u32 *hit_bytes);
 
 s32 zip_loadfile_to_mem(char const *jarpath, char const *filename, c8 *buf, s64 bufsize);
 

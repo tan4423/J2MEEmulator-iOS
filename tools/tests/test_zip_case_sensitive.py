@@ -35,6 +35,12 @@ static int measured_stat(const char *path, struct stat *st) {
     return stat(path, st);
 }
 #define stat(path, st) measured_stat(path, st)
+static ByteBuf *bytebuf_create(u32 n) {
+    ByteBuf *b=calloc(1,sizeof(*b));
+    if (b) { b->buf=malloc(n); b->_alloc_size=n; if(!b->buf){free(b);return NULL;} }
+    return b;
+}
+static void bytebuf_destroy(ByteBuf *b) { if(b){free(b->buf);free(b);} }
 static int fail_expand = 0;
 static void bytebuf_expand(ByteBuf *buf, u32 size) {
     if (fail_expand) return;
@@ -249,6 +255,25 @@ int main(int argc, char **argv) {
     CHECK(jarbox_classpath_cache[0].path && strcmp(jarbox_classpath_cache[0].path, jar) == 0);
     CHECK(jarbox_classpath_cache[1].path && strcmp(jarbox_classpath_cache[1].path, argv[6]) == 0);
     CHECK(jarbox_classpath_data_count == 4);
+#endif
+    zip_classpath_cache_trim();
+#if defined(__APPLE__) || defined(__linux__)
+    AllocProbe q={0};u32 hit_bytes=0;
+    CHECK(zip_classpath_loadfile_alloc(jar,"a.class",allocate_probe,&q,&hit_kind,&hit_bytes)==0 && hit_kind==0 && q.size==7);
+    q.bytes[0]='!';
+    CHECK(zip_classpath_loadfile_alloc(jar,"a.class",allocate_probe,&q,&hit_kind,&hit_bytes)==0 && hit_kind==1 && hit_bytes==7 && !memcmp(q.bytes,"new-low",7));
+    q.fail=1;int calls=q.calls;
+    CHECK(zip_classpath_loadfile_alloc(jar,"a.class",allocate_probe,&q,&hit_kind,&hit_bytes)==-1 && q.calls==calls+1 && hit_kind==0);
+    q.fail=0;
+    CHECK(zip_classpath_loadfile_alloc(jar,"A.class",allocate_probe,&q,&hit_kind,&hit_bytes)==-1);
+    CHECK(zip_classpath_loadfile_alloc(jar,"A.class",allocate_probe,&q,&hit_kind,&hit_bytes)==-1 && hit_kind==2);
+    CHECK(zip_classpath_loadfile_alloc(argv[3],"a.class",allocate_probe,&q,&hit_kind,&hit_bytes)==0);
+    zip_classpath_cache_invalidate(jar);
+    CHECK(zip_classpath_loadfile_alloc(argv[3],"a.class",allocate_probe,&q,&hit_kind,&hit_bytes)==0 && hit_kind==1);
+    CHECK(zip_classpath_loadfile_alloc(jar,"a.class",allocate_probe,&q,&hit_kind,&hit_bytes)==0 && hit_kind==0);
+    CHECK(pthread_mutex_lock(&jarbox_classpath_lock)==0);
+    CHECK(zip_classpath_loadfile_alloc(jar,"a.class",allocate_probe,&q,&hit_kind,&hit_bytes)==0 && hit_kind==0);
+    CHECK(pthread_mutex_unlock(&jarbox_classpath_lock)==0);
 #endif
     zip_classpath_cache_trim();
     free(b.buf);

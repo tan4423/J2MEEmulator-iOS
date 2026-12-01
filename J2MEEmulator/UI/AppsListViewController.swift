@@ -2439,6 +2439,11 @@ class AppsListViewController: UIViewController,
                     documents: Self.documentsDirectory, cloneID: tab.id,
                     unrelatedTokens: unrelated)
             }
+            // Shared archive data does not belong to any individual clone.
+            let current = try self.registeredTabs(for: app)
+            if Set(current.map { $0.id }) == Set(tabs.map { $0.id }) {
+                app.path.withCString { jvm_bridge_invalidate_startup_archive($0) }
+            }
         }
     }
 
@@ -2463,6 +2468,7 @@ class AppsListViewController: UIViewController,
                     jarPath: app.path, documents: Self.documentsDirectory)
                 try FileManager.default.removeItem(atPath: root)
                 try FileManager.default.removeItem(atPath: app.path)
+                app.path.withCString { jvm_bridge_invalidate_startup_archive($0) }
                 let gid = Self.gameId(for: app)
                 JarBoxGameStorage.rememberLastTab(jarPath: app.path, cloneID: nil)
                 for prefix in ["displayName_", "ss3d_", "resW_", "resH_", "fpsLimit_"] {

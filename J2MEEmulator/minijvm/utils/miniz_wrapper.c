@@ -393,11 +393,11 @@ void zip_classpath_cache_trim(void) {
     }
 }
 
-s32 zip_classpath_loadfile_stat(const char *jarpath, const char *filename, ByteBuf *buf, int *hit_kind, const struct stat *initial) {
+static s32 jarbox_classpath_read(const char *jarpath, const char *filename, ByteBuf *buf, int *hit_kind, const struct stat *initial, u32 limit, int allow_fallback) {
     if (hit_kind) *hit_kind = 0;
     if (!jarpath || !filename || !buf) return -1;
     if (pthread_mutex_trylock(&jarbox_classpath_lock) != 0)
-        return zip_loadfile(jarpath, filename, buf);
+        return allow_fallback ? zip_loadfile(jarpath, filename, buf) : -1;
     jarbox_classpath_trim_locked();
 
     struct stat before, after;
@@ -451,7 +451,7 @@ s32 zip_classpath_loadfile_stat(const char *jarpath, const char *filename, ByteB
     int definitive_miss = 0;
     int cached_miss = 0;
     if (cached) {
-        ret = jarbox_classpath_data_copy(cached, buf);
+        if (cached->size <= limit) ret = jarbox_classpath_data_copy(cached, buf);
     } else if ((cached_miss = jarbox_classpath_miss_find(reader, entry)) == 0) {
         int index = jarbox_name_index_find(&reader->names,entry);
         if (index == -2) {
@@ -462,7 +462,7 @@ s32 zip_classpath_loadfile_stat(const char *jarpath, const char *filename, ByteB
         } else if (index == -1) definitive_miss = 1;
         mz_zip_archive_file_stat info = {0};
         if (index >= 0 && mz_zip_reader_file_stat(&reader->archive, (mz_uint)index, &info) &&
-            info.m_uncomp_size <= INT32_MAX) {
+            info.m_uncomp_size <= limit) {
             u32 size = (u32)info.m_uncomp_size;
             if (size > buf->_alloc_size) bytebuf_expand(buf, size);
             if (buf->buf && size <= buf->_alloc_size &&
@@ -493,7 +493,53 @@ s32 zip_classpath_loadfile_stat(const char *jarpath, const char *filename, ByteB
 done:
     jarbox_classpath_trim_locked();
     pthread_mutex_unlock(&jarbox_classpath_lock);
-    return fallback ? zip_loadfile(jarpath, filename, buf) : ret;
+    return fallback && allow_fallback ? zip_loadfile(jarpath, filename, buf) : ret;
+}
+
+s32 zip_classpath_loadfile_stat(const char *jarpath, const char *filename, ByteBuf *buf, int *hit_kind, const struct stat *initial) {
+    return jarbox_classpath_read(jarpath, filename, buf, hit_kind, initial, INT32_MAX, 1);
+}
+
+/* Only launch-owned archives are routed here by JNI. Never call a Java
+ * allocator under the shared lock; allocation may trigger GC or ZIP reads.
+ * Bound the private native buffer; use the original path on failure. */
+s32 zip_classpath_loadfile_alloc(const char *jarpath, const char *filename,
+                                void *(*allocate)(s32, void *), void *context,
+                                int *hit_kind, u32 *hit_bytes) {
+    if (hit_kind) *hit_kind = 0;
+    if (hit_bytes) *hit_bytes = 0;
+    if (!allocate) return -1;
+    ByteBuf *tmp = bytebuf_create(256);
+    int hit = 0;
+    if (tmp && jarbox_classpath_read(jarpath, filename, tmp, &hit, NULL,
+                                    JARBOX_CLASSPATH_DATA_MAX_ENTRY, 0) == 0) {
+        void *dst = allocate((s32)tmp->wp, context);
+        if (dst && tmp->wp) memcpy(dst, tmp->buf, tmp->wp);
+        if (dst && hit == 1) {
+            if (hit_kind) *hit_kind = 1;
+            if (hit_bytes) *hit_bytes = tmp->wp;
+        }
+        bytebuf_destroy(tmp);
+        return dst ? 0 : -1;
+    }
+    bytebuf_destroy(tmp);
+    if (hit == 2) {
+        if (hit_kind) *hit_kind = 2;
+        return -1;
+    }
+    return zip_loadfile_alloc(jarpath, filename, allocate, context);
+}
+
+void zip_classpath_cache_invalidate(const char *jarpath) {
+    if (!jarpath) return;
+    pthread_mutex_lock(&jarbox_classpath_lock);
+    jarbox_classpath_trim_locked();
+    for (unsigned i = 0; i < JARBOX_CLASSPATH_CACHE_SLOTS; ++i) {
+        JarBoxClasspathReader *reader = &jarbox_classpath_cache[i];
+        if (reader->path && strcmp(reader->path, jarpath) == 0)
+            jarbox_classpath_close(reader);
+    }
+    pthread_mutex_unlock(&jarbox_classpath_lock);
 }
 
 s32 zip_classpath_loadfile_profiled(const char *jarpath, const char *filename, ByteBuf *buf, int *hit_kind) {
@@ -501,6 +547,14 @@ s32 zip_classpath_loadfile_profiled(const char *jarpath, const char *filename, B
 }
 #else
 void zip_classpath_cache_trim(void) {}
+void zip_classpath_cache_invalidate(const char *jarpath) { (void)jarpath; }
+s32 zip_classpath_loadfile_alloc(const char *jarpath, const char *filename,
+                                void *(*allocate)(s32, void *), void *context,
+                                int *hit_kind, u32 *hit_bytes) {
+    if (hit_kind) *hit_kind = 0;
+    if (hit_bytes) *hit_bytes = 0;
+    return zip_loadfile_alloc(jarpath, filename, allocate, context);
+}
 s32 zip_classpath_loadfile_profiled(const char *jarpath, const char *filename, ByteBuf *buf, int *hit_kind) {
     if (hit_kind) *hit_kind = 0;
     return zip_loadfile(jarpath, filename, buf);

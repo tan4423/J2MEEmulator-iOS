@@ -2,6 +2,7 @@
 #define JARBOX_SESSION_H
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include "jarbox_treo_state.h"
 #include "jarbox_cpu_window.h"
 
@@ -42,6 +43,8 @@ typedef struct JarBoxSession {
     // Per-VM experiment evidence. Hot interpreter counters publish in batches.
     uint64_t const_arith_fusions, const_branch_fusions, decoded_int_calls;
     uint64_t event_sleep_handled, event_sleep_fallbacks;
+    // Immutable launch archive path; empty if unavailable or too long.
+    char startup_archive[4096];
     // Launch configuration, owned by this session rather than the process.
     int render_3d_scale;
     // GC and AFK diagnostics now live in this session, never on a shared
@@ -63,6 +66,12 @@ static inline JarBoxSession *jarbox_session_create(void *vm) {
     __atomic_store_n(&s->references, 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&s->phase, JARBOX_SESSION_STARTING, __ATOMIC_RELEASE);
     return s;
+}
+// Only the launch owner writes this before Java execution.
+static inline void jarbox_session_set_startup_archive(JarBoxSession *s, const char *path) {
+    if (!s || !path || s->startup_archive[0]) return;
+    size_t n = strlen(path);
+    if (n < sizeof(s->startup_archive)) memcpy(s->startup_archive, path, n + 1);
 }
 // Only the launch owner configures the scale, before Java execution.
 static inline void jarbox_session_configure_render_scale(JarBoxSession *s, int requested) {
