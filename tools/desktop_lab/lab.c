@@ -623,7 +623,7 @@ enum { LAT_CAP=8192, LAT_ATTACK=1,LAT_QUEUE=2,LAT_SEND=3,LAT_RX=4,
        LAT_DISPATCH=5,LAT_TARGET_OUT=6,LAT_TARGET_IN=7,LAT_EFFECT=8,LAT_SKILL=9,LAT_ACTOR=10,
        LAT_ACTOR_ID=11,LAT_SLOT_TEXT=12,LAT_SLOT_READY=13,LAT_SLOT_PAINT=14,
        LAT_WIRE_SEND=15,LAT_WIRE_RX=16,LAT_WIRE_TARGET=17,LAT_WIRE_FLUSH=18,
-       LAT_INTERACTION_TX=19,LAT_INTERACTION_RX=20,LAT_INTERACTION_FLUSH=21,LAT_WORLD_COMMIT=22 };
+       LAT_INTERACTION_TX=19,LAT_INTERACTION_RX=20,LAT_INTERACTION_FLUSH=21,LAT_WORLD_COMMIT=22,LAT_HP_COMMIT=23,LAT_HP_WIRE=24 };
 static _Thread_local uint64_t lat_interaction_rx_group;
 static _Thread_local int lat_interaction_rx_cmd=-256;
 static _Thread_local uint64_t lat_wire_group;
@@ -790,7 +790,7 @@ static int latency_interaction_tx(int cmd){
     return cmd==1||cmd==12||cmd==27||cmd==28||cmd==36||cmd==64||cmd==-17;
 }
 static int latency_interaction_rx(int cmd){
-    return cmd==1||cmd==27||cmd==36||cmd==64||cmd==-18||cmd==-16;
+    return cmd==1||cmd==27||cmd==36||cmd==64||cmd==-18||cmd==-16||cmd==-1||cmd==-4||cmd==51;
 }
 /* Numeric allowlist only. For command 28 the reference request uses a
  * zone byte plus an index byte: record zone only for that exact length.
@@ -804,7 +804,35 @@ static void latency_interaction_array(Instance *arr,int incoming,int cmd,uint64_
     int target=-1;
     if(!incoming&&cmd==28&&n==2)target=b[0];
     if(incoming&&cmd==-18&&n>=1)target=b[0];
+    if(incoming&&(cmd==-1||cmd==-4||cmd==51)&&n>=1)target=b[0];
     latency_wire_event(incoming?LAT_INTERACTION_RX:LAT_INTERACTION_TX,0,cmd,n,target,group);
+    /* Exact Nick parser reads an unsigned target byte then signed HP int
+       for HP update/miss; no claim about attacker or request identity. */
+    if(incoming&&(cmd==-1||cmd==51)&&n>=5){
+        uint32_t hp=((uint32_t)b[1]<<24)|((uint32_t)b[2]<<16)|((uint32_t)b[3]<<8)|b[4];
+        latency_wire_event(LAT_HP_WIRE,0,cmd,target,(int32_t)hp,group);
+    }
+}
+/* Called after the audited integer PUTFIELD has committed. Verify the
+ * actual receiver layout; no pointer is retained and no heap walk occurs. */
+void jarbox_lab_latency_hp_write(Runtime *r,Instance *obj,int offset,int value){
+    if(!lat_enabled||!lat_dispatch_group||lat_target<0||lat_target>255||!r||!obj||
+       !latency_method(r->method,"Class_hcb","a","(LClass_bk;)V"))return;
+    int pc=latency_pc(r);
+    if(!((lat_dispatch_cmd==-1&&pc==6400)||(lat_dispatch_cmd==51&&pc==18922)))return;
+    JClass *cl=obj->mb.clazz;
+    if(!cl||cl->status<CLASS_STATUS_PREPARED||!utf8_equals_c(cl->name,"Class_hze"))return;
+    for(int i=0;i<cl->fieldPool.field_used;i++){
+        FieldInfo *f=&cl->fieldPool.field[i];
+        if(!(f->access_flags&ACC_STATIC)&&f->offset_instance==offset&&
+           utf8_equals_c(f->name,"b")&&utf8_equals_c(f->descriptor,"I")){
+            uint64_t epoch=jwo_epoch(atomic_load_explicit(&world_state,memory_order_acquire));
+            pthread_mutex_lock(&lat_lock);
+            latency_append_locked(LAT_HP_COMMIT,1,lat_dispatch_cmd,lat_target,value,pc,lat_dispatch_group,epoch,0);
+            pthread_mutex_unlock(&lat_lock);
+            return;
+        }
+    }
 }
 static void latency_wire_array(Instance *arr,int incoming,uint64_t group){
     if(!arr||arr->mb.type!=MEM_TYPE_ARR||arr->mb.arr_type_index!=DATATYPE_BYTE||!arr->arr_body)return;
