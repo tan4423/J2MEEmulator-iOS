@@ -4641,6 +4641,11 @@ s32 execute_method_impl(MethodInfo *method, Runtime *pruntime) {
                             } else {
                                 ival1 = *((s32 *) (ins->arr_body) + idx);
                                 (sp++)->ivalue = ival1;
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+                                if(lab_latency_event>>10==25)
+                                    jarbox_lab_latency_array(runtime,ins,idx,ival1,4);
+#endif
+
 
 #if _JVM_DEBUG_LOG_LEVEL > 5
                                 invoke_deepth(runtime);
