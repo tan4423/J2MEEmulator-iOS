@@ -37,3 +37,21 @@ class StartupBudgetTest(unittest.TestCase):
         self.assertEqual(r["types"]["3"]["top"][0]["name"],"a")
         with self.assertRaises(ValueError):parse_alloc_diagnostics(log.replace("total=2 omitted=1","total=2 omitted=0"),parse_budget(log))
 if __name__=="__main__":unittest.main()
+
+    def test_clock_calibrated_allocation_estimate(self):
+        from startup_budget_bench import parse_alloc_diagnostics
+        budget={}
+        for phase in ("3","4"):
+            kinds={}
+            for kind,calls,sampled,mw,pw,mc,pc in (("instance",128 if phase=="3" else 0,1 if phase=="3" else 0,10 if phase=="3" else 0,8 if phase=="3" else 0,10 if phase=="3" else 0,8 if phase=="3" else 0),("array",0,0,0,0,0,0)):
+                kinds[kind]={"calls":calls,"sampled_calls":sampled,"malloc_sample_wall_ns":mw,"post_sample_wall_ns":pw,"malloc_sample_cpu_ns":mc,"post_sample_cpu_ns":pc,"estimated_malloc_wall_ns":mw*calls//sampled if sampled else 0,"estimated_post_wall_ns":pw*calls//sampled if sampled else 0}
+            budget[phase]={"allocation_samples":kinds}
+        log="\n".join([
+            "LAB_STARTUP_ALLOC_TYPE phase=3 kind=instance samples=1 bytes=16 name_hex=6a6176612f6c616e672f537472696e67",
+            "LAB_STARTUP_ALLOC_TYPES phase=3 total=1 omitted=0 unrecorded=0",
+            "LAB_STARTUP_ALLOC_TYPES phase=4 total=0 omitted=0 unrecorded=0",
+            "LAB_STARTUP_CLOCK_CAL valid=1 n=4096 first_wall_ns=4096 first_cpu_ns=4096 second_wall_ns=4096 second_cpu_ns=4096",
+        ])
+        result=parse_alloc_diagnostics(log,budget)
+        self.assertEqual(result["corrected_allocation_estimates"]["3"]["corrected_total_wall_ns"],2048)
+        self.assertEqual(result["corrected_allocation_estimates"]["3"]["clock_overhead_estimated_wall_ns"],256)

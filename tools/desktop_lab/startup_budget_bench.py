@@ -57,10 +57,31 @@ def parse_alloc_diagnostics(log,budget):
             if cal is not None or not v or n!=4096:raise ValueError("invalid clock calibration")
             cal={"n":n,"first_wall_ns":fw,"first_cpu_ns":fc,"second_wall_ns":sw,"second_cpu_ns":sc}
     if set(totals)!={3,4} or cal is None:raise ValueError("missing allocation diagnostics")
+    wall_pair=(cal["first_wall_ns"]+cal["second_wall_ns"])/(2*cal["n"])
+    cpu_pair=(cal["first_cpu_ns"]+cal["second_cpu_ns"])/(2*cal["n"])
+    corrected={}
     for p in (3,4):
         n=sum(x["sampled_calls"] for x in budget[str(p)]["allocation_samples"].values())
         if n!=totals[p]["total"] or sum(r["samples"] for r in types[p])+totals[p]["omitted"]!=n:raise ValueError("allocation type conservation")
-    return {"clock_calibration":cal,"types":{str(p):dict(totals[p],top=types[p]) for p in (3,4)}}
+        corrected_kinds={}
+        for kind,x in budget[str(p)]["allocation_samples"].items():
+            sm=x["sampled_calls"];calls=x["calls"]
+            mw=max(0,x["malloc_sample_wall_ns"]-round(sm*wall_pair))
+            pw=max(0,x["post_sample_wall_ns"]-round(sm*wall_pair))
+            mc=max(0,x["malloc_sample_cpu_ns"]-round(sm*cpu_pair))
+            pc=max(0,x["post_sample_cpu_ns"]-round(sm*cpu_pair))
+            corrected_kinds[kind]={
+                "raw_estimated_wall_ns":x["estimated_malloc_wall_ns"]+x["estimated_post_wall_ns"],
+                "clock_overhead_estimated_wall_ns":round(2*calls*wall_pair),
+                "corrected_estimated_malloc_wall_ns":mw*calls//sm if sm else 0,
+                "corrected_estimated_post_wall_ns":pw*calls//sm if sm else 0,
+                "corrected_estimated_cpu_ns":((mc+pc)*calls//sm) if sm else 0}
+        corrected[str(p)]={"allocation_kinds":corrected_kinds,
+            "corrected_total_wall_ns":sum(x["corrected_estimated_malloc_wall_ns"]+x["corrected_estimated_post_wall_ns"] for x in corrected_kinds.values()),
+            "clock_overhead_estimated_wall_ns":sum(x["clock_overhead_estimated_wall_ns"] for x in corrected_kinds.values())}
+    return {"clock_calibration":cal,"clock_pair_wall_ns":wall_pair,"clock_pair_cpu_ns":cpu_pair,
+            "corrected_allocation_estimates":corrected,
+            "types":{str(p):dict(totals[p],top=types[p]) for p in (3,4)}}
 
 def run(build,repeats=3):
     build=pathlib.Path(build).resolve()
