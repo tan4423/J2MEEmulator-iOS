@@ -1059,6 +1059,9 @@ class AppsListViewController: UIViewController,
 
     func managedGameDidPark(_ game: GameViewController) {
         guard managedGames.contains(where: { $0 === game }) else { return }
+        // An in-game tab handoff does not change the JAR's running badge.
+        // Refresh on ordinary Back or on a failed handoff to the library.
+        guard gameTabTransitionCover == nil else { return }
         updateStuckSessionButton()
         springboardCollectionView.reloadData()
     }
@@ -1145,7 +1148,8 @@ class AppsListViewController: UIViewController,
     }
 
     func resumeManagedGame(_ game: GameViewController) {
-        guard canPresentGame, managedGames.contains(where: { $0 === game }),
+        guard canPresentGame, viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive,
+              managedGames.contains(where: { $0 === game }),
               game.ownsLiveGameSession(),
               jvm_bridge_visible_session_token() == 0 else { return }
         presentGame(game, reason: "resume retained game")
@@ -1324,7 +1328,8 @@ class AppsListViewController: UIViewController,
     }
 
     func openGameTabAfterPark(_ source: GameViewController, cloneID: UUID?) {
-        guard canPresentGame, managedGames.contains(where: { $0 === source }),
+        guard canPresentGame, viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive,
+              managedGames.contains(where: { $0 === source }),
               source.parkedSessionToken != nil, source.cloneID != cloneID,
               let app = apps.first(where: { $0.path == source.jarPath }) else { return }
         do {
@@ -1523,6 +1528,7 @@ class AppsListViewController: UIViewController,
                                                name: UIApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(springboardThermalChanged),
                                                name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
+        if gameTabTransitionCover != nil { return }
         logSpringboardEnergyState("library appeared")
         showPendingStatusNotification()
         updateStuckSessionButton()
