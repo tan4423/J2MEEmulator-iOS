@@ -1,5 +1,6 @@
 """Use production UTF-8 implementation with injected allocation failure."""
 from pathlib import Path
+import os
 import shutil
 import subprocess
 import tempfile
@@ -53,6 +54,14 @@ int main(void) {
         assert(b->length==4 && b->data[3]=='/');
         utf8_destroy(a);utf8_destroy(b);
     }
+    for(int n=0;n<=1024;n++){
+        unsigned char raw[1030];
+        for(int j=0;j<1030;j++)raw[j]=(unsigned char)(j*31+n);
+        Utf8String *x=utf8_create_part_c((const char*)raw,3,n);
+        assert(x&&x->length==n&&!memcmp(x->data,raw+3,n));
+        assert(utf8_cstr(x)[n]==0);
+        utf8_destroy(x);
+    }
     puts("10000 UTF-8 growth, alias, normalization and equality cycles PASS");
 }
 """
@@ -65,4 +74,7 @@ class Utf8HotPathTest(unittest.TestCase):
             (p/"test.c").write_text(C)
             subprocess.run([cc,"-std=gnu11","-O2","-I",str(UTIL),str(p/"test.c"),"-o",str(p/"test")],check=True,timeout=60)
             subprocess.run([str(p/"test")],check=True,timeout=20)
+            subprocess.run([cc,"-std=gnu11","-O2","-DJARBOX_DESKTOP_LAB=1","-I",str(UTIL),str(p/"test.c"),"-o",str(p/"test-lab")],check=True,timeout=60)
+            for mode in ("0","1"):
+                subprocess.run([str(p/"test-lab")],env=dict(os.environ,JARBOX_LAB_STRING_FAST=mode),check=True,timeout=20)
 if __name__=="__main__":unittest.main()

@@ -11,6 +11,7 @@
 #include "../utils/miniz_wrapper.h"
 #include "jvm_util.h"
 #include "jarbox_startup_budget.h"
+#include "jarbox_startup_string_fast.h"
 #include <stdint.h>
 #include <stdatomic.h>
 #include <time.h>
@@ -1804,7 +1805,15 @@ Instance *jstring_create(Utf8String *src, Runtime *runtime) {
 
     c8 *ptr = jstring_get_value_ptr(jstring, runtime);
     s32 c8len = (src->length + 1) * DATA_TYPE_BYTES[DATATYPE_JCHAR];
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+    u16 small[256];
+    int use_small=jarbox_startup_string_fast() && src->length>=0 &&
+        src->length<256 && c8len>0 && (size_t)c8len<=sizeof small;
+    u16 *buf=use_small?small:jvm_calloc(c8len);
+    if(use_small)memset(small,0,(size_t)c8len);
+#else
     u16 *buf = jvm_calloc(c8len);
+#endif
     s32 len = utf8_2_unicode(src, buf, c8len / DATA_TYPE_BYTES[DATATYPE_JCHAR]);
     if (len >= 0) {//可能解析出错
         Instance *arr = jstring_get_value_array(jstring, runtime);
@@ -1814,7 +1823,11 @@ Instance *jstring_create(Utf8String *src, Runtime *runtime) {
         }
         memcpy(arr->arr_body, buf, len * DATA_TYPE_BYTES[DATATYPE_JCHAR]);
     }
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+    if(!use_small)jvm_free(buf);
+#else
     jvm_free(buf);
+#endif
     jstring_set_count(jstring, len, runtime);//设置长度
     instance_release_from_thread(jstring, runtime);
     return jstring;

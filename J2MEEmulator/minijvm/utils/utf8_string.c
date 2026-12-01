@@ -4,6 +4,8 @@
 #include <string.h>
 #include "utf8_string.h"
 #include "d_type.h"
+#include "jarbox_startup_string_fast.h"
+static int utf8_append_block(Utf8String *dst, const void *data, int len);
 
 Utf8String *utf8_create() {
 
@@ -60,6 +62,11 @@ Utf8String *utf8_create_part(Utf8String *str, int start, int len) {
 
 Utf8String *utf8_create_part_c(char const *str, int start, int len) {
     Utf8String *uni_str = utf8_create();
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+    if (!uni_str) return NULL;
+    if (jarbox_startup_string_fast() && str && start>=0 && len>0 &&
+        utf8_append_block(uni_str,str+start,len)) return uni_str;
+#endif
     int i;
     for (i = 0; i < len; i++) {
         utf8_pushback(uni_str, str[start + i]);
