@@ -13,6 +13,7 @@ def fixture(alloc_wall=0,period=128):
             lines.append(f"LAB_STARTUP_BUCKET phase={phase} name={name} wall_ns={bw} cpu_ns={bc} calls={count}")
         sw=sample_wall if phase==3 else 2
         lines.append(f"LAB_STARTUP_ALLOC_SAMPLE phase={phase} period={period} calls={calls} sampled_calls={sampled} sample_wall_ns={sw} sample_cpu_ns={sw} estimated_wall_ns={sw*calls//sampled} estimated_cpu_ns={sw*calls//sampled}")
+        lines.append(f"LAB_STARTUP_GC_WORKER phase={phase} cpu_ns=3 cycles=1")
     return "\n".join(lines)
 
 class StartupBudgetTest(unittest.TestCase):
@@ -21,6 +22,7 @@ class StartupBudgetTest(unittest.TestCase):
         self.assertEqual(result["3"]["allocation_sample"]["estimated_wall_ns"],640)
         self.assertEqual(result["3"]["buckets"]["alloc"]["wall_ns"],0)
         self.assertEqual(result["3"]["buckets"]["alloc"]["calls"],128)
+        self.assertEqual(result["3"]["gc_worker"],{"cpu_ns":3,"cycles":1})
     def test_reject_allocation_double_count(self):
         with self.assertRaises(ValueError):parse_budget(fixture(alloc_wall=1))
     def test_reject_wrong_sampling_period(self):
