@@ -17,6 +17,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Native persistent cache ownership and fault gate
+        run: python3 -m unittest discover -s tools/tests -p 'test_startup_pack_lab.py' -v
       - run: sudo apt-get update && sudo apt-get install -y libsdl2-dev libcairo2-dev
       - run: bash tools/desktop_lab/build.sh "$RUNNER_TEMP/lab"
       - name: Persistent raw cache and fallback runtime
