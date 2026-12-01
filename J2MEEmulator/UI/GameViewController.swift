@@ -1332,7 +1332,7 @@ class GameViewController: UIViewController {
             // accepted surface, not login readiness or physical scan-out.
             let requestField = requestedMs.map { String(format: "%.1f", $0) } ?? "unknown"
             JarBoxFlightRecorder.shared.nativeSample(
-                "event=startup_surface token=\(gameSessionToken) surface=\(readySurface) admission_ms=\(startupAdmissionMs) launch_to_surface_ms=\(String(format: "%.1f", elapsedMs)) request_to_surface_ms=\(requestField)")
+                "event=startup_surface token=\(gameSessionToken) surface=\(readySurface) uptime_ms=\(String(format: "%.3f", now * 1000)) admission_ms=\(startupAdmissionMs) launch_to_surface_ms=\(String(format: "%.1f", elapsedMs)) request_to_surface_ms=\(requestField)")
             NSLog("[JarBoxVM][Startup] first_surface=%@", startupFirstSurface)
             JarBoxBackgroundDiagnostics.recordIncident("first_surface", token: gameSessionToken)
         }
