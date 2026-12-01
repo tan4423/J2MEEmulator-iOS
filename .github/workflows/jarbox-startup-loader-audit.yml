@@ -27,6 +27,11 @@ jobs:
           (cd "$RUNNER_TEMP/classes"; jar xf "$rt" 'sun/misc/Launcher.class' 'sun/misc/Launcher$AppClassLoader.class' 'sun/misc/Launcher$ExtClassLoader.class' 'java/lang/ClassLoader.class')
           javap -c -p "$RUNNER_TEMP/classes/sun/misc/Launcher.class" "$RUNNER_TEMP/classes/sun/misc/Launcher\$AppClassLoader.class" "$RUNNER_TEMP/classes/sun/misc/Launcher\$ExtClassLoader.class" "$RUNNER_TEMP/classes/java/lang/ClassLoader.class" > "$RUNNER_TEMP/loader.txt"
           cat "$RUNNER_TEMP/loader.txt"
+          (cd "$RUNNER_TEMP/classes"; jar xf "$rt" org/mini/vm/VmUtil.class org/mini/zip/ZipFile.class java/util/zip/ZipFile.class java/lang/Class.class)
+          for class in org/mini/vm/VmUtil org/mini/zip/ZipFile java/util/zip/ZipFile java/lang/Class; do
+            test -f "$RUNNER_TEMP/classes/$class.class" || continue
+            javap -c -p "$RUNNER_TEMP/classes/$class.class"
+          done
       - name: Inventory archive overlap
         run: |
           python3 - <<'PY'
