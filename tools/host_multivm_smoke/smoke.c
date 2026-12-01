@@ -515,7 +515,7 @@ int main(int argc, char **argv) {
         start_job(&a); join_job(&a);
         init_job(&b, argv, "B", "short", bport+1, base);
         start_job(&b); join_job(&b);
-        printf("prepared reuse A candidates=%llu hits=%llu bytes=%llu; B candidates=%llu hits=%llu bytes=%llu\\n",
+        printf("prepared reuse A candidates=%llu hits=%llu bytes=%llu; B candidates=%llu hits=%llu bytes=%llu\n",
             (unsigned long long)a.prepared_candidates,(unsigned long long)a.prepared_hits,
             (unsigned long long)a.prepared_hit_bytes,(unsigned long long)b.prepared_candidates,
             (unsigned long long)b.prepared_hits,(unsigned long long)b.prepared_hit_bytes);
