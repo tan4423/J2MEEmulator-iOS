@@ -8,6 +8,9 @@ extern "C" {
 #include "bytebuf.h"
 #include "arraylist.h"
 #include "utf8_string.h"
+#if defined(__APPLE__) || defined(__linux__)
+#include <sys/stat.h>
+#endif
 
 s32 zip_loadfile(char const *jarpath, char const *filename, ByteBuf *buf);
 
@@ -16,6 +19,11 @@ s32 zip_classpath_loadfile(const char *jarpath, const char *filename, ByteBuf *b
 // Optional outcome: 0 normal/fallback/error, 1 verified byte hit,
 // 2 verified negative lookup hit. Identical load result and ownership.
 s32 zip_classpath_loadfile_profiled(const char *jarpath, const char *filename, ByteBuf *buf, int *hit_kind);
+#if defined(__APPLE__) || defined(__linux__)
+// Same-call metadata from classpath directory classification; the reader
+// still checks archive identity after extraction/cache copy.
+s32 zip_classpath_loadfile_stat(const char *jarpath, const char *filename, ByteBuf *buf, int *hit_kind, const struct stat *initial);
+#endif
 void zip_classpath_cache_trim(void);
 
 s32 zip_loadfile_to_mem(char const *jarpath, char const *filename, c8 *buf, s64 bufsize);
