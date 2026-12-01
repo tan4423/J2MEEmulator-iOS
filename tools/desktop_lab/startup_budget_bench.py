@@ -35,6 +35,33 @@ def parse_budget(log):
         if set(s)!={"instance","array"} or g["alloc"]["calls"]!=s["instance"]["calls"]+s["array"]["calls"] or g["alloc"]["wall_ns"] or g["alloc"]["cpu_ns"]:raise ValueError("allocation sample must remain nonexclusive")
     return {str(p):dict(roots[p],buckets=groups[p],allocation_samples=samples[p],gc_worker=gc[p]) for p in roots}
 
+
+def parse_alloc_diagnostics(log,budget):
+    types={3:[],4:[]};totals={};cal=None
+    for line in log.splitlines():
+        q=re.fullmatch(r"LAB_STARTUP_ALLOC_TYPE phase=([34]) kind=(instance|array) samples=(\d+) bytes=(\d+) name_hex=([0-9a-f]{2,192})",line)
+        if q:
+            p,kind,n,bytes_,name=q.groups();p=int(p);n=int(n)
+            if len(name)%2 or not n or len(types[p])>=12:raise ValueError("invalid allocation type")
+            name=bytes.fromhex(name).decode("utf-8","backslashreplace")
+            if any(r["kind"]==kind and r["name"]==name for r in types[p]):raise ValueError("duplicate allocation type")
+            types[p].append({"kind":kind,"name":name,"samples":n,"sample_bytes":int(bytes_)})
+        q=re.fullmatch(r"LAB_STARTUP_ALLOC_TYPES phase=([34]) total=(\d+) omitted=(\d+) unrecorded=(\d+)",line)
+        if q:
+            p,n,o,u=map(int,q.groups())
+            if p in totals or not 0<=u<=o<=n:raise ValueError("invalid allocation type totals")
+            totals[p]={"total":n,"omitted":o,"unrecorded":u}
+        q=re.fullmatch(r"LAB_STARTUP_CLOCK_CAL valid=([01]) n=(\d+) first_wall_ns=(\d+) first_cpu_ns=(\d+) second_wall_ns=(\d+) second_cpu_ns=(\d+)",line)
+        if q:
+            v,n,fw,fc,sw,sc=map(int,q.groups())
+            if cal is not None or not v or n!=4096:raise ValueError("invalid clock calibration")
+            cal={"n":n,"first_wall_ns":fw,"first_cpu_ns":fc,"second_wall_ns":sw,"second_cpu_ns":sc}
+    if set(totals)!={3,4} or cal is None:raise ValueError("missing allocation diagnostics")
+    for p in (3,4):
+        n=sum(x["sampled_calls"] for x in budget[str(p)]["allocation_samples"].values())
+        if n!=totals[p]["total"] or sum(r["samples"] for r in types[p])+totals[p]["omitted"]!=n:raise ValueError("allocation type conservation")
+    return {"clock_calibration":cal,"types":{str(p):dict(totals[p],top=types[p]) for p in (3,4)}}
+
 def run(build,repeats=3):
     build=pathlib.Path(build).resolve()
     env={k:v for k,v in os.environ.items() if k not in ("ONEFLOW_GITHUB_TOKEN","GH_TOKEN","GITHUB_TOKEN") and not k.startswith(("JARBOX_","TREO_"))}
@@ -49,6 +76,7 @@ def run(build,repeats=3):
                 row={"mode":mode,**parse(log,"prepared")}
                 if mode=="on":
                     row["budget"]=parse_budget(log)
+                    row["allocation_diagnostics"]=parse_alloc_diagnostics(log,row["budget"])
                     b=row["budget"]["3"]["buckets"]
                     if not all(b[k]["calls"] for k in ("alloc","class_parse","class_io")):raise ValueError("empty expected constructor work")
                 elif "LAB_STARTUP_BUCKET " in log:raise ValueError("unexpected enabled profiler")

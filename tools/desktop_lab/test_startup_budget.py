@@ -1,6 +1,6 @@
 """Parser and non-exclusive sampled allocation attribution invariants."""
 import unittest
-from startup_budget_bench import parse_budget,NAMES
+from startup_budget_bench import parse_budget,parse_alloc_diagnostics,NAMES
 
 def fixture(alloc_wall=0,period=128):
     lines=[]
@@ -31,4 +31,9 @@ class StartupBudgetTest(unittest.TestCase):
     def test_reject_missing_sample(self):
         with self.assertRaises(ValueError):parse_budget("\n".join(x for x in fixture().splitlines() if "ALLOC_SAMPLE" not in x))
 
+    def test_allocation_type_conservation(self):
+        log=fixture()+"\nLAB_STARTUP_ALLOC_TYPE phase=3 kind=instance samples=1 bytes=16 name_hex=61\nLAB_STARTUP_ALLOC_TYPES phase=3 total=2 omitted=1 unrecorded=0\nLAB_STARTUP_ALLOC_TYPES phase=4 total=1 omitted=1 unrecorded=1\nLAB_STARTUP_CLOCK_CAL valid=1 n=4096 first_wall_ns=4096 first_cpu_ns=4096 second_wall_ns=4096 second_cpu_ns=4096"
+        r=parse_alloc_diagnostics(log,parse_budget(log))
+        self.assertEqual(r["types"]["3"]["top"][0]["name"],"a")
+        with self.assertRaises(ValueError):parse_alloc_diagnostics(log.replace("total=2 omitted=1","total=2 omitted=0"),parse_budget(log))
 if __name__=="__main__":unittest.main()

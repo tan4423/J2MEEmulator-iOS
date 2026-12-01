@@ -1431,6 +1431,7 @@ Instance *jarray_create_by_class(Runtime *runtime, s32 count, JClass *clazz) {
     arr->arr_length = count;
     if (arr->arr_length)arr->arr_body = (c8 *) (&arr[1]);
     gc_obj_reg(runtime, arr);
+    JB_ALLOC_FINISH(clazz,insSize);
 //    jvm_printf("%s\n", utf8_cstr(clazz->name));
 //    if(utf8_equals_c(clazz->name,"[Lorg/mini/util/StringFormatImpl$FmtCmpnt;")){
 //        int debug = 1;
@@ -1576,6 +1577,7 @@ Instance *instance_create(Runtime *runtime, JClass *clazz) {
 //        s32 debug = 1;
 //    }
     gc_obj_reg(runtime, ins);
+    JB_ALLOC_FINISH(clazz,insSize);
     return ins;
 }
 

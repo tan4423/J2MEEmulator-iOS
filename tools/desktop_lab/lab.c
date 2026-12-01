@@ -497,6 +497,7 @@ FN(startupPhase){
     uint64_t gc_cpu=s?__atomic_load_n(&s->treo_state.gc_worker_cpu_ns,__ATOMIC_RELAXED):0;
     uint64_t gc_cycles=s?__atomic_load_n(&s->treo_state.gc_worker_cycles,__ATOMIC_RELAXED):0;
     if(budget_enabled&&(I(0)==3||I(0)==4))jb_budget_end(I(0),gc_cpu,gc_cycles);
+    if(budget_enabled&&I(0)==4)jb_budget_clock_calibrate();
 #endif
     fprintf(stderr,"LAB_STARTUP phase=%d ns=%lld\n",I(0),(long long)J(1));
 #if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
