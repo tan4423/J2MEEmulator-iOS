@@ -6,6 +6,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+#include <time.h>
+#endif
 #include "../utils/bytebuf.h"
 #include "../utils/miniz_wrapper.h"
 #include "jvm.h"
@@ -54,6 +57,26 @@ void jarbox_prepared_code_cache_trim(void) {
 
 void _annotations_destroy(RuntimeVisibleAnnotationsAttr *annotations);
 
+/* Preserve legacy byte semantics: modified UTF-8 encodes NUL as C0 80,
+ * while the old loop drops literal zero bytes. Batch only complete,
+ * zero-free input. Malformed/truncated input and failed growth use the
+ * original loop. Each class still owns a separate mutable Utf8String. */
+static void jarbox_parse_cp_utf8(ByteBuf *buf, Utf8String *dst, s32 size) {
+    if (dst && dst->length == 0 && size > 0 &&
+        bytebuf_hasmore(buf, (u32)size) &&
+        !memchr(buf->buf + buf->rp, 0, (size_t)size)) {
+        utf8_append_data(dst, buf->buf + buf->rp, size);
+        if (dst->length == size) {
+            buf->rp += (u32)size;
+            return;
+        }
+    }
+    for (s32 i = 0; i < size; ++i) {
+        u8 ch = (u8)bytebuf_read(buf);
+        utf8_append_part_c(dst, &ch, 0, 1);
+    }
+}
+
 /* parse UTF-8 String */
 void *_parseCPString(JClass *_this, ByteBuf *buf, s32 index) {
 
@@ -69,12 +92,7 @@ void *_parseCPString(JClass *_this, ByteBuf *buf, s32 index) {
     ptr->string_size = s2c.s;
 
     ptr->utfstr = utf8_create();
-    s32 i = 0;
-    for (; i < ptr->string_size; i++) {
-        u8 ch = (u8) bytebuf_read(buf);//0;
-        //fread(&ch, 1, 1, fp);
-        utf8_append_part_c(ptr->utfstr, &ch, 0, 1);
-    }
+    jarbox_parse_cp_utf8(buf, ptr->utfstr, ptr->string_size);
     arraylist_push_back(_this->constantPool.utf8CP, ptr);
     return ptr;
 }
@@ -2181,6 +2199,21 @@ s32 _LOAD_CLASS_FROM_BYTES(JClass *_this, ByteBuf *buf) {
     return 0;
 }
 
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+/* Inclusive timing: recursive preparation can load another class.
+ * These sums are not additive critical-path durations. */
+static uint64_t jarbox_class_profile_clock(clockid_t clock) {
+    struct timespec t;
+    if (clock_gettime(clock, &t) != 0) return 0;
+    return (uint64_t)t.tv_sec * UINT64_C(1000000000) + (uint64_t)t.tv_nsec;
+}
+static void jarbox_class_profile_add(uint64_t *counter, uint64_t start, clockid_t clock) {
+    uint64_t end = jarbox_class_profile_clock(clock);
+    if (start && end >= start)
+        __atomic_fetch_add(counter, end - start, __ATOMIC_RELAXED);
+}
+#endif
+
 JClass *class_parse(Instance *loader, ByteBuf *bytebuf, Runtime *runtime) {
     JClass *tmpclazz = NULL, *tmp_for_del = NULL;
     if (bytebuf != NULL) {
@@ -2193,7 +2226,18 @@ JClass *class_parse(Instance *loader, ByteBuf *bytebuf, Runtime *runtime) {
         JarBoxPreparedProfile *previous_profile = jarbox_prepared_profile;
         jarbox_prepared_profile = jvm->session ? &profile : NULL;
 #endif
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+        uint64_t wall0 = jarbox_class_profile_clock(CLOCK_MONOTONIC);
+        uint64_t cpu0 = jarbox_class_profile_clock(CLOCK_THREAD_CPUTIME_ID);
+#endif
         s32 iret = tmp_for_del->_load_class_from_bytes(tmp_for_del, bytebuf);//load file
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+        if (jvm->session) {
+            jarbox_class_profile_add(&jvm->session->lab_class_parse_cpu_ns, cpu0, CLOCK_THREAD_CPUTIME_ID);
+            jarbox_class_profile_add(&jvm->session->lab_class_parse_wall_ns, wall0, CLOCK_MONOTONIC);
+            __atomic_fetch_add(&jvm->session->lab_class_parse_calls, 1, __ATOMIC_RELAXED);
+        }
+#endif
 #if defined(__APPLE__) || defined(__linux__)
         jarbox_prepared_profile = previous_profile;
         if (jvm->session && profile.candidates) {
@@ -2211,7 +2255,18 @@ JClass *class_parse(Instance *loader, ByteBuf *bytebuf, Runtime *runtime) {
                 tmpclazz = tmp_for_del;
                 tmp_for_del = NULL;
                 classes_put(jvm, tmpclazz);
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+                wall0 = jarbox_class_profile_clock(CLOCK_MONOTONIC);
+                cpu0 = jarbox_class_profile_clock(CLOCK_THREAD_CPUTIME_ID);
+#endif
                 class_prepar(loader, tmpclazz, runtime);
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+                if (jvm->session) {
+                    jarbox_class_profile_add(&jvm->session->lab_class_prepare_cpu_ns, cpu0, CLOCK_THREAD_CPUTIME_ID);
+                    jarbox_class_profile_add(&jvm->session->lab_class_prepare_wall_ns, wall0, CLOCK_MONOTONIC);
+                    __atomic_fetch_add(&jvm->session->lab_class_prepare_calls, 1, __ATOMIC_RELAXED);
+                }
+#endif
                 if (jdwp_client_count(jvm->jdwpserver) && tmpclazz)event_on_class_prepare(jvm->jdwpserver, runtime, tmpclazz);
 #if _JVM_DEBUG_LOG_LEVEL > 2
                 jvm_printf("load class (%016llx load %016llx):  %s \n", (s64) (intptr_t) loader, (s64) (intptr_t) tmpclazz, utf8_cstr(tmpclazz->name));

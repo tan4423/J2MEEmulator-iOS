@@ -485,7 +485,20 @@ FN(pollInputEvent){
     PR(a);OK;
 }
 FN(netTraceStage){int stage=I(0);if(stage>=0&&stage<32)atomic_fetch_add(&net_stages[stage],1);OK;}
-FN(startupPhase){fprintf(stderr,"LAB_STARTUP phase=%d ns=%lld\n",I(0),(long long)J(1));OK;}
+FN(startupPhase){
+    fprintf(stderr,"LAB_STARTUP phase=%d ns=%lld\n",I(0),(long long)J(1));
+#if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
+    JarBoxSession *s=r->jvm->session;
+    if(s)fprintf(stderr,"LAB_CLASS_STARTUP phase=%d parse_calls=%llu parse_wall_ns=%llu parse_cpu_ns=%llu prepare_calls=%llu prepare_wall_ns=%llu prepare_cpu_ns=%llu\n",I(0),
+        (unsigned long long)__atomic_load_n(&s->lab_class_parse_calls,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&s->lab_class_parse_wall_ns,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&s->lab_class_parse_cpu_ns,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&s->lab_class_prepare_calls,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&s->lab_class_prepare_wall_ns,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&s->lab_class_prepare_cpu_ns,__ATOMIC_RELAXED));
+#endif
+    OK;
+}
 FN(reportLaunchError){/* Do not persist exception strings that may contain credentials. */unsupported("MIDlet launch/lifecycle failure");OK;}
 /* These hooks describe the explicitly selected compatible/full-paint baseline.
    No headless authorization is granted by the lab. */
