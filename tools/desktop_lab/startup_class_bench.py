@@ -59,7 +59,7 @@ def parse(log,mode,require_exit=True):
             if k in details or set(row)!=set(KEYS) or min(row.values())<0:raise ValueError("class profile")
             details[k]=row
     if set(phases)!={1,2,3,4} or set(details)!=set(phases):raise ValueError("incomplete startup profile")
-    if "STARTUP_CLASS_ORACLE "+str(COUNT) not in log or (require_exit and not re.search(r"LAB_EXIT rc=0 failed=0",log)):raise ValueError("fixture oracle failed")
+    if log.count("STARTUP_CLASS_ORACLE "+str(COUNT))!=1 or (require_exit and not re.search(r"LAB_EXIT rc=0 failed=0",log)):raise ValueError("fixture oracle failed, oracle_count="+str(log.count("STARTUP_CLASS_ORACLE "+str(COUNT))))
     if details[3]["parse_calls"]<COUNT or details[3]["pool_cpu_ns"]<=0:raise ValueError("profile empty")
     if mode=="prepared" and details[3]["prepared_hits"]<COUNT-1:raise ValueError("prepared cache did not hit repeated method bodies")
     if mode!="prepared" and details[3]["prepared_hits"]!=0:raise ValueError("prepared cache unexpectedly enabled")
@@ -103,7 +103,10 @@ def run_reuse(build,repeats=3):
                 raise ValueError("reuse lifecycle oracle failed "+log[-500:])
             group=[]
             for lane,segment in zip(parts[1::2],parts[2::2]):
-                parsed=parse(segment,"prepared",require_exit=False)
+                try:
+                    parsed=parse(segment,"prepared",require_exit=False)
+                except ValueError as exc:
+                    raise ValueError(lane+": "+str(exc)+"; fixed synthetic fixture tail="+segment[-1100:]) from exc
                 matches=result_re.findall(segment)
                 if len(matches)!=1:raise ValueError("missing reuse metrics")
                 wall,rc,zh,zp,ph,pc=map(int,matches[0])

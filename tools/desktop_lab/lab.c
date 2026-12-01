@@ -687,6 +687,7 @@ static void run_vm_once(const char *private_save){
         ArrayList *args=arraylist_create(0);arraylist_push_back(args,game_path);
         rc=call_main(vm,"javax/microedition/shell/MIDletRunner",args);arraylist_destroy(args);
         if(startup_reuse_fixture) {
+            fflush(stdout); // keep Java oracle before this leg's end marker
             JarBoxSession *s=vm->session;
             fprintf(stderr,"LAB_REUSE_RESULT ns=%llu rc=%d zip_hits=%llu zip_probes=%llu prepared_hits=%llu prepared_candidates=%llu\n",
                 (unsigned long long)(ns(CLOCK_MONOTONIC)-begin),rc,
@@ -818,6 +819,7 @@ int main(int argc,char**argv){
     if(startup_reuse_fixture&&(!fixture_ui||trace_graph||logic_mode||
        getenv("JARBOX_LAB_TEST_CONTROL")||getenv("JARBOX_LAB_TEST_SINK")||
        getenv("JARBOX_LAB_TEST_PORT")))return 2;
+    if(startup_reuse_fixture)setvbuf(stdout,NULL,_IONBF,0);
     sink_fixture=fixture_ui&&getenv("JARBOX_LAB_TEST_SINK")!=NULL;
     sink_admitted=sink_fixture||nick_archive(game_path);
     map_fixture=sink_fixture&&getenv("JARBOX_LAB_TEST_MAP")&&strcmp(getenv("JARBOX_LAB_TEST_MAP"),"1")==0;

@@ -23,12 +23,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 tools/desktop_lab/startup_class_bench.py "$RUNNER_TEMP/lab" --repeats 3 | tee "$RUNNER_TEMP/startup.json"
+          python3 -I tools/desktop_lab/startup_class_bench.py "$RUNNER_TEMP/lab" --repeats 3 | tee "$RUNNER_TEMP/startup.json"
           test -s "$RUNNER_TEMP/startup.json"
       - name: Same-process cold hot reset startup
         run: |
           set -o pipefail
-          python3 tools/desktop_lab/startup_class_bench.py "$RUNNER_TEMP/lab" --reuse --repeats 3 | tee "$RUNNER_TEMP/reuse.json"
+          python3 -I tools/desktop_lab/startup_class_bench.py "$RUNNER_TEMP/lab" --reuse --repeats 3 | tee "$RUNNER_TEMP/reuse.json"
           test -s "$RUNNER_TEMP/reuse.json"
       - uses: actions/upload-artifact@v4
         with:
