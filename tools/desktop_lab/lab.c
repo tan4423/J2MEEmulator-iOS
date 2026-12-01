@@ -15,6 +15,8 @@
 #include <stddef.h>
 #include <unistd.h>
 #include <sys/syscall.h>
+#include <sys/stat.h>
+#include "miniz_wrapper.h"
 #include "jvm.h"
 #include "jvm_util.h"
 #include "garbage.h"
@@ -648,7 +650,10 @@ static void sample_vm_gc(MiniJVM *vm){
     uint64_t sample=__atomic_load_n(&vm->collector->jarbox_status_heap_sample,__ATOMIC_ACQUIRE);
     if(sample)atomic_store(&gc_heap_sample,sample-1);
 }
-static void *run_vm(void *unused){
+static int startup_reuse_fixture;
+static void run_vm_once(const char *private_save){
+    uint64_t begin=ns(CLOCK_MONOTONIC);
+    rc=1;
     MiniJVM *vm=jvm_create(); if(!vm)goto done;
     if(!jarbox_native_heap_register_vm(vm)){
         jarbox_session_begin_stop(vm->session);(void)jarbox_session_mark_dead(vm->session);
@@ -665,7 +670,7 @@ static void *run_vm(void *unused){
     if(!jvm_init(vm,rt_path,cp)){
         native_reg_lib(vm,methods,sizeof methods/sizeof methods[0]);
         sys_properties_set_c(vm,"os.name","iOS"); /* match game-facing profile, not host OS */
-        sys_properties_set_c(vm,"app.save.root",save_path);
+        sys_properties_set_c(vm,"app.save.root",(char *)private_save);
         sys_properties_set_c(vm,"microedition.platform","Apple/iPhone");
         sys_properties_set_c(vm,"microedition.encoding","UTF-8");sys_properties_set_c(vm,"microedition.locale","en");
         sys_properties_set_c(vm,"microedition.profiles","MIDP-2.0");sys_properties_set_c(vm,"microedition.configuration","CLDC-1.1");
@@ -681,6 +686,15 @@ static void *run_vm(void *unused){
         pthread_mutex_lock(&vm_lock);active_vm=vm;pthread_mutex_unlock(&vm_lock);
         ArrayList *args=arraylist_create(0);arraylist_push_back(args,game_path);
         rc=call_main(vm,"javax/microedition/shell/MIDletRunner",args);arraylist_destroy(args);
+        if(startup_reuse_fixture) {
+            JarBoxSession *s=vm->session;
+            fprintf(stderr,"LAB_REUSE_RESULT ns=%llu rc=%d zip_hits=%llu zip_probes=%llu prepared_hits=%llu prepared_candidates=%llu\n",
+                (unsigned long long)(ns(CLOCK_MONOTONIC)-begin),rc,
+                (unsigned long long)__atomic_load_n(&s->shared_zip_hits,__ATOMIC_RELAXED),
+                (unsigned long long)__atomic_load_n(&s->shared_zip_probes,__ATOMIC_RELAXED),
+                (unsigned long long)__atomic_load_n(&s->shared_prepared_hits,__ATOMIC_RELAXED),
+                (unsigned long long)__atomic_load_n(&s->shared_prepared_candidates,__ATOMIC_RELAXED));
+        }
         pthread_mutex_lock(&vm_lock);
         sample_vm_gc(vm);
         active_vm=NULL;
@@ -690,7 +704,26 @@ static void *run_vm(void *unused){
     vm->collector->exit_flag=1;jarbox_session_begin_stop(vm->session);
     gc_request_thread_status(vm->collector,GARBAGE_THREAD_STOP);thread_stop_all(vm);
     jvm_destroy(vm);jarbox_native_heap_unregister_key(key);
-done:atomic_store(&finished,1);return NULL;
+done:return;
+}
+static void *run_vm(void *unused){
+    (void)unused;
+    if(!startup_reuse_fixture)run_vm_once(save_path);
+    else {
+        // A single owner thread runs fresh VMs serially. No retained heap,
+        // no account/network activity, and no changes to production startup.
+        const char *lanes[]={"cold","hot","reset"};
+        for(int i=0;i<3;i++){
+            char root[4096];
+            int n=snprintf(root,sizeof root,"%s/%s",save_path,lanes[i]);
+            if(n<0||(size_t)n>=sizeof root||mkdir(root,0700)){rc=1;break;}
+            if(i!=1){zip_classpath_cache_trim();jarbox_prepared_code_cache_trim();}
+            fprintf(stderr,"LAB_REUSE_BEGIN %s\n",lanes[i]);
+            run_vm_once(root);
+            if(rc||atomic_load(&failed)||atomic_load(&stop_requested))break;
+        }
+    }
+    atomic_store(&finished,1);return NULL;
 }
 static void enqueue(Event e){LOCK;if(wr-rd>=MAX_EVENTS){event_overflow++;unsupported("input queue overflow");}else {events[wr++%MAX_EVENTS]=e;display_signal_locked();}UNLOCK;}
 static int queue_sleep_toggle(int physical){
@@ -780,6 +813,11 @@ int main(int argc,char**argv){
     jarbox_lab_test_monitors=getenv("JARBOX_LAB_TEST_MONITORS")&&strcmp(getenv("JARBOX_LAB_TEST_MONITORS"),"1")==0;
     if(fixture_ui&&(!getenv("SDL_VIDEODRIVER")||strcmp(getenv("SDL_VIDEODRIVER"),"dummy")||!strstr(game_path,"/fixture.jar")))return 2;
     jarbox_lab_dispatch_fixture=fixture_ui&&getenv("JARBOX_LAB_TEST_DISPATCH")&&strcmp(getenv("JARBOX_LAB_TEST_DISPATCH"),"1")==0;
+    startup_reuse_fixture=getenv("JARBOX_LAB_STARTUP_REUSE")&&
+        !strcmp(getenv("JARBOX_LAB_STARTUP_REUSE"),"1");
+    if(startup_reuse_fixture&&(!fixture_ui||trace_graph||logic_mode||
+       getenv("JARBOX_LAB_TEST_CONTROL")||getenv("JARBOX_LAB_TEST_SINK")||
+       getenv("JARBOX_LAB_TEST_PORT")))return 2;
     sink_fixture=fixture_ui&&getenv("JARBOX_LAB_TEST_SINK")!=NULL;
     sink_admitted=sink_fixture||nick_archive(game_path);
     map_fixture=sink_fixture&&getenv("JARBOX_LAB_TEST_MAP")&&strcmp(getenv("JARBOX_LAB_TEST_MAP"),"1")==0;

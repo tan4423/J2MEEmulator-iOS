@@ -45,7 +45,7 @@ def fixture(root,build,env):
         for f in sorted(classes.rglob("*.class")):z.write(f,f.relative_to(classes).as_posix())
     return jar
 
-def parse(log,mode):
+def parse(log,mode,require_exit=True):
     phases={}; details={}
     for line in log.splitlines():
         p=PHASE.fullmatch(line)
@@ -59,7 +59,7 @@ def parse(log,mode):
             if k in details or set(row)!=set(KEYS) or min(row.values())<0:raise ValueError("class profile")
             details[k]=row
     if set(phases)!={1,2,3,4} or set(details)!=set(phases):raise ValueError("incomplete startup profile")
-    if "STARTUP_CLASS_ORACLE "+str(COUNT) not in log or not re.search(r"LAB_EXIT rc=0 failed=0",log):raise ValueError("fixture oracle failed")
+    if "STARTUP_CLASS_ORACLE "+str(COUNT) not in log or (require_exit and not re.search(r"LAB_EXIT rc=0 failed=0",log)):raise ValueError("fixture oracle failed")
     if details[3]["parse_calls"]<COUNT or details[3]["pool_cpu_ns"]<=0:raise ValueError("profile empty")
     if mode=="prepared" and details[3]["prepared_hits"]<COUNT-1:raise ValueError("prepared cache did not hit repeated method bodies")
     if mode!="prepared" and details[3]["prepared_hits"]!=0:raise ValueError("prepared cache unexpectedly enabled")
@@ -87,8 +87,42 @@ def run(build,repeats=3):
             med[mode].update({k:statistics.median(r["class_at_constructor"][k] for r in group)/(1e6 if k.endswith("_ns") else 1) for k in KEYS})
         return {"state":"PASS","source_sha":(build/"source-commit.txt").read_text().strip(),"fixture_classes":COUNT,"median":med,"samples":rows,"scope":"Offline synthetic class load/initialization, one desktop process per lane, 120 identical branch-heavy methods; verifies table-switch execution and cache hit count. Not actual game or iPhone."}
 
+def run_reuse(build,repeats=3):
+    build=pathlib.Path(build).resolve()
+    env={k:v for k,v in os.environ.items() if k not in ("ONEFLOW_GITHUB_TOKEN","GH_TOKEN","GITHUB_TOKEN") and not k.startswith(("JARBOX_","TREO_"))}
+    env.update(SDL_VIDEODRIVER="dummy",JARBOX_LAB_UI_FIXTURE="1",JARBOX_LAB_STARTUP_REUSE="1")
+    result_re=re.compile(r"LAB_REUSE_RESULT ns=(\d+) rc=(\d+) zip_hits=(\d+) zip_probes=(\d+) prepared_hits=(\d+) prepared_candidates=(\d+)")
+    rows=[]
+    with tempfile.TemporaryDirectory(prefix="jarbox-reuse-bench-") as td:
+        root=pathlib.Path(td);jar=fixture(root,build,env)
+        for i in range(repeats):
+            work=root/("reuse-"+str(i));work.mkdir();save=work/"save";save.mkdir()
+            log=command([build/"jarbox-lab",build/"jars/minijvm_rt.jar",build/"jars/j2me_api.jar",jar,save,work/"trace.csv","240","320","plain"],work,env,90)
+            parts=re.split(r"(?m)^LAB_REUSE_BEGIN (cold|hot|reset)\n",log)
+            if len(parts)!=7 or parts[1::2]!=["cold","hot","reset"] or not re.search(r"LAB_EXIT rc=0 failed=0",log):
+                raise ValueError("reuse lifecycle oracle failed "+log[-500:])
+            group=[]
+            for lane,segment in zip(parts[1::2],parts[2::2]):
+                parsed=parse(segment,"prepared",require_exit=False)
+                matches=result_re.findall(segment)
+                if len(matches)!=1:raise ValueError("missing reuse metrics")
+                wall,rc,zh,zp,ph,pc=map(int,matches[0])
+                if rc or not wall or zh>zp or ph>pc:raise ValueError("invalid reuse metrics")
+                group.append(dict(lane=lane,wall_ns=wall,zip_hits=zh,zip_probes=zp,prepared_hits=ph,prepared_candidates=pc,**parsed))
+            cold,hot,reset=group
+            if len({x["class_at_constructor"]["parse_calls"] for x in group})!=1:raise ValueError("class workload changed")
+            if hot["zip_hits"]<=max(cold["zip_hits"],reset["zip_hits"]) or hot["prepared_hits"]<=max(cold["prepared_hits"],reset["prepared_hits"]):
+                raise ValueError("cross-VM cache reuse or reset not proven")
+            rows.extend(group)
+    median={}
+    for lane in ("cold","hot","reset"):
+        group=[r for r in rows if r["lane"]==lane]
+        median[lane]={k:statistics.median(r[k] for r in group) for k in ("wall_ns","zip_hits","zip_probes","prepared_hits","prepared_candidates")}
+        median[lane]["constructor_ns"]=statistics.median(r["phase_ns"][3] for r in group)
+    return {"state":"PASS","source_sha":(build/"source-commit.txt").read_text().strip(),"median":median,"samples":rows,"scope":"Three fresh sequential MiniJVMs in one desktop process, cache cold/hot/explicit global trim; timing create to MIDletRunner return, includes lifecycle of short synthetic fixture, excludes destruction and real game first frame. Private static-state oracle per VM."}
+
 if __name__=="__main__":
-    p=argparse.ArgumentParser();p.add_argument("build");p.add_argument("--repeats",type=int,default=3)
+    p=argparse.ArgumentParser();p.add_argument("build");p.add_argument("--repeats",type=int,default=3);p.add_argument("--reuse",action="store_true")
     args=p.parse_args()
     if not 1<=args.repeats<=5:raise ValueError("repeat budget")
-    print(json.dumps(run(args.build,args.repeats),sort_keys=True))
+    print(json.dumps((run_reuse if args.reuse else run)(args.build,args.repeats),sort_keys=True))
