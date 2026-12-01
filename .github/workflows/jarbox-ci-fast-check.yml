@@ -1,0 +1,27 @@
+name: JarBox build lane checks
+on:
+  push:
+    branches: [jarbox-ci-fast-v1]
+    paths:
+      - 'tools/run_ios_candidate_ci.py'
+      - 'tools/tests/test_ios_candidate_ci.py'
+      - 'codemagic.yaml'
+      - '.github/workflows/jarbox-ci-fast-check.yml'
+      - '.github/workflows/jarbox-ios-candidate.yml'
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python3 -m pip install PyYAML==6.0.2
+      - run: python3 -m unittest discover -s tools/tests -p test_ios_candidate_ci.py -v
+      - run: |
+          python3 tools/run_ios_candidate_ci.py --configuration energy --validation fast --plan
+          python3 tools/run_ios_candidate_ci.py --configuration energy --validation full --plan
