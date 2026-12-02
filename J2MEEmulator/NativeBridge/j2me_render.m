@@ -30,6 +30,24 @@
 #include "j2me_input.h"
 #include "jvm.h"
 #include "jvm_util.h"
+#include "jarbox_image_diag_v19.h"
+#if defined(JARBOX_IMAGE_DIAG_V19) && JARBOX_IMAGE_DIAG_V19
+#define JB19_INC(s,k) do { if (s) __atomic_fetch_add(&(s)->image_v19_count[(k)], 1ULL, __ATOMIC_RELAXED); } while (0)
+#define JB19_TIME(s,k,b) do { if (s) { uint64_t e=treo_afk_now_ns(); if (e >= (b) && (b)) __atomic_fetch_add(&(s)->image_v19_ns[(k)], e-(b), __ATOMIC_RELAXED); } } while (0)
+#define JB19_NOW() treo_afk_now_ns()
+static inline void jb19_peak(JarBoxSession *s, size_t current) {
+    if (!s) return;
+    uint64_t x = (uint64_t)current;
+    uint64_t old = __atomic_load_n(&s->image_v19_peak_bytes, __ATOMIC_RELAXED);
+    while (old < x && !__atomic_compare_exchange_n(&s->image_v19_peak_bytes, &old, x, 0,
+                                                    __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+}
+#else
+#define JB19_INC(s,k) ((void)0)
+#define JB19_TIME(s,k,b) ((void)0)
+#define JB19_NOW() (0ULL)
+#define jb19_peak(s,x) ((void)0)
+#endif
 #if defined(TREO_NINJA_CORE_EXPERIMENT) && TREO_NINJA_CORE_EXPERIMENT
 #include "jarbox_residual_binding.h"
 #if defined(TREO_RESIDUAL_EXPERIMENT) && TREO_RESIDUAL_EXPERIMENT
@@ -2629,41 +2647,48 @@ static JarBoxDecodedEntry *jarbox_decoded_oldest_locked(void) {
     }
     return oldest;
 }
-static int jarbox_decoded_lookup(RenderImage *img, CFDataRef data, uint64_t hash) {
-    if (pthread_mutex_trylock(&jarbox_decoded_lock) != 0) return 0;
+static int jarbox_decoded_lookup(RenderImage *img, CFDataRef data, uint64_t hash, JarBoxSession *diag) {
+    if (pthread_mutex_trylock(&jarbox_decoded_lock) != 0) { JB19_INC(diag,JB19_BUSY); return 0; }
     JarBoxDecodedEntry *entry = jarbox_decoded_find_locked(data, hash);
     if (entry) jarbox_decoded_attach(img, entry);
     pthread_mutex_unlock(&jarbox_decoded_lock);
     return entry != NULL;
 }
 static void jarbox_decoded_publish(RenderImage *img, CFDataRef data, uint64_t hash,
-                                   unsigned epoch) {
+                                   unsigned epoch, JarBoxSession *diag) {
+    JB19_INC(diag,JB19_PUBLISH_ATTEMPT);
     if (img->isMutable || !img->ctx || !img->immutableSnapshot ||
         !img->softwareSource || img->width <= 0 || img->height <= 0 ||
         img->softwareStride < (size_t)img->width ||
-        img->softwareStride > JARBOX_DECODED_MAX_PIXELS / 4u / (size_t)img->height)
-        return;
+        img->softwareStride > JARBOX_DECODED_MAX_PIXELS / 4u / (size_t)img->height) {
+        JB19_INC(diag,JB19_REJECT_INVALID); return;
+    }
     const size_t encoded = (size_t)CFDataGetLength(data);
-    if (!encoded || encoded > JARBOX_DECODED_MAX_ENCODED) return;
+    if (!encoded || encoded > JARBOX_DECODED_MAX_ENCODED) { JB19_INC(diag,JB19_REJECT_SIZE); return; }
     const size_t pixels = img->softwareStride * 4u * (size_t)img->height;
     // Conservatively charge both the CGImage snapshot and the software
     // pixel copy, even if CoreGraphics internally shares storage.
     const size_t cost = encoded + pixels * 2u + sizeof(JarBoxDecodedEntry);
-    if (cost > JARBOX_DECODED_BUDGET ||
-        epoch != atomic_load_explicit(&jarbox_decoded_epoch, memory_order_acquire)) return;
+    if (cost > JARBOX_DECODED_BUDGET) { JB19_INC(diag,JB19_REJECT_SIZE); return; }
+    if (epoch != atomic_load_explicit(&jarbox_decoded_epoch, memory_order_acquire)) {
+        JB19_INC(diag,JB19_REJECT_EPOCH); return;
+    }
     CFDataRef pixelCopy = CFDataCreate(NULL, (const UInt8 *)img->softwareSource, (CFIndex)pixels);
-    if (!pixelCopy) return;
+    if (!pixelCopy) { JB19_INC(diag,JB19_REJECT_ALLOC); return; }
     // Software raster uses uint32_t/NEON loads. Do not assume that every
     // CFData allocator supplies suitably aligned inline byte storage.
     if ((uintptr_t)CFDataGetBytePtr(pixelCopy) % _Alignof(uint32_t)) {
+        JB19_INC(diag,JB19_REJECT_INVALID);
         CFRelease(pixelCopy);
         return;
     }
     if (pthread_mutex_trylock(&jarbox_decoded_lock) != 0) {
+        JB19_INC(diag,JB19_REJECT_BUSY);
         CFRelease(pixelCopy);
         return;
     }
     if (epoch != atomic_load_explicit(&jarbox_decoded_epoch, memory_order_acquire)) {
+        JB19_INC(diag,JB19_REJECT_EPOCH);
         pthread_mutex_unlock(&jarbox_decoded_lock);
         CFRelease(pixelCopy);
         return;
@@ -2673,23 +2698,30 @@ static void jarbox_decoded_publish(RenderImage *img, CFDataRef data, uint64_t ha
         while (jarbox_decoded_used > JARBOX_DECODED_BUDGET - cost) {
             JarBoxDecodedEntry *oldest = jarbox_decoded_oldest_locked();
             if (!oldest) break;
+            JB19_INC(diag,JB19_EVICT);
             jarbox_decoded_drop_locked(oldest);
         }
         for (unsigned i = 0; i < JARBOX_DECODED_SLOTS; ++i)
             if (!jarbox_decoded_cache[i].encoded) { entry = &jarbox_decoded_cache[i]; break; }
         if (!entry) {
             entry = jarbox_decoded_oldest_locked();
-            if (entry) jarbox_decoded_drop_locked(entry);
+            if (entry) { JB19_INC(diag,JB19_EVICT); jarbox_decoded_drop_locked(entry); }
         }
         if (entry) {
+            JB19_INC(diag,JB19_INSERT);
             *entry = (JarBoxDecodedEntry){
                 .encoded = (CFDataRef)CFRetain(data), .pixels = (CFDataRef)CFRetain(pixelCopy),
                 .snapshot = CGImageRetain(img->immutableSnapshot), .hash = hash,
                 .stride = img->softwareStride, .cost = cost, .width = img->width, .height = img->height
             };
             jarbox_decoded_used += cost;
+        } else {
+            JB19_INC(diag,JB19_REJECT_ALLOC);
         }
+    } else {
+        JB19_INC(diag,JB19_DUP);
     }
+    jb19_peak(diag,jarbox_decoded_used);
     CGContextRef privateContext = img->ctx;
     CGImageRef privateSnapshot = img->immutableSnapshot;
     if (entry) jarbox_decoded_attach(img, entry);
@@ -2723,6 +2755,8 @@ static RenderImage *createImageFromData(MiniJVM *owner, const uint8_t *data, int
     const uint64_t owner_key = jarbox_native_heap_key_for_vm(owner);
     if (!owner_key || !data || length <= 0) return NULL;
     const uint64_t started = treo_afk_now_ns();
+    JarBoxSession *diag = owner->session;
+    JB19_INC(diag,JB19_REQ);
     RenderImage *img = (RenderImage *)calloc(1, sizeof(RenderImage));
     if (!img) return NULL;
     atomic_init(&img->refcount, 1);
@@ -2737,21 +2771,29 @@ static RenderImage *createImageFromData(MiniJVM *owner, const uint8_t *data, int
     img->isMutable = 0;
 
     // Stable copied key: the source Java byte[] may be reused or modified.
+    uint64_t t19=JB19_NOW();
     CFDataRef cfData = CFDataCreate(NULL, data, length);
-    if (!cfData) { free(img); return NULL; }
+    JB19_TIME(diag,JB19_COPY,t19);
+    if (!cfData) { JB19_INC(diag,JB19_DECODE_FAIL); free(img); return NULL; }
     const int eligible = (size_t)length <= JARBOX_DECODED_MAX_ENCODED;
+    if (eligible) JB19_INC(diag,JB19_ELIGIBLE);
     const unsigned epoch = atomic_load_explicit(&jarbox_decoded_epoch, memory_order_acquire);
+    t19=JB19_NOW();
     const uint64_t hash = eligible ? jarbox_decoded_hash(cfData) : 0;
-    int hit = eligible && jarbox_decoded_lookup(img, cfData, hash);
+    int hit = eligible && jarbox_decoded_lookup(img, cfData, hash, diag);
+    JB19_TIME(diag,JB19_LOOKUP,t19);
+    JB19_INC(diag,hit?JB19_HIT:JB19_MISS);
 
     if (!hit) {
+        t19=JB19_NOW();
         CGImageSourceRef source = CGImageSourceCreateWithData(cfData, NULL);
         CGImageRef cgImage = NULL;
         if (source) {
             cgImage = CGImageSourceCreateImageAtIndex(source, 0, NULL);
             CFRelease(source);
         }
-        if (!cgImage) { CFRelease(cfData); free(img); return NULL; }
+        JB19_TIME(diag,JB19_IMAGEIO,t19);
+        if (!cgImage) { JB19_INC(diag,JB19_DECODE_FAIL); CFRelease(cfData); free(img); return NULL; }
 
         const size_t imageWidth = CGImageGetWidth(cgImage);
         const size_t imageHeight = CGImageGetHeight(cgImage);
@@ -2763,16 +2805,26 @@ static RenderImage *createImageFromData(MiniJVM *owner, const uint8_t *data, int
         img->width = (int)imageWidth;
         img->height = (int)imageHeight;
         CGColorSpaceRef cs = getColorSpace();
+        t19=JB19_NOW();
         img->ctx = CGBitmapContextCreate(NULL, img->width, img->height, 8, img->width * 4,
                                          cs, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
-        if (!img->ctx) { CGImageRelease(cgImage); CFRelease(cfData); free(img); return NULL; }
+        JB19_TIME(diag,JB19_CONTEXT,t19);
+        if (!img->ctx) { JB19_INC(diag,JB19_DECODE_FAIL); CGImageRelease(cgImage); CFRelease(cfData); free(img); return NULL; }
+        t19=JB19_NOW();
         CGContextClearRect(img->ctx, CGRectMake(0, 0, img->width, img->height));
         CGContextDrawImage(img->ctx, CGRectMake(0, 0, img->width, img->height), cgImage);
+        JB19_TIME(diag,JB19_DRAW,t19);
         CGImageRelease(cgImage);
+        t19=JB19_NOW();
         img->immutableSnapshot = CGBitmapContextCreateImage(img->ctx);
+        JB19_TIME(diag,JB19_SNAPSHOT,t19);
         img->softwareSource = CGBitmapContextGetData(img->ctx);
         img->softwareStride = CGBitmapContextGetBytesPerRow(img->ctx) / 4;
-        if (eligible) jarbox_decoded_publish(img, cfData, hash, epoch);
+        if (eligible) {
+            t19=JB19_NOW();
+            jarbox_decoded_publish(img, cfData, hash, epoch, diag);
+            JB19_TIME(diag,JB19_PUBLISH,t19);
+        }
     }
     CFRelease(cfData);
 

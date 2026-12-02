@@ -40,6 +40,10 @@ typedef struct JarBoxSession {
     uint64_t startup_image_decodes;
     uint64_t startup_image_hits;
     uint64_t startup_image_decode_ns;
+#if defined(JARBOX_IMAGE_DIAG_V19) && JARBOX_IMAGE_DIAG_V19
+    /* Diagnostic-only; atomics via __atomic in native image producer. */
+    uint64_t image_v19_count[16], image_v19_ns[7], image_v19_peak_bytes;
+#endif
     uint64_t shared_zip_probes, shared_zip_hits, shared_zip_negative_hits, shared_zip_hit_bytes;
     uint64_t shared_prepared_candidates, shared_prepared_hits, shared_prepared_hit_bytes;
     // Per-VM experiment evidence. Hot interpreter counters publish in batches.

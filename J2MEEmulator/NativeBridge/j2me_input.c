@@ -6,6 +6,7 @@
 //
 
 #include "j2me_input.h"
+#include "jarbox_image_diag_v19.h"
 #include "jarbox_input_ring.h"
 #include "jvm_bridge.h"
 #include "jvm.h"
@@ -425,6 +426,29 @@ static s32 n_startupPhase(Runtime *runtime, JClass *clazz) {
                      (double)__atomic_load_n(&session->startup_image_decode_ns, __ATOMIC_RELAXED) / 1000000.0);
             jvm_bridge_note_net_trace(image_event);
             startup_flight_sample(runtime, image_event);
+#if defined(JARBOX_IMAGE_DIAG_V19) && JARBOX_IMAGE_DIAG_V19
+            if (phase == 3) {
+                char detail[256];
+#define V19C(k) ((unsigned long long)__atomic_load_n(&session->image_v19_count[k], __ATOMIC_RELAXED))
+#define V19N(k) ((double)__atomic_load_n(&session->image_v19_ns[k], __ATOMIC_RELAXED)/1000000.0)
+                snprintf(detail,sizeof detail,"image_v19_flow:req=%llu,eligible=%llu,hit=%llu,miss=%llu,lockbusy=%llu,fail=%llu",
+                         V19C(JB19_REQ),V19C(JB19_ELIGIBLE),V19C(JB19_HIT),V19C(JB19_MISS),
+                         V19C(JB19_BUSY),V19C(JB19_DECODE_FAIL));
+                startup_flight_sample(runtime,detail);
+                snprintf(detail,sizeof detail,"image_v19_stage_ms:copy=%.2f,lookup=%.2f,imageio=%.2f,context=%.2f,draw=%.2f,snapshot=%.2f,publish=%.2f",
+                         V19N(JB19_COPY),V19N(JB19_LOOKUP),V19N(JB19_IMAGEIO),V19N(JB19_CONTEXT),
+                         V19N(JB19_DRAW),V19N(JB19_SNAPSHOT),V19N(JB19_PUBLISH));
+                startup_flight_sample(runtime,detail);
+                snprintf(detail,sizeof detail,"image_v19_cache:try=%llu,insert=%llu,dup=%llu,invalid=%llu,size=%llu,alloc=%llu,busy=%llu,epoch=%llu,evict=%llu,peak_kib=%llu",
+                         V19C(JB19_PUBLISH_ATTEMPT),V19C(JB19_INSERT),V19C(JB19_DUP),
+                         V19C(JB19_REJECT_INVALID),V19C(JB19_REJECT_SIZE),V19C(JB19_REJECT_ALLOC),
+                         V19C(JB19_REJECT_BUSY),V19C(JB19_REJECT_EPOCH),V19C(JB19_EVICT),
+                         (unsigned long long)(__atomic_load_n(&session->image_v19_peak_bytes,__ATOMIC_RELAXED)/1024));
+                startup_flight_sample(runtime,detail);
+#undef V19C
+#undef V19N
+            }
+#endif
             // Cumulative per-session snapshots, no per-resource log lines.
             char shared_event[384];
             snprintf(shared_event, sizeof(shared_event),

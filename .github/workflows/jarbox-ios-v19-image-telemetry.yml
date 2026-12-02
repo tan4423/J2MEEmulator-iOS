@@ -1,0 +1,79 @@
+name: JarBox V19 Image Stage Diagnostics IPA
+on:
+  push:
+    branches: [jarbox-ios-v19-image-telemetry]
+permissions:
+  contents: read
+jobs:
+  ios-candidate:
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration: [energy]
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      CONFIGURATION: ${{ matrix.configuration }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare recipe validation
+        run: |
+          python3 -m pip install PyYAML==6.0.2
+          python3 -m unittest discover -s tools/tests -p test_ios_candidate_ci.py
+          python3 tools/run_ios_candidate_ci.py --configuration "$CONFIGURATION" --validation full --plan
+          xcodebuild -version
+          /usr/libexec/java_home -v 17
+      - name: Focused startup and GUI checks
+        run: |
+          set -e
+          xcrun swiftc -frontend -parse J2MEEmulator/UI/GameViewController.swift J2MEEmulator/SceneDelegate.swift
+          for f in test_fast_gui_handoff.py test_zip_case_sensitive.py test_classpath_read.py test_startup_field_layout.py test_startup_lazy_linking.py test_direct_startup.py test_ping_v1.py; do
+            python3 -m unittest discover -s tools/tests -p "$f" -v
+          done
+      - name: Run same checked-in Codemagic recipe with isolated flags
+        run: python3 tools/run_ios_candidate_ci.py --configuration "$CONFIGURATION" --validation full
+      - name: Verify candidate boot in packaged IPA
+        run: |
+          python3 - <<'PY'
+          import io, plistlib, zipfile
+          with zipfile.ZipFile("J2ME-Treo-jar-cpu-audit-unsigned.ipa") as z:
+              pl=[n for n in z.namelist() if n.startswith("Payload/") and n.endswith(".app/Info.plist")]
+              assert len(pl)==1
+              info=plistlib.loads(z.read(pl[0]))
+              assert info["JarBoxBootPatch"]=="java8_stringjoiner_resource_classdata_v15"
+              assert info["JarBoxBuildCommit"]==__import__("os").environ["GITHUB_SHA"]
+              assert info["JarBoxPerfProfile"]=="ultrasleep-1_energy-qos-1_crop-v2-1"
+              boot=[n for n in z.namelist() if n.endswith("/minijvm_rt.jar")]
+              assert len(boot)==1
+              with zipfile.ZipFile(io.BytesIO(z.read(boot[0]))) as b:
+                  assert b.testzip() is None
+                  assert b.namelist().count("org/mini/vm/JarBoxResourceLab.class")==1
+                  assert b"jarboxOriginalGetFileUrl" in b.read("org/mini/vm/VmUtil.class")
+                  assert b"jarboxOriginalGetFileData" in b.read("org/mini/vm/VmUtil.class")
+                  assert b"classData0" in b.read("org/mini/vm/JarBoxResourceLab.class")
+              # Diagnostic strings must exist in the compiled iOS executable.
+              app=pl[0].rsplit("/",1)[0]
+              exe=z.read(app+"/"+info["CFBundleExecutable"])
+              assert b"image_v19_flow:" in exe, "V19 diagnostic flow not linked"
+              assert b"image_v19_stage_ms:" in exe, "V19 diagnostic stage timing not linked"
+              assert b"image_v19_cache:" in exe, "V19 diagnostic cache trace not linked"
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jarbox-ios-${{ env.CONFIGURATION }}-v19-image-telemetry-${{ github.sha }}
+          path: |
+            J2ME-Treo-jar-cpu-audit-unsigned.ipa
+            JarBox-symbols.zip
+          if-no-files-found: error
+          retention-days: 7
