@@ -20,12 +20,13 @@ print("set -euo pipefail\njars="+shlex.quote(sys.argv[1]))
 print("\n".join(line[10:] if line.startswith("          ") else line for line in body.splitlines()))
 PY
 bash "$RUNNER_TEMP/patch.sh"
+python3 tools/patch_resource_boot.py "$OUT/jars/minijvm_rt.jar"
 python3 tools/generate_residual_build_identity.py "$OUT/jars" "$RUNNER_TEMP/jarbox_residual_build_identity.h"
 CORE="$ROOT/J2MEEmulator/minijvm"
 # Same MiniJVM host build, using the repository's real SSL transport.
 # JIT remains disabled. Compile only the existing host JIT/crash shims.
 # Desktop dependency include paths must not leak into core translation units.
-COMMON=(-g -O2 -fno-pie -Dsignal=smoke_signal -DJARBOX_DESKTOP_LAB=1 -DJARBOX_BLOCK_IR_EXPERIMENT=1 -DJARBOX_DESKTOP_ARRAY_LOOKUP_TEST=1 -DTREO_VM_ARRAY_LOOKUP_MODE1_EXPERIMENT=1 -w -std=gnu11 -pthread
+COMMON=(-g -O2 -fno-pie -Dsignal=smoke_signal -DJARBOX_DESKTOP_LAB=1 -DJARBOX_RESOURCE_FAST=1 -DJARBOX_BLOCK_IR_EXPERIMENT=1 -DJARBOX_DESKTOP_ARRAY_LOOKUP_TEST=1 -DTREO_VM_ARRAY_LOOKUP_MODE1_EXPERIMENT=1 -w -std=gnu11 -pthread
   -I"$CORE/jvm" -I"$CORE/utils" -I"$CORE/utils/https" -I"$CORE/utils/https/mbedtls/include")
 case "${JARBOX_DESKTOP_GC_INDEX:-0}" in
   0) ;;

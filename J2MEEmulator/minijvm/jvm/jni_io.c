@@ -2016,6 +2016,44 @@ s32 org_mini_fs_InnerFile_delete0(Runtime *runtime, JClass *clazz) {
 //                              Zip
 //------------------------------------------------------------------------------------
 
+#if defined(JARBOX_RESOURCE_FAST) && JARBOX_RESOURCE_FAST
+static s32 jb_resource_enabled0(Runtime *runtime,JClass *clazz) {
+    JarBoxSession *s=runtime->jvm->session;
+    push_int(runtime->stack,s&&s->resource_owner.ready);return 0;
+}
+static int jb_res_ascii(Utf8String *s) {
+    if(!s||!s->data||s->length<=0||s->length>4096)return 0;
+    for(int i=0;i<s->length;i++)if(s->data[i]<32||s->data[i]>126)return 0;
+    return 1;
+}
+static s32 jb_resource_index0(Runtime *runtime,JClass *clazz) {
+    Instance *a=localvar_getRefer(runtime->localvar,0),*b=localvar_getRefer(runtime->localvar,1);
+    JarBoxSession *s=runtime->jvm->session;
+    if(!s||!jb_resource_active(&s->resource_owner)||jarbox_session_phase(s)>=JARBOX_SESSION_STOPPING){
+        push_int(runtime->stack,-2);return 0;
+    }
+    JBResourceOwner *o=&s->resource_owner;
+    int result=-2;
+    Utf8String *path=NULL,*name=NULL;
+    if(!a||!b)goto done;
+    path=utf8_create();name=utf8_create();
+    if(!path||!name)goto done;
+    jstring_2_utf8(a,path,runtime);jstring_2_utf8(b,name,runtime);
+    if(!jb_res_ascii(path)||!jb_res_ascii(name))goto done;
+    const char *p=utf8_cstr(path),*n=utf8_cstr(name);
+    if(!jb_resource_name_ok(n))goto done;
+    const JBResourceArchive *admitted=jb_resource_admit(o,p);
+    if(!admitted)goto done;
+    result=zip_get_file_index(p,n);
+    if(!jb_resource_recheck(admitted))result=-2;
+    else if(result<0)result=-1;
+done:
+    jb_resource_count(o,result);
+    if(path)utf8_destroy(path);if(name)utf8_destroy(name);
+    push_int(runtime->stack,result);return 0;
+}
+#endif
+
 s32 org_mini_zip_ZipFile_getEntryIndex0(Runtime *runtime, JClass *clazz) {
     Instance *zip_path_arr = localvar_getRefer(runtime->localvar, 0);
     Instance *name_arr = localvar_getRefer(runtime->localvar, 1);
@@ -2398,6 +2436,10 @@ static java_native_method METHODS_IO_TABLE[] = {
         {"org/mini/fs/InnerFile",     "rename0",              "([B[B)I",                          org_mini_fs_InnerFile_rename0},
         {"org/mini/fs/InnerFile",     "getTmpDir",            "()Ljava/lang/String;",             org_mini_fs_InnerFile_getTmpDir},
         {"org/mini/fs/InnerFile",     "listWinDrivers",       "()Ljava/lang/String;",             org_mini_fs_InnerFile_listWinDrivers},
+#if defined(JARBOX_RESOURCE_FAST) && JARBOX_RESOURCE_FAST
+        {"org/mini/vm/JarBoxResourceLab","enabled0","()Z",jb_resource_enabled0},
+        {"org/mini/vm/JarBoxResourceLab","index0","(Ljava/lang/String;Ljava/lang/String;)I",jb_resource_index0},
+#endif
         {"org/mini/zip/Zip",          "getEntry0",            "([B[B)[B",                         org_mini_zip_ZipFile_getEntry0},
         {"org/mini/zip/Zip",          "putEntry0",            "([B[B[B)I",                        org_mini_zip_ZipFile_putEntry0},
         {"org/mini/zip/Zip",          "getEntryIndex0",       "([B[B)I",                          org_mini_zip_ZipFile_getEntryIndex0},

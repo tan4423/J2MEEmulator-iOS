@@ -485,7 +485,13 @@ FN(pollInputEvent){
     PR(a);OK;
 }
 FN(netTraceStage){int stage=I(0);if(stage>=0&&stage<32)atomic_fetch_add(&net_stages[stage],1);OK;}
-FN(startupPhase){fprintf(stderr,"LAB_STARTUP phase=%d ns=%lld\n",I(0),(long long)J(1));OK;}
+FN(startupPhase){
+#if defined(JARBOX_RESOURCE_FAST) && JARBOX_RESOURCE_FAST
+    JBResourceOwner *o=&r->jvm->session->resource_owner;
+    jb_resource_phase(o,I(0));
+    if(I(0)==3)fprintf(stderr,"LAB_RESOURCE_FAST enabled=%d calls=%llu hits=%llu misses=%llu fallback=%llu\n",o->ready,(unsigned long long)__atomic_load_n(&o->calls,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&o->hits,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&o->misses,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&o->fallback,__ATOMIC_RELAXED));
+#endif
+    fprintf(stderr,"LAB_STARTUP phase=%d ns=%lld\n",I(0),(long long)J(1));OK;}
 FN(reportLaunchError){/* Do not persist exception strings that may contain credentials. */unsupported("MIDlet launch/lifecycle failure");OK;}
 /* These hooks describe the explicitly selected compatible/full-paint baseline.
    No headless authorization is granted by the lab. */
@@ -643,6 +649,10 @@ static void *run_vm(void *unused){
     vm->garbage_collect_period_ms=500;vm->heap_overload_percent=70;
     size_t len=strlen(api_path)+strlen(game_path)+2;char *cp=malloc(len);
     if(!cp)abort();snprintf(cp,len,"%s:%s",api_path,game_path);
+#if defined(JARBOX_RESOURCE_FAST) && JARBOX_RESOURCE_FAST
+    const char *rf=getenv("JARBOX_LAB_RESOURCE_FAST");
+    if(rf&&!strcmp(rf,"1"))(void)jb_resource_configure(&vm->session->resource_owner,rt_path,api_path,game_path);
+#endif
     if(!jvm_init(vm,rt_path,cp)){
         native_reg_lib(vm,methods,sizeof methods/sizeof methods[0]);
         sys_properties_set_c(vm,"os.name","iOS"); /* match game-facing profile, not host OS */

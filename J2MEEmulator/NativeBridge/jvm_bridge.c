@@ -1927,6 +1927,12 @@ static int bridge_init_slot(JarBoxVMContext *slot, const char *res_root, const c
     slot->jvm->garbage_collect_period_ms = 500;          // GC every 0.5 sec
     slot->jvm->heap_overload_percent = 70;               // GC at 70% heap
 
+#if defined(JARBOX_RESOURCE_FAST) && JARBOX_RESOURCE_FAST
+    char resource_api[4096];
+    int resource_api_n=snprintf(resource_api,sizeof resource_api,"%s/j2me_api.jar",res_root);
+    if(resource_api_n>0&&(size_t)resource_api_n<sizeof resource_api)
+        (void)jb_resource_configure(&slot->jvm->session->resource_owner,bootclasspath,resource_api,midlet_jar);
+#endif
     s32 ret = jvm_init(slot->jvm, (c8 *)bootclasspath, (c8 *)classpath);
     if (ret) {
         printf("[JVM Bridge] ERROR: jvm_init() failed with code %d\n", ret);

@@ -4,6 +4,9 @@
 #include <stdlib.h>
 #include "jarbox_treo_state.h"
 #include "jarbox_cpu_window.h"
+#if defined(JARBOX_RESOURCE_FAST) && JARBOX_RESOURCE_FAST
+#include "jarbox_resource_owner.h"
+#endif
 
 /*
  * One Java heap, one JarBoxSession. The owner JVM holds the initial ref;
@@ -44,6 +47,9 @@ typedef struct JarBoxSession {
     uint64_t event_sleep_handled, event_sleep_fallbacks;
     // Launch configuration, owned by this session rather than the process.
     int render_3d_scale;
+#if defined(JARBOX_RESOURCE_FAST) && JARBOX_RESOURCE_FAST
+    JBResourceOwner resource_owner;
+#endif
     // GC and AFK diagnostics now live in this session, never on a shared
     // process-global scheduler. Guarded Canvas/NSO/JAR worker migration
     // remains a separate prerequisite for parallel JVM startup.

@@ -378,6 +378,21 @@ static void startup_flight_sample(Runtime *runtime, const char *line) {
 static s32 n_startupPhase(Runtime *runtime, JClass *clazz) {
     int phase = localvar_getInt(runtime->localvar, 0);
     s64 elapsed = localvar_getLong(runtime->localvar, 1);
+#if defined(JARBOX_RESOURCE_FAST) && JARBOX_RESOURCE_FAST
+    if(runtime->jvm&&runtime->jvm->session&&elapsed>=0) {
+        JBResourceOwner *owner=&runtime->jvm->session->resource_owner;
+        jb_resource_phase(owner,phase);
+        if(phase==3) {
+            char resource_event[192];
+            snprintf(resource_event,sizeof resource_event,"resource_fast:ready=%d,calls=%llu,hits=%llu,misses=%llu,fallback=%llu",owner->ready,
+                     (unsigned long long)__atomic_load_n(&owner->calls,__ATOMIC_RELAXED),
+                     (unsigned long long)__atomic_load_n(&owner->hits,__ATOMIC_RELAXED),
+                     (unsigned long long)__atomic_load_n(&owner->misses,__ATOMIC_RELAXED),
+                     (unsigned long long)__atomic_load_n(&owner->fallback,__ATOMIC_RELAXED));
+            startup_flight_sample(runtime,resource_event);
+        }
+    }
+#endif
     const char *name = phase == 1 ? "manifest" : phase == 2 ? "load_class" :
                        phase == 3 ? "constructor" : phase == 4 ? "start_app" : NULL;
     if (name && elapsed >= 0) {
