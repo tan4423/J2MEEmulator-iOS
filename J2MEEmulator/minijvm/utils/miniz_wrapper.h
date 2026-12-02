@@ -34,6 +34,11 @@ s32 zip_loadfile_to_mem(char const *jarpath, char const *filename, c8 *buf, s64 
 s32 zip_loadfile_alloc(const char *jarpath, const char *filename,
                        void *(*allocate)(s32 size, void *context), void *context);
 
+struct stat;
+s32 zip_loadfile_alloc_checked(const char *jarpath, const char *filename,
+                       void *(*allocate)(s32 size, void *context), void *context,
+                       const struct stat *expected);
+
 s64 zip_get_file_unzip_size(char const *jarpath, char const *filename);
 
 s32 zip_get_file_index(char const *jarpath, char const *filename);

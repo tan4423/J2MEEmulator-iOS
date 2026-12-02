@@ -390,6 +390,16 @@ static s32 n_startupPhase(Runtime *runtime, JClass *clazz) {
                      (unsigned long long)__atomic_load_n(&owner->misses,__ATOMIC_RELAXED),
                      (unsigned long long)__atomic_load_n(&owner->fallback,__ATOMIC_RELAXED));
             startup_flight_sample(runtime,resource_event);
+            snprintf(resource_event,sizeof resource_event,"resource_admission:mask=%u,boot=%d,api=%d,game=%d",owner->admitted_mask,owner->archives[0].status,owner->archives[1].status,owner->archives[2].status);
+            startup_flight_sample(runtime,resource_event);
+            snprintf(resource_event,sizeof resource_event,
+                "class_data:eligible=%u,calls=%llu,hits=%llu,misses=%llu,fallback=%llu",
+                owner->admitted_mask==7,
+                (unsigned long long)__atomic_load_n(&owner->data_calls,__ATOMIC_RELAXED),
+                (unsigned long long)__atomic_load_n(&owner->data_hits,__ATOMIC_RELAXED),
+                (unsigned long long)__atomic_load_n(&owner->data_misses,__ATOMIC_RELAXED),
+                (unsigned long long)__atomic_load_n(&owner->data_fallback,__ATOMIC_RELAXED));
+            startup_flight_sample(runtime,resource_event);
         }
     }
 #endif

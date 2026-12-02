@@ -489,6 +489,8 @@ FN(startupPhase){
 #if defined(JARBOX_RESOURCE_FAST) && JARBOX_RESOURCE_FAST
     JBResourceOwner *o=&r->jvm->session->resource_owner;
     jb_resource_phase(o,I(0));
+    if(I(0)==3)fprintf(stderr,"LAB_CLASS_DATA calls=%llu hits=%llu fallback=%llu misses=%llu\n",(unsigned long long)__atomic_load_n(&o->data_calls,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&o->data_hits,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&o->data_fallback,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&o->data_misses,__ATOMIC_RELAXED));
+    if(I(0)==3)fprintf(stderr,"LAB_RESOURCE_ADMISSION mask=%u boot=%d api=%d game=%d\n",o->admitted_mask,o->archives[0].status,o->archives[1].status,o->archives[2].status);
     if(I(0)==3)fprintf(stderr,"LAB_RESOURCE_FAST enabled=%d calls=%llu hits=%llu misses=%llu fallback=%llu\n",o->ready,(unsigned long long)__atomic_load_n(&o->calls,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&o->hits,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&o->misses,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&o->fallback,__ATOMIC_RELAXED));
 #endif
     fprintf(stderr,"LAB_STARTUP phase=%d ns=%lld\n",I(0),(long long)J(1));OK;}

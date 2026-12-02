@@ -94,6 +94,61 @@ s32 zip_loadfile_alloc(const char *jarpath, const char *filename,
     return ret;
 }
 
+#if defined(__APPLE__) || defined(__linux__)
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/stat.h>
+static int jb_checked_stat(const struct stat *a,const struct stat *b) {
+#if defined(__APPLE__)
+#define JB_T_M st_mtimespec
+#define JB_T_C st_ctimespec
+#else
+#define JB_T_M st_mtim
+#define JB_T_C st_ctim
+#endif
+    return S_ISREG(a->st_mode)&&S_ISREG(b->st_mode)&&a->st_dev==b->st_dev&&
+        a->st_ino==b->st_ino&&a->st_size==b->st_size&&a->st_mode==b->st_mode&&
+        a->JB_T_M.tv_sec==b->JB_T_M.tv_sec&&a->JB_T_M.tv_nsec==b->JB_T_M.tv_nsec&&
+        a->JB_T_C.tv_sec==b->JB_T_C.tv_sec&&a->JB_T_C.tv_nsec==b->JB_T_C.tv_nsec;
+#undef JB_T_M
+#undef JB_T_C
+}
+#endif
+s32 zip_loadfile_alloc_checked(const char *jarpath, const char *filename,
+                       void *(*allocate)(s32 size, void *context), void *context,
+                       const struct stat *expected) {
+#if defined(__APPLE__) || defined(__linux__)
+    if(!jarpath||!filename||!allocate||!expected||!*filename||filename[0]=='/')return -1;
+    int fd=open(jarpath,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
+    if(fd<0)return -1;
+    struct stat before,after;
+    if(fstat(fd,&before)||!jb_checked_stat(expected,&before)||before.st_size<=0){close(fd);return -1;}
+    FILE *file=fdopen(fd,"rb");
+    if(!file){close(fd);return -1;}
+    mz_zip_archive archive={0};
+    int ret=-1;
+    if(mz_zip_reader_init_cfile(&archive,file,(mz_uint64)before.st_size,MZ_ZIP_FLAG_DO_NOT_SORT_CENTRAL_DIRECTORY)){
+        mz_uint32 index=0;
+        if(!mz_zip_reader_locate_file_v2(&archive,filename,NULL,MZ_ZIP_FLAG_CASE_SENSITIVE,&index)){
+            if(mz_zip_get_last_error(&archive)==MZ_ZIP_FILE_NOT_FOUND)ret=1;
+        } else {
+            mz_zip_archive_file_stat stat={0};
+            if(mz_zip_reader_file_stat(&archive,index,&stat)&&stat.m_uncomp_size<=4u*1024u*1024u){
+                s32 size=(s32)stat.m_uncomp_size;
+                void *dest=allocate(size,context);
+                if(dest&&mz_zip_reader_extract_to_mem(&archive,index,dest,(size_t)size,0))ret=0;
+            }
+        }
+        if(!mz_zip_reader_end(&archive))ret=-1;
+    }
+    if(fstat(fd,&after)||!jb_checked_stat(expected,&after))ret=-1;
+    if(fclose(file))ret=-1;
+    return ret;
+#else
+    return -1;
+#endif
+}
+
 s64 zip_get_file_unzip_size(char const *jarpath, char const *filename) {
     mz_zip_archive archive = {0};
     mz_zip_archive_file_stat stat = {0};

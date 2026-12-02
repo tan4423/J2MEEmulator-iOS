@@ -2039,7 +2039,9 @@ static s32 jb_resource_index0(Runtime *runtime,JClass *clazz) {
     path=utf8_create();name=utf8_create();
     if(!path||!name)goto done;
     jstring_2_utf8(a,path,runtime);jstring_2_utf8(b,name,runtime);
-    if(!jb_res_ascii(path)||!jb_res_ascii(name))goto done;
+    if(!path->data||path->length<=0||path->length>=4096||
+       memchr(path->data,0,path->length)||!jb_res_ascii(name))goto done;
+    /* Admit only the exact owner path, validated at launch. No normalization. */
     const char *p=utf8_cstr(path),*n=utf8_cstr(name);
     if(!jb_resource_name_ok(n))goto done;
     const JBResourceArchive *admitted=jb_resource_admit(o,p);
@@ -2106,6 +2108,55 @@ static void *jarbox_zip_allocate_java_array(s32 size, void *context) {
     read->array = arr;
     return size ? (void *)arr->arr_body : &read->empty_destination;
 }
+
+#if defined(JARBOX_RESOURCE_FAST) && JARBOX_RESOURCE_FAST
+static s32 jb_class_data_enabled0(Runtime *runtime,JClass *clazz) {
+    JarBoxSession *s=runtime->jvm->session;
+#if __JVM_OS_IOS__ && defined(JARBOX_CLASS_DATA_IOS) && JARBOX_CLASS_DATA_IOS
+    /* Candidate-only feature. The archive owner is pinned before jvm_init. */
+    push_int(runtime->stack,s&&s->resource_owner.admitted_mask==7);return 0;
+#else
+    const char *e=getenv("JARBOX_LAB_CLASS_DATA");
+    push_int(runtime->stack,e&&!strcmp(e,"1")&&s&&s->resource_owner.admitted_mask==7);return 0;
+#endif
+}
+static s32 jb_class_data0(Runtime *runtime,JClass *clazz) {
+    Instance *a=localvar_getRefer(runtime->localvar,0),*b=localvar_getRefer(runtime->localvar,1);
+    JarBoxSession *s=runtime->jvm->session;
+    JarBoxZipArray read={.runtime=runtime};
+    Utf8String *path=NULL,*name=NULL;
+    int success=0,absent=0;
+    Instance *status=localvar_getRefer(runtime->localvar,2);
+    if(!status||status->mb.type!=MEM_TYPE_ARR||status->mb.arr_type_index!=DATATYPE_INT||status->arr_length!=1||!status->arr_body){push_ref(runtime->stack,NULL);return 0;}
+    ((s32*)status->arr_body)[0]=-2;
+    if(!s||!jb_resource_active(&s->resource_owner)||jarbox_session_phase(s)>=JARBOX_SESSION_STOPPING){
+        push_ref(runtime->stack,NULL);return 0;
+    }
+    JBResourceOwner *o=&s->resource_owner;
+    __atomic_add_fetch(&o->data_calls,1,__ATOMIC_RELAXED);
+    if(!a||!b)goto done;
+    path=utf8_create();name=utf8_create();
+    if(!path||!name)goto done;
+    jstring_2_utf8(a,path,runtime);jstring_2_utf8(b,name,runtime);
+    if(!path->data||path->length<=0||path->length>=4096||memchr(path->data,0,path->length)||!jb_res_ascii(name))goto done;
+    const char *p=utf8_cstr(path),*n=utf8_cstr(name);
+    if(!jb_resource_name_ok(n)||name->length<7||strcmp(n+name->length-6,".class"))goto done;
+    const JBResourceArchive *admitted=jb_resource_admit(o,p);
+    if(!admitted)goto done;
+    int ret=zip_loadfile_alloc_checked(p,n,jarbox_zip_allocate_java_array,&read,&admitted->identity);
+    int unchanged=jb_resource_recheck(admitted)&&jb_resource_active(o)&&
+                  jarbox_session_phase(s)<JARBOX_SESSION_STOPPING;
+    success=ret==0&&read.array&&unchanged;
+    absent=ret==1&&unchanged;
+    ((s32*)status->arr_body)[0]=success?0:absent?1:-2;
+done:
+    __atomic_add_fetch(success?&o->data_hits:absent?&o->data_misses:&o->data_fallback,1,__ATOMIC_RELAXED);
+    if(path)utf8_destroy(path);if(name)utf8_destroy(name);
+    push_ref(runtime->stack,success?read.array:NULL);
+    if(read.array)instance_release_from_thread(read.array,runtime);
+    return 0;
+}
+#endif
 
 s32 org_mini_zip_ZipFile_getEntry0(Runtime *runtime, JClass *clazz) {
     Instance *zip_path_arr = localvar_getRefer(runtime->localvar, 0);
@@ -2438,6 +2489,8 @@ static java_native_method METHODS_IO_TABLE[] = {
         {"org/mini/fs/InnerFile",     "listWinDrivers",       "()Ljava/lang/String;",             org_mini_fs_InnerFile_listWinDrivers},
 #if defined(JARBOX_RESOURCE_FAST) && JARBOX_RESOURCE_FAST
         {"org/mini/vm/JarBoxResourceLab","enabled0","()Z",jb_resource_enabled0},
+        {"org/mini/vm/JarBoxResourceLab","classDataEnabled0","()Z",jb_class_data_enabled0},
+        {"org/mini/vm/JarBoxResourceLab","classData0","(Ljava/lang/String;Ljava/lang/String;[I)[B",jb_class_data0},
         {"org/mini/vm/JarBoxResourceLab","index0","(Ljava/lang/String;Ljava/lang/String;)I",jb_resource_index0},
 #endif
         {"org/mini/zip/Zip",          "getEntry0",            "([B[B)[B",                         org_mini_zip_ZipFile_getEntry0},
