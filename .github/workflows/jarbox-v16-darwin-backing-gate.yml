@@ -17,3 +17,7 @@ jobs:
       - name: Pixel parity and lifetime
         run: |
           ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 /tmp/jb-darwin
+      - name: Characterize memory outside sanitizer
+        run: |
+          clang -std=c11 -Wall -Wextra -Werror -O2 tools/tests/darwin_backing_memory.c -framework CoreGraphics -framework CoreFoundation -framework ImageIO -o /tmp/jb-memory
+          for m in old shared shared old old shared; do /tmp/jb-memory "$m"; done
