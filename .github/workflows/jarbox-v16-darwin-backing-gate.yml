@@ -1,0 +1,19 @@
+name: V16 Darwin immutable backing gate
+on:
+  push:
+    branches: [jarbox-v16dev-single-backing-darwin]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  parity:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile real CoreGraphics harness
+        run: |
+          clang -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-omit-frame-pointer tools/tests/darwin_single_backing.c -framework CoreGraphics -framework CoreFoundation -framework ImageIO -o /tmp/jb-darwin
+      - name: Pixel parity and lifetime
+        run: |
+          ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 /tmp/jb-darwin
