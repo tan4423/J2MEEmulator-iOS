@@ -2578,6 +2578,7 @@ static RenderImage *createMutableImage(MiniJVM *owner, int width, int height) {
     return img;
 }
 
+#define JARBOX_DECODED_SINGLE_BACKING 1
 /* JARBOX_DECODED_CACHE_BEGIN: portable core exercised with retain/release fixtures.
  * Exact encoded contents, immutable snapshot and immutable pixel bytes only.
  * Each VM owns a separate tracked RenderImage; no Java or CGContext shared.
@@ -2654,6 +2655,29 @@ static int jarbox_decoded_lookup(RenderImage *img, CFDataRef data, uint64_t hash
     pthread_mutex_unlock(&jarbox_decoded_lock);
     return entry != NULL;
 }
+#if defined(JARBOX_DECODED_SINGLE_BACKING) && JARBOX_DECODED_SINGLE_BACKING
+
+static CGImageRef jb_single_snapshot(RenderImage *img, CFDataRef pixels) {
+    CGImageRef old = img->immutableSnapshot;
+    const size_t row=img->softwareStride * 4u;
+    if (!old || CGImageIsMask(old) ||
+        CGImageGetWidth(old)!=(size_t)img->width ||
+        CGImageGetHeight(old)!=(size_t)img->height ||
+        CGImageGetBitsPerComponent(old)!=8 || CGImageGetBitsPerPixel(old)!=32 ||
+        CGImageGetBytesPerRow(old)!=row ||
+        CGImageGetBitmapInfo(old)!=(kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little) ||
+        !CGImageGetColorSpace(old) || CGImageGetDecode(old)!=NULL ||
+        (size_t)CFDataGetLength(pixels)!=row*(size_t)img->height) return NULL;
+    CGDataProviderRef provider=CGDataProviderCreateWithCFData(pixels);
+    if (!provider) return NULL;
+    CGImageRef snapshot=CGImageCreate(img->width,img->height,8,32,row,
+        CGImageGetColorSpace(old),CGImageGetBitmapInfo(old),provider,NULL,
+        CGImageGetShouldInterpolate(old),CGImageGetRenderingIntent(old));
+    CGDataProviderRelease(provider);
+    return snapshot;
+}
+
+#endif
 static void jarbox_decoded_publish(RenderImage *img, CFDataRef data, uint64_t hash,
                                    unsigned epoch, JarBoxSession *diag) {
     JB19_INC(diag,JB19_PUBLISH_ATTEMPT);
@@ -2668,7 +2692,7 @@ static void jarbox_decoded_publish(RenderImage *img, CFDataRef data, uint64_t ha
     const size_t pixels = img->softwareStride * 4u * (size_t)img->height;
     // Conservatively charge both the CGImage snapshot and the software
     // pixel copy, even if CoreGraphics internally shares storage.
-    const size_t cost = encoded + pixels * 2u + sizeof(JarBoxDecodedEntry);
+    size_t cost = encoded + pixels * 2u + sizeof(JarBoxDecodedEntry);
     if (cost > JARBOX_DECODED_BUDGET) { JB19_INC(diag,JB19_REJECT_SIZE); return; }
     if (epoch != atomic_load_explicit(&jarbox_decoded_epoch, memory_order_acquire)) {
         JB19_INC(diag,JB19_REJECT_EPOCH); return;
@@ -2682,14 +2706,34 @@ static void jarbox_decoded_publish(RenderImage *img, CFDataRef data, uint64_t ha
         CFRelease(pixelCopy);
         return;
     }
+    // The original snapshot remains valid if the provider or metadata gate fails.
+    CGImageRef publishSnapshot = CGImageRetain(img->immutableSnapshot);
+    int singleBacking = 0;
+#if defined(JARBOX_DECODED_SINGLE_BACKING) && JARBOX_DECODED_SINGLE_BACKING
+    CGImageRef sharedSnapshot = jb_single_snapshot(img, pixelCopy);
+    if (sharedSnapshot) {
+        CGImageRelease(publishSnapshot);
+        publishSnapshot = sharedSnapshot;
+        singleBacking = 1;
+        cost = encoded + pixels + sizeof(JarBoxDecodedEntry) + 4096u;
+    }
+#endif
+    if (cost > JARBOX_DECODED_BUDGET) {
+        JB19_INC(diag,JB19_REJECT_SIZE);
+        CGImageRelease(publishSnapshot);
+        CFRelease(pixelCopy);
+        return;
+    }
     if (pthread_mutex_trylock(&jarbox_decoded_lock) != 0) {
         JB19_INC(diag,JB19_REJECT_BUSY);
+        CGImageRelease(publishSnapshot);
         CFRelease(pixelCopy);
         return;
     }
     if (epoch != atomic_load_explicit(&jarbox_decoded_epoch, memory_order_acquire)) {
         JB19_INC(diag,JB19_REJECT_EPOCH);
         pthread_mutex_unlock(&jarbox_decoded_lock);
+        CGImageRelease(publishSnapshot);
         CFRelease(pixelCopy);
         return;
     }
@@ -2709,9 +2753,10 @@ static void jarbox_decoded_publish(RenderImage *img, CFDataRef data, uint64_t ha
         }
         if (entry) {
             JB19_INC(diag,JB19_INSERT);
+            if (singleBacking) JB19_INC(diag,JB19_UNUSED); // V16 shared-backing inserts
             *entry = (JarBoxDecodedEntry){
                 .encoded = (CFDataRef)CFRetain(data), .pixels = (CFDataRef)CFRetain(pixelCopy),
-                .snapshot = CGImageRetain(img->immutableSnapshot), .hash = hash,
+                .snapshot = CGImageRetain(publishSnapshot), .hash = hash,
                 .stride = img->softwareStride, .cost = cost, .width = img->width, .height = img->height
             };
             jarbox_decoded_used += cost;
@@ -2730,6 +2775,7 @@ static void jarbox_decoded_publish(RenderImage *img, CFDataRef data, uint64_t ha
         CGImageRelease(privateSnapshot);
         CGContextRelease(privateContext);
     }
+    CGImageRelease(publishSnapshot);
     CFRelease(pixelCopy);
 }
 /* JARBOX_DECODED_CACHE_END */

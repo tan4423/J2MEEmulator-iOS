@@ -445,6 +445,9 @@ static s32 n_startupPhase(Runtime *runtime, JClass *clazz) {
                          V19C(JB19_REJECT_BUSY),V19C(JB19_REJECT_EPOCH),V19C(JB19_EVICT),
                          (unsigned long long)(__atomic_load_n(&session->image_v19_peak_bytes,__ATOMIC_RELAXED)/1024));
                 startup_flight_sample(runtime,detail);
+                snprintf(detail,sizeof detail,"image_v16_backing:single_insert=%llu,total_insert=%llu",
+                         V19C(JB19_UNUSED),V19C(JB19_INSERT));
+                startup_flight_sample(runtime,detail);
 #undef V19C
 #undef V19N
             }
