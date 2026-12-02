@@ -141,10 +141,10 @@ class MultiVMRenderCleanupTest(unittest.TestCase):
         create = render.split("static RenderImage *createImageFromData(", 1)[1].split(
             "// Caller holds an image reference.", 1)[0]
         for cleanup_pattern in (
-            r"if\s*\(!cfData\)\s*\{\s*free\(img\);\s*return NULL;\s*\}",
-            r"if\s*\(!cgImage\)\s*\{\s*CFRelease\(cfData\);\s*free\(img\);\s*return NULL;\s*\}",
+            r"if\s*\(!cfData\)\s*\{\s*(?:JB19_INC\(diag,JB19_DECODE_FAIL\);\s*)?free\(img\);\s*return NULL;\s*\}",
+            r"if\s*\(!cgImage\)\s*\{\s*(?:JB19_INC\(diag,JB19_DECODE_FAIL\);\s*)?CFRelease\(cfData\);\s*free\(img\);\s*return NULL;\s*\}",
             r"if\s*\(!imageWidth \|\| !imageHeight[^{}]+\)\s*\{\s*CGImageRelease\(cgImage\);\s*CFRelease\(cfData\);\s*free\(img\);\s*return NULL;\s*\}",
-            r"if\s*\(!img->ctx\)\s*\{\s*CGImageRelease\(cgImage\);\s*CFRelease\(cfData\);\s*free\(img\);\s*return NULL;\s*\}",
+            r"if\s*\(!img->ctx\)\s*\{\s*(?:JB19_INC\(diag,JB19_DECODE_FAIL\);\s*)?CGImageRelease\(cgImage\);\s*CFRelease\(cfData\);\s*free\(img\);\s*return NULL;\s*\}",
         ):
             self.assertRegex(create, cleanup_pattern)
         self.assertLess(create.index("img->heap_key = owner_key;"), create.index("jarbox_decoded_lookup("))
