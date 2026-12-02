@@ -2583,7 +2583,7 @@ static RenderImage *createMutableImage(MiniJVM *owner, int width, int height) {
  * Each VM owns a separate tracked RenderImage; no Java or CGContext shared.
  */
 #define JARBOX_DECODED_SLOTS 128u
-#define JARBOX_DECODED_BUDGET (6u * 1024u * 1024u)
+#define JARBOX_DECODED_BUDGET (8u * 1024u * 1024u)
 #define JARBOX_DECODED_MAX_ENCODED (256u * 1024u)
 #define JARBOX_DECODED_MAX_PIXELS (512u * 1024u)
 typedef struct {
