@@ -40,6 +40,13 @@ static void CGImageRelease(CGImageRef o){CFRelease(o);}
 static void CGContextRelease(CGContextRef o){CFRelease(o);}
 typedef struct {CGContextRef ctx;CGImageRef immutableSnapshot;CFDataRef immutablePixels;
  int width,height,isMutable;const uint32_t *softwareSource;size_t softwareStride;} RenderImage;
+typedef struct { uint64_t image_v19_count[16], image_v19_peak_bytes; } JarBoxSession;
+#define JB19_INC(s,k) do { if (s) __atomic_fetch_add(&(s)->image_v19_count[(k)], 1ULL, __ATOMIC_RELAXED); } while (0)
+static inline void jb19_peak(JarBoxSession *s,size_t value) {
+ if (!s)return;
+ uint64_t x=(uint64_t)value,old=__atomic_load_n(&s->image_v19_peak_bytes,__ATOMIC_RELAXED);
+ while (old<x && !__atomic_compare_exchange_n(&s->image_v19_peak_bytes,&old,x,0,__ATOMIC_RELAXED,__ATOMIC_RELAXED)) {}
+}
 """
 MAIN=r"""
 #define CHECK(x) do{if(!(x)){fprintf(stderr,"failure %d\n",__LINE__);return 1;}}while(0)
@@ -56,27 +63,28 @@ static void drop(RenderImage *i) {
  if(i->immutableSnapshot)CGImageRelease(i->immutableSnapshot);
 }
 int main(void){
+ JarBoxSession diag={0};
  CFDataRef k=CFDataCreate(NULL,(const UInt8 *)"abc",3);
  CFDataRef other=CFDataCreate(NULL,(const UInt8 *)"abd",3);
  RenderImage a=image(123),b={0};
  unsigned epoch=atomic_load(&jarbox_decoded_epoch);
  uint64_t hash=jarbox_decoded_hash(k);
- jarbox_decoded_publish(&a,k,hash,epoch);
+ jarbox_decoded_publish(&a,k,hash,epoch,&diag);
  CHECK(!a.ctx&&a.immutablePixels&&a.softwareSource[0]==123);
- CHECK(jarbox_decoded_lookup(&b,k,hash));
+ CHECK(jarbox_decoded_lookup(&b,k,hash,&diag));
  CHECK(!b.ctx&&b.softwareSource==a.softwareSource&&b.immutableSnapshot==a.immutableSnapshot);
- CHECK(!jarbox_decoded_lookup(&(RenderImage){0},other,hash)); // forced collision
+ CHECK(!jarbox_decoded_lookup(&(RenderImage){0},other,hash,&diag)); // forced collision
  CHECK(jarbox_decoded_used<=JARBOX_DECODED_BUDGET);
  jarbox_decoded_clear_locked();CHECK(!jarbox_decoded_used);
  drop(&a);CHECK(b.softwareSource[0]==123);drop(&b);
  RenderImage late=image(999);atomic_fetch_add(&jarbox_decoded_epoch,1);
- jarbox_decoded_publish(&late,k,hash,epoch);CHECK(late.ctx&&!late.immutablePixels);drop(&late);
+ jarbox_decoded_publish(&late,k,hash,epoch,&diag);CHECK(late.ctx&&!late.immutablePixels);drop(&late);
  RenderImage mutable=image(1);mutable.isMutable=1;
- jarbox_decoded_publish(&mutable,k,hash,atomic_load(&jarbox_decoded_epoch));
+ jarbox_decoded_publish(&mutable,k,hash,atomic_load(&jarbox_decoded_epoch),&diag);
  CHECK(mutable.ctx&&!mutable.immutablePixels);drop(&mutable);
  for(unsigned n=0;n<JARBOX_DECODED_SLOTS+10;n++){
    CFDataRef item=CFDataCreate(NULL,(const UInt8 *)&n,sizeof(n));RenderImage i=image(n);
-   jarbox_decoded_publish(&i,item,jarbox_decoded_hash(item),atomic_load(&jarbox_decoded_epoch));
+   jarbox_decoded_publish(&i,item,jarbox_decoded_hash(item),atomic_load(&jarbox_decoded_epoch),&diag);
    CHECK(jarbox_decoded_used<=JARBOX_DECODED_BUDGET);drop(&i);CFRelease(item);
  }
  jarbox_decoded_clear_locked();
@@ -89,7 +97,7 @@ int main(void){
    i.ctx=CFDataCreate(NULL,large,(CFIndex)bytes);
    i.immutableSnapshot=CFDataCreate(NULL,large,(CFIndex)bytes);
    i.softwareSource=(const uint32_t*)CFDataGetBytePtr(i.ctx);free(large);
-   jarbox_decoded_publish(&i,item,jarbox_decoded_hash(item),atomic_load(&jarbox_decoded_epoch));
+   jarbox_decoded_publish(&i,item,jarbox_decoded_hash(item),atomic_load(&jarbox_decoded_epoch),&diag);
    CHECK(i.immutablePixels&&jarbox_decoded_used<=JARBOX_DECODED_BUDGET);
    drop(&i);CFRelease(item);
  }
@@ -97,13 +105,20 @@ int main(void){
  CFDataRef oldKey=CFDataCreate(NULL,(const UInt8 *)&oldest,sizeof(oldest));
  CFDataRef newKey=CFDataCreate(NULL,(const UInt8 *)&newest,sizeof(newest));
  RenderImage last={0};
- CHECK(!jarbox_decoded_lookup(&last,oldKey,jarbox_decoded_hash(oldKey)));
- CHECK(jarbox_decoded_lookup(&last,newKey,jarbox_decoded_hash(newKey)));
+ CHECK(!jarbox_decoded_lookup(&last,oldKey,jarbox_decoded_hash(oldKey),&diag));
+ CHECK(jarbox_decoded_lookup(&last,newKey,jarbox_decoded_hash(newKey),&diag));
  pthread_mutex_lock(&jarbox_decoded_lock);
- CHECK(!jarbox_decoded_lookup(&(RenderImage){0},newKey,jarbox_decoded_hash(newKey)));
+ CHECK(!jarbox_decoded_lookup(&(RenderImage){0},newKey,jarbox_decoded_hash(newKey),&diag));
  pthread_mutex_unlock(&jarbox_decoded_lock);
  jarbox_decoded_clear_locked();drop(&last);
  CFRelease(oldKey);CFRelease(newKey);CFRelease(k);CFRelease(other);CHECK(objects==0);
+ CHECK(diag.image_v19_count[JB19_PUBLISH_ATTEMPT]>0);
+ CHECK(diag.image_v19_count[JB19_INSERT]>0);
+ CHECK(diag.image_v19_count[JB19_EVICT]>0);
+ CHECK(diag.image_v19_count[JB19_BUSY]>=1);
+ CHECK(diag.image_v19_count[JB19_REJECT_EPOCH]>=1);
+ CHECK(diag.image_v19_count[JB19_REJECT_INVALID]>=1);
+ CHECK(diag.image_v19_peak_bytes<=JARBOX_DECODED_BUDGET);
  CHECK(jarbox_image_rgb_range(3,3,9,6,-3,0,0,3,3));
  CHECK(jarbox_image_rgb_range(3,3,9,0,3,0,0,3,3));
  CHECK(!jarbox_image_rgb_range(3,3,8,0,3,0,0,3,3));
@@ -124,7 +139,8 @@ class SharedDecodedImageCacheTest(unittest.TestCase):
         d=src.index("static s32 n_getImageRGB",c)
         with tempfile.TemporaryDirectory() as td:
             p=Path(td)/"cache.c";exe=Path(td)/"cache"
-            p.write_text(PRE+src[a:b]+src[c:d]+MAIN)
+            header=(ROOT/"J2MEEmulator/NativeBridge/jarbox_image_diag_v19.h").read_text()
+            p.write_text(PRE+header+src[a:b]+src[c:d]+MAIN)
             subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror","-pthread",str(p),"-o",str(exe)],check=True,timeout=30)
             subprocess.run([str(exe)],check=True,timeout=10)
 
