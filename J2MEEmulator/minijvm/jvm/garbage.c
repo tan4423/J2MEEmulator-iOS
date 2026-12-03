@@ -69,8 +69,22 @@ void _gc_print_obj_list(GcCollector *pType);
 
 
 
+static void gc_idle_sleep(GcCollector *collector,s64 ms) {
+#if defined(__APPLE__) && __JVM_OS_IOS__ && defined(JARBOX_CLOSE_EARLY_GC_WAKE) && JARBOX_CLOSE_EARLY_GC_WAKE
+    if (jb_gc_idle_wait(&collector->close_idle,&collector->_garbage_thread_status,
+                        GARBAGE_THREAD_STOP,ms)) return;
+#else
+    (void)collector;
+#endif
+    threadSleep(ms);
+}
+
 s32 gc_create(MiniJVM *jvm) {
     GcCollector *collector = jvm_calloc(sizeof(GcCollector));
+    // The private wait objects must be initialized before owner publication.
+#if defined(__APPLE__) && __JVM_OS_IOS__ && defined(JARBOX_CLOSE_EARLY_GC_WAKE) && JARBOX_CLOSE_EARLY_GC_WAKE
+    jb_gc_idle_init(&collector->close_idle);
+#endif
     jvm->collector = collector;
     collector->jvm = jvm;
 #if defined(JARBOX_GC_DEFERRED_INDEX_EXPERIMENT) && JARBOX_GC_DEFERRED_INDEX_EXPERIMENT
@@ -139,6 +153,10 @@ void gc_destroy(MiniJVM *jvm) {
         // No worker can access this heap, so do not wait for a DEAD signal.
         __atomic_store_n(&collector->_garbage_thread_status, GARBAGE_THREAD_DEAD, __ATOMIC_RELEASE);
     }
+#if defined(__APPLE__) && __JVM_OS_IOS__ && defined(JARBOX_CLOSE_EARLY_GC_WAKE) && JARBOX_CLOSE_EARLY_GC_WAKE
+    jvm_printf("[JarBoxClose] early_gc_wait_ready=%d\n",collector->close_idle.ready);
+    jb_gc_idle_dispose(&collector->close_idle);
+#endif
     //
 #if defined(JARBOX_GC_DEFERRED_INDEX_EXPERIMENT) && JARBOX_GC_DEFERRED_INDEX_EXPERIMENT
     // Worker joined (or never started); terminal cleanup uses the old path.
@@ -226,6 +244,9 @@ void gc_stop(GcCollector *collector) {
     vm_share_lock(collector->jvm);
     gc_request_thread_status(collector, GARBAGE_THREAD_STOP);
     vm_share_unlock(collector->jvm);
+#if defined(__APPLE__) && __JVM_OS_IOS__ && defined(JARBOX_CLOSE_EARLY_GC_WAKE) && JARBOX_CLOSE_EARLY_GC_WAKE
+    gc_close_wake(collector);
+#endif
 }
 
 //===============================   inner  ====================================
@@ -641,11 +662,11 @@ s32 _gc_thread_run(void *para) {
         jvm_bridge_energy_checkpoint(jvm->session);
         #endif
         if (gc_thread_status(collector) == GARBAGE_THREAD_PAUSE) {
-            threadSleep(1000);
+            gc_idle_sleep(collector,1000);
             continue;
         }
         if (cur_mil - collector->lastgc < jvm->garbage_collect_period_ms) {
-            threadSleep(jvm->garbage_collect_period_ms / 2);
+            gc_idle_sleep(collector,jvm->garbage_collect_period_ms / 2);
             continue;
         };
 
@@ -724,7 +745,7 @@ s32 _gc_thread_run(void *para) {
         if (desired > jvm->garbage_collect_period_ms && heap < threshold &&
             cur_mil - collector->lastgc < desired) {
             // Keep the original ~250ms heap-pressure polling cadence.
-            threadSleep(jvm->garbage_collect_period_ms / 2);
+            gc_idle_sleep(collector,jvm->garbage_collect_period_ms / 2);
             continue;
         }
 #endif
@@ -828,7 +849,7 @@ s32 _gc_thread_run(void *para) {
             // entire period. Do not immediately re-suspend the same JVM.
             collector->lastgc = gcResult < 0 ? currentTimeMillis() : cur_mil;
         } else {
-            threadSleep(jvm->garbage_collect_period_ms / 2);
+            gc_idle_sleep(collector,jvm->garbage_collect_period_ms / 2);
         }
     }
 #if defined(TREO_IOS_GAME_JIT) && __JVM_OS_IOS__

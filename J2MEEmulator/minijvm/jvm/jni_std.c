@@ -689,6 +689,9 @@ s32 java_lang_Runtime_exitInternal(Runtime *runtime, JClass *clazz) {
     // As in host-driven shutdown, release a collector waiting for Java
     // safepoints before taking the Java thread-list lock.
     gc_request_thread_status(runtime->jvm->collector, GARBAGE_THREAD_STOP);
+#if defined(__APPLE__) && __JVM_OS_IOS__ && defined(JARBOX_CLOSE_EARLY_GC_WAKE) && JARBOX_CLOSE_EARLY_GC_WAKE
+    gc_close_wake(runtime->jvm->collector);
+#endif
     thread_stop_all(runtime->jvm);
 #if _JVM_DEBUG_LOG_LEVEL > 5
     invoke_deepth(runtime);

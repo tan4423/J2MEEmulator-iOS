@@ -1790,6 +1790,9 @@ int jvm_bridge_interrupt_active_threads_for_token(uint64_t token) {
     // GC may be holding the Java thread-list lock while waiting for a
     // stalled worker to suspend. Request STOP without taking that lock.
     gc_request_thread_status(owner->collector, GARBAGE_THREAD_STOP);
+#if defined(__APPLE__) && __JVM_OS_IOS__ && defined(JARBOX_CLOSE_EARLY_GC_WAKE) && JARBOX_CLOSE_EARLY_GC_WAKE
+    gc_close_wake(owner->collector);
+#endif
     thread_stop_all(owner);
     jarbox_session_callback_done(held);
     printf("[JarBoxVM][Lifecycle] stop=escalated_java_threads token=%llu\n",
@@ -2098,6 +2101,9 @@ static void bridge_destroy_slot(JarBoxVMContext *slot) {
         slot->jvm->collector->exit_flag = 1;
         jarbox_net_stop_owner(slot->jvm->session);
         gc_request_thread_status(slot->jvm->collector, GARBAGE_THREAD_STOP);
+#if defined(__APPLE__) && __JVM_OS_IOS__ && defined(JARBOX_CLOSE_EARLY_GC_WAKE) && JARBOX_CLOSE_EARLY_GC_WAKE
+        gc_close_wake(slot->jvm->collector);
+#endif
         thread_stop_all(slot->jvm);
 
         // Step 3: Revoke producers and wake Display, including any

@@ -438,6 +438,9 @@ void jvm_destroy(MiniJVM *jvm) {
     jarbox_net_stop_owner(jvm->session);
     // Break a collector's suspension wait before taking the thread-list lock.
     gc_request_thread_status(jvm->collector, GARBAGE_THREAD_STOP);
+#if defined(__APPLE__) && __JVM_OS_IOS__ && defined(JARBOX_CLOSE_EARLY_GC_WAKE) && JARBOX_CLOSE_EARLY_GC_WAKE
+    gc_close_wake(jvm->collector);
+#endif
     //waiting for daemon thread terminate
     thread_stop_all(jvm);
 

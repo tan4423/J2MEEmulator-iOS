@@ -9,6 +9,9 @@
 #include "jvm.h"
 #include "jvm_util.h"
 #include "jarbox_runtime_generation.h"
+#if defined(__APPLE__) && __JVM_OS_IOS__ && defined(JARBOX_CLOSE_EARLY_GC_WAKE) && JARBOX_CLOSE_EARLY_GC_WAKE
+#include "jarbox_close_gc_wait.h"
+#endif
 #if defined(JARBOX_GC_DEFERRED_INDEX_EXPERIMENT) && JARBOX_GC_DEFERRED_INDEX_EXPERIMENT
 #include "jarbox_gc_deferred_index.h"
 #endif
@@ -42,6 +45,9 @@ struct _GcCollectorType {
     //
     thrd_t garbage_thread;// Garbage collection thread
     int garbage_thread_started; // bootstrap owner only; join exactly once
+#if defined(__APPLE__) && __JVM_OS_IOS__ && defined(JARBOX_CLOSE_EARLY_GC_WAKE) && JARBOX_CLOSE_EARLY_GC_WAKE
+    JBGCIdleWait close_idle;
+#endif
     Hashtable *objs_2_count;
 
     spinlock_t lock;
@@ -90,6 +96,12 @@ static inline void gc_request_thread_status(GcCollector *collector, u8 requested
 }
 
 // API
+
+#if defined(__APPLE__) && __JVM_OS_IOS__ && defined(JARBOX_CLOSE_EARLY_GC_WAKE) && JARBOX_CLOSE_EARLY_GC_WAKE
+static inline void gc_close_wake(GcCollector *collector) {
+    jb_gc_idle_signal(&collector->close_idle);
+}
+#endif
 
 s32 gc_create(MiniJVM *jvm);
 s32 gc_start(GcCollector *collector);
