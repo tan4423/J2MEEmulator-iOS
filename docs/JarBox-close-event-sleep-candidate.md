@@ -1,0 +1,7 @@
+# V16 Close/UI + long-sleep device research candidate
+
+Base V16 Single Backing 18428c1d; UI-only control 674c7af. Enable only the existing TREO_VM_EVENT_SLEEP_EXPERIMENT on this isolated branch. No new native implementation, no JAR changes, no GC wait variant, no version promotion. Stamp close-event-sleep-1 and require it in recipe and artifact verification. Existing iOS relative wait path differs from POSIX host fallback.
+
+Desktop Lab evidence 2026-12-03: 16/16 clean close; exact jarbox_event_sleep.h blob bbe4754c311b1c4e6027236a4129b984a34385b8; offline Nick/NSO initial UI, same binary, original short sleeps and teardown barriers. 4/4 Sleep pairs reduced total close, median paired -57.03%; worker-drain median 384.581 -> 65.376 ms (paired -83.36%). All 8/8 pairs total close improved; 7/8 worker drain. No device or authenticated gameplay guarantee. No fallback counted in candidate runs. Existing host event sleep checks plain and ASan/UBSan 100 wake batches each, unrelated worker/deadline checked.
+
+Acceptance requires iPhone same-build identity, repeat visible/parked close and rapid tab handoff; check status bar visually, native owner retirement, reopen, multi-VM isolation, lock screen, long-duration runtime, energy/QoS. Full long sleeps do not take the old 500ms checkpoint path; QoS propagation may be delayed while blocked, so do not certify energy or live behavior from close-only results. UI-only build is the matching control. Preserve V16 originals and all stop/recovery safety gates.

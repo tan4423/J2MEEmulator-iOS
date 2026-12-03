@@ -52,7 +52,7 @@ class IOSCandidateTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/'test.ipa'
             for configuration, value in [('control','0'),('energy','1')]:
-                profile='ultrasleep-1_energy-qos-'+value+'_crop-v2-1'
+                profile='ultrasleep-1_energy-qos-'+value+'_crop-v2-1_close-event-sleep-1'
                 for actual,sha,extra in [(profile,'a',False),(profile,'b',False),(profile, 'a', True),(profile+'_old-1','a',False)]:
                     with ZipFile(p,'w') as z:
                         z.writestr('Payload/JarBox.app/Info.plist',plistlib.dumps({'JarBoxPerfProfile':actual,'JarBoxBuildCommit':sha}))

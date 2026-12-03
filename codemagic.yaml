@@ -392,7 +392,7 @@ workflows:
             1) energy_flag="-DTREO_ENERGY_QOS=1"; perf_energy=1 ;;
             *) echo "Invalid Energy configuration" >&2; exit 1 ;;
           esac
-          perf_profile="ultrasleep-1_energy-qos-${perf_energy}_crop-v2-1"
+          perf_profile="ultrasleep-1_energy-qos-${perf_energy}_crop-v2-1_close-event-sleep-1"
           echo "[JarBoxVM][BUILD] perf_profile=$perf_profile"
           xcodebuild -list -project "$J2ME_PROJECT"
           xcodebuild -project "$J2ME_PROJECT" \
@@ -400,7 +400,7 @@ workflows:
             -sdk iphoneos -destination 'generic/platform=iOS' \
             -derivedDataPath "$RUNNER_TEMP/jarbox-build" \
             "OTHER_LDFLAGS=\$(inherited) $RUNNER_TEMP/TreoSLJIT.o $RUNNER_TEMP/TreoJITProbe.o -framework UIKit -framework Foundation -framework Metal" \
-            "TREO_GAME_JIT_CFLAGS=-DTREO_IOS_GAME_JIT=1 -I$sljit -DTREO_VM_PAINT_SAMPLE_DISABLED=1 -DTREO_VM_IMAGE_CACHE_DISABLED=1 -DTREO_CROP_CACHE_V2=1 -DJARBOX_RESOURCE_FAST=1 -DJARBOX_CLASS_DATA_IOS=1 -DJARBOX_IMAGE_DIAG_V19=1 $energy_flag" \
+            "TREO_GAME_JIT_CFLAGS=-DTREO_IOS_GAME_JIT=1 -I$sljit -DTREO_VM_PAINT_SAMPLE_DISABLED=1 -DTREO_VM_IMAGE_CACHE_DISABLED=1 -DTREO_CROP_CACHE_V2=1 -DJARBOX_RESOURCE_FAST=1 -DJARBOX_CLASS_DATA_IOS=1 -DJARBOX_IMAGE_DIAG_V19=1 -DTREO_VM_EVENT_SLEEP_EXPERIMENT=1 $energy_flag" \
             PRODUCT_BUNDLE_IDENTIFIER=app.j2metreo.personal \
             DEBUG_INFORMATION_FORMAT=dwarf-with-dsym \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build

@@ -59,7 +59,7 @@ def verify_ipa(path, commit, configuration):
         info = plistlib.loads(z.read(names[0]))
     if info.get('JarBoxBuildCommit') != commit:
         raise ValueError('packaged commit mismatch')
-    expected = 'ultrasleep-1_energy-qos-' + ('1' if configuration == 'energy' else '0') + '_crop-v2-1'
+    expected = 'ultrasleep-1_energy-qos-' + ('1' if configuration == 'energy' else '0') + '_crop-v2-1_close-event-sleep-1'
     if info.get('JarBoxPerfProfile') != expected:
         raise ValueError('packaged profile mismatch')
     return expected

@@ -54,7 +54,7 @@ jobs:
               info=plistlib.loads(z.read(pl[0]))
               assert info["JarBoxBootPatch"]=="java8_stringjoiner_resource_classdata_v15"
               assert info["JarBoxBuildCommit"]==__import__("os").environ["GITHUB_SHA"]
-              assert info["JarBoxPerfProfile"]=="ultrasleep-1_energy-qos-1_crop-v2-1"
+              assert info["JarBoxPerfProfile"]=="ultrasleep-1_energy-qos-1_crop-v2-1_close-event-sleep-1"
               boot=[n for n in z.namelist() if n.endswith("/minijvm_rt.jar")]
               assert len(boot)==1
               with zipfile.ZipFile(io.BytesIO(z.read(boot[0]))) as b:
@@ -73,7 +73,7 @@ jobs:
           PY
       - uses: actions/upload-artifact@v4
         with:
-          name: jarbox-ios-${{ env.CONFIGURATION }}-v16dev-single-backing-${{ github.sha }}
+          name: jarbox-ios-${{ env.CONFIGURATION }}-v16dev-close-event-sleep-${{ github.sha }}
           path: |
             J2ME-Treo-jar-cpu-audit-unsigned.ipa
             JarBox-symbols.zip
