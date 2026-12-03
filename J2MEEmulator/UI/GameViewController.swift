@@ -1030,8 +1030,8 @@ class GameViewController: UIViewController {
         let library = sessionLibrary
         let path = jarPath
         let closing = cloneID
-        library?.managedGameDidEnd(self)
         library?.beginGameTabTransition(from: viewIfLoaded)
+        library?.managedGameDidEnd(self)
         let finish = { [weak self, weak library] in
             guard let self else {
                 library?.finishGameTabTransitionIfIdle()
@@ -1452,10 +1452,15 @@ class GameViewController: UIViewController {
 
         NSLog("[J2ME Treo] Entering MIDlet runner")
         let runResult = jvm_bridge_run_midlet_for_token(token, jarPath)
+        JarBoxFlightRecorder.shared.event("close_runner_returned", token: token)
         NSLog("[J2ME Treo] MIDlet runner returned %d; cleaning up", runResult)
         let javaError = String(cString: jvm_bridge_last_error_for_token(token))
         let nsoInitTrace = String(cString: jvm_bridge_nso_init_trace_for_token(token))
+        let closeStarted = ProcessInfo.processInfo.systemUptime
         _ = jvm_bridge_destroy_for_token(token)
+        let closeMS = (ProcessInfo.processInfo.systemUptime - closeStarted) * 1000
+        NSLog("[JarBoxClose] native_destroy_ms=%.3f token=%llu", closeMS, token)
+        JarBoxFlightRecorder.shared.event("close_native_destroy_returned", token: token)
         JarBoxGameStorage.appendSettingEvent(jarPath: jarPath, documents: docs,
                                             event: "SESSION_END", value: String(runResult),
                                             cloneID: cloneID)
@@ -1491,6 +1496,7 @@ class GameViewController: UIViewController {
         // Scope stop to THIS game so a late callback cannot stop a clone.
         let token = gameSessionToken
         _ = jvm_bridge_request_stop_for_token(token)
+        JarBoxFlightRecorder.shared.event("close_stop_signal_returned", token: token)
         sessionLibrary?.managedGameDidRequestStop(self)
 
         // Cooperative stop first; interrupt the still-running Java threads

@@ -10,6 +10,9 @@ import Darwin
 
 /// Forwards orientation queries to the top view controller
 private class OrientationNavigationController: UINavigationController {
+    // A full-screen game owns its own bar. During the dismiss/present gap
+    // the library owns the policy, not the navigation controller default.
+    override var childForStatusBarHidden: UIViewController? { topViewController }
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
         topViewController?.supportedInterfaceOrientations ?? .portrait
     }

@@ -542,6 +542,7 @@ enum JarBoxGameStorage {
 
 // The parked library always uses portrait, even over an N-Gage game.
 final class JarBoxLibraryNavigationController: UINavigationController {
+    override var childForStatusBarHidden: UIViewController? { topViewController }
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .portrait }
     override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation { .portrait }
 }
@@ -1000,6 +1001,34 @@ class AppsListViewController: UIViewController,
     private var springboardVisible = false
     private var gamePresentationInFlight = false
     private var gameTabTransitionCover: UIView?
+    private var pendingManagedGameRefresh = false
+
+    override var prefersStatusBarHidden: Bool {
+        gameTabTransitionCover != nil || gamePresentationInFlight
+    }
+
+    private func updateGameHandoffStatusBar() {
+        UIView.performWithoutAnimation {
+            setNeedsStatusBarAppearanceUpdate()
+            navigationController?.setNeedsStatusBarAppearanceUpdate()
+        }
+    }
+
+    // A parked game's retirement changes the model immediately. Do not
+    // rebuild collection cells under a full-screen game or transition cover.
+    private func requestManagedGameRefresh() {
+        pendingManagedGameRefresh = true
+        flushManagedGameRefreshIfVisible()
+    }
+
+    private func flushManagedGameRefreshIfVisible() {
+        guard pendingManagedGameRefresh, springboardVisible,
+              gameTabTransitionCover == nil, !gamePresentationInFlight,
+              presentedViewController == nil else { return }
+        pendingManagedGameRefresh = false
+        updateStuckSessionButton()
+        springboardCollectionView.reloadData()
+    }
     // Presentation preferences belong to the installed JAR, not its JVMs.
     // No persisted clone state, polling, or references to native owners.
     private var gameTabScrollOffsets: [String: CGFloat] = [:]
@@ -1069,24 +1098,27 @@ class AppsListViewController: UIViewController,
     func managedGameDidRequestStop(_ game: GameViewController) {
         guard retainedGames.contains(where: { $0 === game }) else { return }
         JarBoxStatusNotification.refreshIfBackground(library: self)
-        // The last live tab removes the dot immediately, even while native
-        // cleanup still owns the token. Other tabs keep the indicator on.
-        springboardCollectionView.reloadData()
+        // Update the running badge now if the library is visible; otherwise
+        // flush once when it next becomes visible.
+        requestManagedGameRefresh()
     }
 
     func managedGameDidEnd(_ game: GameViewController) {
         // A failed/stuck cleanup must retain the controller as long as the
         // exact native token still occupies a slot.
         guard !game.holdsNativeGameSession() else {
-            updateStuckSessionButton()
-            springboardCollectionView.reloadData()
+            requestManagedGameRefresh()
             return
         }
+        // Worker completion and dismissEndedGame can report the same owner.
+        guard managedGames.contains(where: { $0 === game }) else { return }
         managedGames.removeAll { $0 === game }
         JarBoxStatusNotification.refreshIfBackground(library: self)
-        updateStuckSessionButton()
-        springboardCollectionView.reloadData()
-        (presentedViewController as? GameViewController)?.gameTabStateDidChange()
+        requestManagedGameRefresh()
+        if let visibleGame = presentedViewController as? GameViewController,
+           visibleGame !== game {
+            visibleGame.gameTabStateDidChange()
+        }
     }
 
     private var canPresentGame: Bool {
@@ -1120,19 +1152,25 @@ class AppsListViewController: UIViewController,
             cover.addSubview(snapshot)
         }
         gameTabTransitionCover = cover
+        updateGameHandoffStatusBar()
     }
 
     func finishGameTabTransitionIfIdle() {
-        guard !gamePresentationInFlight, let cover = gameTabTransitionCover else { return }
+        guard !gamePresentationInFlight else { return }
+        let cover = gameTabTransitionCover
         gameTabTransitionCover = nil
-        cover.removeFromSuperview()
+        cover?.removeFromSuperview()
+        updateGameHandoffStatusBar()
+        guard cover != nil else {
+            flushManagedGameRefreshIfVisible()
+            return
+        }
         let visible = springboardVisible && presentedViewController == nil &&
             viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive
         // A failed handoff returns to the library. Refresh only there;
         // normal A -> B navigation need not rebuild hidden library cells.
         if presentedViewController == nil {
-            updateStuckSessionButton()
-            springboardCollectionView.reloadData()
+            requestManagedGameRefresh()
         }
         setSpringboardMotion(visible, reason: "tab handoff complete")
     }
@@ -1140,6 +1178,9 @@ class AppsListViewController: UIViewController,
     private func presentGame(_ game: GameViewController, reason: String) {
         guard canPresentGame else { return }
         gamePresentationInFlight = true
+        // The incoming game also hides the bar. No unowned status-bar
+        // interval between the library cover and its full-screen presentation.
+        updateGameHandoffStatusBar()
         setSpringboardMotion(false, reason: reason)
         present(game, animated: false) { [weak self] in
             self?.gamePresentationInFlight = false
@@ -1529,6 +1570,7 @@ class AppsListViewController: UIViewController,
         NotificationCenter.default.addObserver(self, selector: #selector(springboardThermalChanged),
                                                name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
         if gameTabTransitionCover != nil { return }
+        flushManagedGameRefreshIfVisible()
         logSpringboardEnergyState("library appeared")
         showPendingStatusNotification()
         updateStuckSessionButton()
