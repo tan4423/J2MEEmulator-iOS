@@ -53,9 +53,13 @@ class GameViewController {
     func ownsLiveGameSession() -> Bool { live }
     func holdsNativeGameSession() -> Bool { native }
     func resumeParkedGame() { resumes += 1 }
-    func gameTabStateDidChange() {}
+    var stripUpdates = 0
+    func gameTabStateDidChange() { stripUpdates += 1 }
 }
-class Collection { func reloadData() {} }
+class Collection {
+    var reloads = 0
+    func reloadData() { reloads += 1 }
+}
 // Stateful diagnostic doubles: verify the action targets the exact library
 // that owns the menu, rather than relying on global visible-game state.
 enum JarBoxBackgroundDiagnostics {
@@ -79,6 +83,9 @@ class Library {
     var activeCount = 0
     var canPresentGame = true
     var gameTabTransitionCover: AnyObject?
+    var springboardVisible = true
+    var gamePresentationInFlight = false
+    private var pendingManagedGameRefresh = false
     var presentedViewController: AnyObject?
     var managedGames: [GameViewController] = []
     weak var parkedGameController: GameViewController?
@@ -93,6 +100,7 @@ class Library {
 '''
 MAIN = r'''
     func refresh() { updateStuckSessionButton() }
+    func flushPendingRefresh() { flushManagedGameRefreshIfVisible() }
     func setLegacy(_ game: GameViewController?) {
         parkedGameController = game
         refresh()
@@ -165,14 +173,55 @@ let other = Library()
 other.refresh()
 other.expect(false)
 precondition(other.logMenuCalls == 1 && lib.logMenuCalls == 9000)
-print("Library ownership and menu: 1000 cycles OK")
+// Actual production refresh helpers must coalesce hidden mutations,
+// retain the still-native owner and never refresh the outgoing strip.
+let covered = Library()
+let a = GameViewController(), b = GameViewController()
+covered.managedGames = [a, b]
+covered.activeCount = 2
+covered.presentedViewController = a
+covered.springboardVisible = false
+covered.gameTabTransitionCover = NSObject()
+let initial = covered.springboardCollectionView.reloads
+b.live = false
+covered.managedGameDidRequestStop(b)
+covered.managedGameDidEnd(b)
+precondition(covered.managedGames.contains { $0 === b })
+b.native = false
+covered.activeCount = 1
+covered.managedGameDidEnd(b)
+covered.managedGameDidEnd(b)
+precondition(covered.managedGames.count == 1 && a.stripUpdates == 1)
+precondition(covered.springboardCollectionView.reloads == initial)
+covered.presentedViewController = nil
+covered.springboardVisible = true
+covered.flushPendingRefresh()
+precondition(covered.springboardCollectionView.reloads == initial)
+covered.gameTabTransitionCover = nil
+covered.gamePresentationInFlight = true
+covered.flushPendingRefresh()
+precondition(covered.springboardCollectionView.reloads == initial)
+covered.gamePresentationInFlight = false
+covered.flushPendingRefresh()
+covered.flushPendingRefresh()
+precondition(covered.springboardCollectionView.reloads == initial + 1)
+covered.presentedViewController = a
+a.live = false
+a.native = false
+covered.activeCount = 0
+covered.managedGameDidEnd(a)
+precondition(covered.managedGames.isEmpty && a.stripUpdates == 1)
+print("Library ownership and menu: 1000 cycles OK; deferred refresh and duplicate end OK")
 '''
 
 def harness(source):
     starts = (
         "    private var retainedGames:",
         "    private var liveGames:",
+        "    private func requestManagedGameRefresh()",
+        "    private func flushManagedGameRefreshIfVisible()",
         "    func managedGameDidPark(",
+        "    func managedGameDidRequestStop(",
         "    func managedGameDidEnd(",
         "    private func updateStuckSessionButton()",
         "    private func makeLibraryMenu()",
@@ -207,6 +256,7 @@ class LibrarySessionNavigationTest(unittest.TestCase):
             result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("Library ownership and menu: 1000 cycles OK", result.stdout)
+            self.assertIn("deferred refresh and duplicate end OK", result.stdout)
 
 
 if __name__ == "__main__":
