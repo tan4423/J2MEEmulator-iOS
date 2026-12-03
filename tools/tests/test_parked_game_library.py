@@ -170,7 +170,15 @@ class ParkedGameLibraryTest(unittest.TestCase):
         self.assertIn('retainedGames.contains { $0.holdsNativeGameSession(for: path) }', library)
         self.assertIn('sessionLibrary?.managedGameDidRequestStop(self)', self.game)
         stop = library.split('func managedGameDidRequestStop(', 1)[1].split('\n    }', 1)[0]
-        self.assertIn('springboardCollectionView.reloadData()', stop)
+        self.assertIn('requestManagedGameRefresh()', stop)
+        self.assertNotIn('springboardCollectionView.reloadData()', stop)
+        request = library.split('private func requestManagedGameRefresh()', 1)[1].split('\n    }', 1)[0]
+        self.assertIn('pendingManagedGameRefresh = true', request)
+        self.assertIn('flushManagedGameRefreshIfVisible()', request)
+        flush = library.split('private func flushManagedGameRefreshIfVisible()', 1)[1].split('\n    }', 1)[0]
+        for guard in ('pendingManagedGameRefresh', 'springboardVisible', 'gameTabTransitionCover == nil', '!gamePresentationInFlight', 'presentedViewController == nil'):
+            self.assertIn(guard, flush)
+        self.assertLess(flush.index('pendingManagedGameRefresh = false'), flush.index('springboardCollectionView.reloadData()'))
         self.assertNotIn('Timer(', cell)
 
     def test_hide_application_replaces_protection(self):
