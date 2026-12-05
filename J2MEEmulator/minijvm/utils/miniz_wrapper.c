@@ -440,12 +440,19 @@ static void jarbox_classpath_trim_locked(void) {
         jarbox_classpath_clock = 0;
     }
 }
-void zip_classpath_cache_trim(void) {
-    atomic_store(&jarbox_classpath_trim_pending, 1);
-    if (pthread_mutex_trylock(&jarbox_classpath_lock) == 0) {
+/* Hand off pressure requests that race with the final locked drain.
+ * Retain try-lock semantics: if another owner holds the lock, that
+ * owner services the pending request after releasing it. */
+static void jarbox_classpath_drain_pending(void) {
+    while (atomic_load(&jarbox_classpath_trim_pending)) {
+        if (pthread_mutex_trylock(&jarbox_classpath_lock) != 0) return;
         jarbox_classpath_trim_locked();
         pthread_mutex_unlock(&jarbox_classpath_lock);
     }
+}
+void zip_classpath_cache_trim(void) {
+    atomic_store(&jarbox_classpath_trim_pending, 1);
+    jarbox_classpath_drain_pending();
 }
 
 s32 zip_classpath_loadfile_stat(const char *jarpath, const char *filename, ByteBuf *buf, int *hit_kind, const struct stat *initial) {
@@ -548,6 +555,7 @@ s32 zip_classpath_loadfile_stat(const char *jarpath, const char *filename, ByteB
 done:
     jarbox_classpath_trim_locked();
     pthread_mutex_unlock(&jarbox_classpath_lock);
+    jarbox_classpath_drain_pending();
     return fallback ? zip_loadfile(jarpath, filename, buf) : ret;
 }
 

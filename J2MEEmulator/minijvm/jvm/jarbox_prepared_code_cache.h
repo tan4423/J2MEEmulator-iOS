@@ -56,13 +56,19 @@ static void jarbox_prepared_trim_locked(void) {
     jarbox_prepared_count = 0;
     jarbox_prepared_bytes = 0;
 }
-static void jarbox_prepared_trim(void) {
-    atomic_fetch_add(&jarbox_prepared_epoch, 1);
-    atomic_store(&jarbox_prepared_trim_pending, 1);
-    if (pthread_mutex_trylock(&jarbox_prepared_lock) == 0) {
+/* Close the handoff gap between the last locked drain and unlock.
+ * No blocking wait; callers only retain their private converted bytes. */
+static void jarbox_prepared_drain_pending(void) {
+    while (atomic_load(&jarbox_prepared_trim_pending)) {
+        if (pthread_mutex_trylock(&jarbox_prepared_lock) != 0) return;
         jarbox_prepared_trim_locked();
         pthread_mutex_unlock(&jarbox_prepared_lock);
     }
+}
+static void jarbox_prepared_trim(void) {
+    atomic_fetch_add(&jarbox_prepared_epoch, 1);
+    atomic_store(&jarbox_prepared_trim_pending, 1);
+    jarbox_prepared_drain_pending();
 }
 static int jarbox_prepared_lookup(MethodInfo *method, uint64_t hash, unsigned epoch) {
     if (!hash || !method->pos_2_label || pthread_mutex_trylock(&jarbox_prepared_lock) != 0) return 0;
@@ -89,6 +95,7 @@ static int jarbox_prepared_lookup(MethodInfo *method, uint64_t hash, unsigned ep
     }
     jarbox_prepared_trim_locked();
     pthread_mutex_unlock(&jarbox_prepared_lock);
+    jarbox_prepared_drain_pending();
     return hit;
 }
 static void jarbox_prepared_publish(MethodInfo *method, uint64_t hash, unsigned epoch) {
@@ -119,5 +126,6 @@ static void jarbox_prepared_publish(MethodInfo *method, uint64_t hash, unsigned 
     }
     jarbox_prepared_trim_locked();
     pthread_mutex_unlock(&jarbox_prepared_lock);
+    jarbox_prepared_drain_pending();
 }
 #endif
