@@ -24,6 +24,8 @@ typedef struct {
     unsigned phase; /* 0 waiting, 1 constructor, 2 closed */
     uint64_t calls, hits, misses, fallback;
     uint64_t data_calls,data_hits,data_fallback,data_misses;
+    /* Positive hit, negative hit, and miss-or-bypass telemetry for class data. */
+    uint64_t data_cache_hits,data_cache_negative_hits,data_cache_misses;
 } JBResourceOwner;
 static inline int jb_resource_same_stat(const struct stat *a,const struct stat *b) {
     return S_ISREG(a->st_mode)&&S_ISREG(b->st_mode)&&a->st_dev==b->st_dev&&

@@ -2124,6 +2124,7 @@ static s32 jb_class_data0(Runtime *runtime,JClass *clazz) {
     Instance *a=localvar_getRefer(runtime->localvar,0),*b=localvar_getRefer(runtime->localvar,1);
     JarBoxSession *s=runtime->jvm->session;
     JarBoxZipArray read={.runtime=runtime};
+    ByteBuf *class_bytes=NULL;
     Utf8String *path=NULL,*name=NULL;
     int success=0,absent=0;
     Instance *status=localvar_getRefer(runtime->localvar,2);
@@ -2143,14 +2144,29 @@ static s32 jb_class_data0(Runtime *runtime,JClass *clazz) {
     if(!jb_resource_name_ok(n)||name->length<7||strcmp(n+name->length-6,".class"))goto done;
     const JBResourceArchive *admitted=jb_resource_admit(o,p);
     if(!admitted)goto done;
-    int ret=zip_loadfile_alloc_checked(p,n,jarbox_zip_allocate_java_array,&read,&admitted->identity);
+    class_bytes=bytebuf_create(16);
+    if(!class_bytes)goto done;
+    int cache_kind=0;
+    int ret=zip_classpath_loadfile_stat_checked(p,n,class_bytes,&cache_kind,&admitted->identity);
+    if(cache_kind==1)__atomic_add_fetch(&o->data_cache_hits,1,__ATOMIC_RELAXED);
+    else if(cache_kind==2)__atomic_add_fetch(&o->data_cache_negative_hits,1,__ATOMIC_RELAXED);
+    else __atomic_add_fetch(&o->data_cache_misses,1,__ATOMIC_RELAXED);
     int unchanged=jb_resource_recheck(admitted)&&jb_resource_active(o)&&
                   jarbox_session_phase(s)<JARBOX_SESSION_STOPPING;
-    success=ret==0&&read.array&&unchanged;
-    absent=ret==1&&unchanged;
+    if(ret==0&&unchanged){
+        void *destination=jarbox_zip_allocate_java_array((s32)class_bytes->wp,&read);
+        if(destination&&(!class_bytes->wp||class_bytes->buf)){
+            if(class_bytes->wp)memcpy(destination,class_bytes->buf,class_bytes->wp);
+            success=jb_resource_recheck(admitted)&&jb_resource_active(o)&&
+                    jarbox_session_phase(s)<JARBOX_SESSION_STOPPING;
+        }
+    }
+    absent=ret==1&&unchanged&&jb_resource_recheck(admitted)&&jb_resource_active(o)&&
+           jarbox_session_phase(s)<JARBOX_SESSION_STOPPING;
     ((s32*)status->arr_body)[0]=success?0:absent?1:-2;
 done:
     __atomic_add_fetch(success?&o->data_hits:absent?&o->data_misses:&o->data_fallback,1,__ATOMIC_RELAXED);
+    if(class_bytes)bytebuf_destroy(class_bytes);
     if(path)utf8_destroy(path);if(name)utf8_destroy(name);
     push_ref(runtime->stack,success?read.array:NULL);
     if(read.array)instance_release_from_thread(read.array,runtime);

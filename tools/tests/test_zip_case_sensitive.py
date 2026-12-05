@@ -5,6 +5,7 @@ No proprietary MIDlets, network requests or iOS execution are needed.
 """
 from pathlib import Path
 import shutil
+import os
 import subprocess
 import tempfile
 import unittest
@@ -30,7 +31,14 @@ typedef uint32_t u32;
 typedef char c8;
 typedef struct { u32 _alloc_size, rp, wp; c8 *buf; } ByteBuf;
 static unsigned stat_calls;
+static const char *mutate_stat_path;
+static int mutate_stat_at, mutate_stat_count;
 static int measured_stat(const char *path, struct stat *st) {
+    if (mutate_stat_path && !strcmp(path,mutate_stat_path) &&
+        ++mutate_stat_count==mutate_stat_at) {
+        FILE *f=fopen(path,"ab");
+        if(f){fputc('X',f);fclose(f);}
+    }
     ++stat_calls;
     return stat(path, st);
 }
@@ -55,7 +63,7 @@ static void *allocate_probe(s32 size, void *context) {
     return p->fail || size>(s32)sizeof(p->bytes) ? NULL : p->bytes;
 }
 int main(int argc, char **argv) {
-    CHECK(argc == 7);
+    CHECK(argc == 8);
     const char *jar = argv[1];
     ByteBuf b = {1, 0, 0, malloc(1)};
     CHECK(b.buf != NULL);
@@ -104,6 +112,78 @@ int main(int argc, char **argv) {
     CHECK(zip_loadfile(jar, "large", &b) == 0 && b.wp == 1024);
     CHECK(b.buf[0] == 'x' && b.buf[1023] == 'x');
     int hit_kind = 99;
+    /* Exercise the new cfile-backed reader before any legacy path admits it. */
+    struct stat checked_identity;
+    CHECK(stat(argv[2],&checked_identity)==0);
+    ByteBuf checked_cfile={1,0,0,malloc(1)};
+    CHECK(checked_cfile.buf!=NULL);
+    int checked_cfile_kind=99;
+    CHECK(zip_classpath_loadfile_stat_checked(argv[2],"a.class",&checked_cfile,
+                                               &checked_cfile_kind,&checked_identity)==0);
+    CHECK(checked_cfile_kind==0 && checked_cfile.wp==7 &&
+          memcmp(checked_cfile.buf,"new-low",7)==0);
+    CHECK(zip_classpath_loadfile_stat_checked(argv[2],"a.class",&checked_cfile,
+                                               &checked_cfile_kind,&checked_identity)==0);
+    CHECK(checked_cfile_kind==1 && checked_cfile.wp==7);
+    CHECK(zip_classpath_loadfile_stat_checked(argv[2],"first-miss.class",&checked_cfile,
+                                               &checked_cfile_kind,&checked_identity)==1);
+    CHECK(checked_cfile_kind==0);
+    CHECK(zip_classpath_loadfile_stat_checked(argv[2],"first-miss.class",&checked_cfile,
+                                               &checked_cfile_kind,&checked_identity)==1);
+    CHECK(checked_cfile_kind==2);
+    free(checked_cfile.buf);
+    zip_classpath_cache_trim();
+
+    /* Mutate the archive exactly before the post-read identity check.
+     * The cached reader must reject the bytes and checked fallback must fail. */
+    struct stat race_identity;
+    CHECK(stat(argv[7],&race_identity)==0);
+    ByteBuf race_bytes={1,0,0,malloc(1)};
+    CHECK(race_bytes.buf!=NULL);
+    int race_kind=99;
+    mutate_stat_path=argv[7]; mutate_stat_at=3; mutate_stat_count=0;
+    int race_ret=zip_classpath_loadfile_stat_checked(argv[7],"a.class",&race_bytes,
+                                                      &race_kind,&race_identity);
+    mutate_stat_path=NULL;
+    CHECK(race_ret==-1 && race_kind==0);
+    free(race_bytes.buf);
+    zip_classpath_cache_trim();
+
+    /* Fill every reader slot with distinct paths, then prove a fifth path
+     * takes checked direct I/O without evicting any resident reader. */
+    for (int i=0;i<4;i++) {
+        struct stat identity;
+        CHECK(stat(argv[3+i],&identity)==0);
+        ByteBuf slot={1,0,0,malloc(1)}; CHECK(slot.buf!=NULL);
+        int kind=99;
+        CHECK(zip_classpath_loadfile_stat_checked(argv[3+i],"a.class",&slot,&kind,&identity)==0);
+        CHECK(kind==0 && slot.wp==7 && !memcmp(slot.buf,"new-low",7));
+        free(slot.buf);
+    }
+    unsigned resident=0;
+    for (unsigned i=0;i<JARBOX_CLASSPATH_CACHE_SLOTS;i++)
+        if (jarbox_classpath_cache[i].path) resident++;
+    CHECK(resident==JARBOX_CLASSPATH_CACHE_SLOTS);
+    struct stat fifth_identity;
+    CHECK(stat(argv[2],&fifth_identity)==0);
+    ByteBuf fifth={1,0,0,malloc(1)}; CHECK(fifth.buf!=NULL);
+    int fifth_kind=99;
+    CHECK(zip_classpath_loadfile_stat_checked(argv[2],"a.class",&fifth,&fifth_kind,&fifth_identity)==0);
+    CHECK(fifth_kind==0 && fifth.wp==7 && !memcmp(fifth.buf,"new-low",7));
+    free(fifth.buf);
+    resident=0;
+    for (unsigned i=0;i<JARBOX_CLASSPATH_CACHE_SLOTS;i++) {
+        if (jarbox_classpath_cache[i].path) {
+            resident++;
+            int found=0;
+            for (int j=0;j<4;j++)
+                if (!strcmp(jarbox_classpath_cache[i].path,argv[3+j])) found=1;
+            CHECK(found);
+        }
+    }
+    CHECK(resident==JARBOX_CLASSPATH_CACHE_SLOTS);
+    zip_classpath_cache_trim();
+
     // Cold byte read and cold absence are not reported as cache hits.
     CHECK(zip_classpath_loadfile_profiled(jar, "a.class", &b, &hit_kind) == 0 && hit_kind == 0);
     CHECK(zip_classpath_loadfile_profiled(jar, "A.CLASS", &b, &hit_kind) == -1 && hit_kind == 0);
@@ -153,6 +233,46 @@ int main(int argc, char **argv) {
     CHECK(stat_calls-before_calls==2);
     CHECK(b.wp==3 && memcmp(b.buf,"low",3)==0);
     CHECK(zip_classpath_loadfile_stat(jar,"A.CLASS",&b,&hit_kind,&initial)==-1 && hit_kind==2);
+
+    /* The new class-data API preserves FOUND / ABSENT / ERROR distinctly. */
+    ByteBuf checked = {1,0,0,malloc(1)};
+    ByteBuf checked_other = {1,0,0,malloc(1)};
+    CHECK(checked.buf && checked_other.buf);
+    int checked_kind = 99;
+    CHECK(zip_classpath_loadfile_stat_checked(jar,"a.class",&checked,&checked_kind,&initial)==0);
+    CHECK(checked_kind==1 && checked.wp==3 && !memcmp(checked.buf,"low",3));
+    checked.buf[0]='!';
+    CHECK(zip_classpath_loadfile_stat_checked(jar,"a.class",&checked_other,&checked_kind,&initial)==0);
+    CHECK(checked_kind==1 && checked_other.wp==3 && !memcmp(checked_other.buf,"low",3));
+    CHECK(checked.buf[0]=='!'); /* each VM/caller receives private bytes */
+
+    CHECK(zip_classpath_loadfile_stat_checked(jar,"first-miss.class",&checked,&checked_kind,&initial)==1);
+    CHECK(checked_kind==0); /* first definitive miss is ABSENT, not ERROR */
+    CHECK(zip_classpath_loadfile_stat_checked(jar,"first-miss.class",&checked,&checked_kind,&initial)==1);
+    CHECK(checked_kind==2); /* cached negative hit remains distinguishable */
+
+    CHECK(pthread_mutex_lock(&jarbox_classpath_lock)==0);
+    CHECK(zip_classpath_loadfile_stat_checked(jar,"a.class",&checked,&checked_kind,&initial)==0);
+    CHECK(checked_kind==0 && checked.wp==3 && !memcmp(checked.buf,"low",3));
+    pthread_mutex_unlock(&jarbox_classpath_lock); /* lock-busy uses checked direct I/O */
+
+    struct stat wrong_identity=initial;
+    wrong_identity.st_size++;
+    CHECK(zip_classpath_loadfile_stat_checked(jar,"a.class",&checked,&checked_kind,&wrong_identity)==-1);
+    CHECK(checked_kind==0); /* identity mismatch is ERROR, never a cache hit */
+
+    ByteBuf oom = {1,0,0,malloc(1)};
+    CHECK(oom.buf!=NULL);
+    fail_expand=1;
+    CHECK(zip_classpath_loadfile_stat_checked(jar,"a.class",&oom,&checked_kind,&initial)==-1);
+    CHECK(checked_kind==0); /* allocation failure is not cached as ABSENT */
+    fail_expand=0;
+    free(oom.buf);
+
+    CHECK(zip_classpath_loadfile_stat_checked(jar,"too-large",&checked,&checked_kind,&initial)==0);
+    CHECK(checked_kind==0 && checked.wp==JARBOX_CLASSPATH_DATA_MAX_ENTRY+1);
+    free(checked.buf);
+    free(checked_other.buf);
 
     // A failed allocation/extraction is not proof of absence.
     ByteBuf small = {1, 0, 0, malloc(1)};
@@ -232,7 +352,8 @@ int main(int argc, char **argv) {
     for (unsigned n = 0; n < JARBOX_CLASSPATH_CACHE_SLOTS; ++n)
         CHECK(jarbox_classpath_cache[n].path == NULL &&
               !jarbox_classpath_cache[n].names.entries &&
-              !jarbox_classpath_cache[n].names.names);
+              !jarbox_classpath_cache[n].names.names &&
+              !jarbox_classpath_cache[n].file);
     CHECK(jarbox_classpath_data_bytes == 0 && jarbox_classpath_data_count == 0);
     CHECK(jarbox_classpath_miss_bytes == 0 && jarbox_classpath_miss_count == 0);
 #endif
@@ -289,6 +410,8 @@ class ZipCaseSensitiveTest(unittest.TestCase):
             with zipfile.ZipFile(replacement, "w", zipfile.ZIP_DEFLATED) as archive:
                 archive.writestr("a.class", b"new-low")
                 archive.writestr("A.CLASS", b"fresh")
+            race = path / "race.jar"
+            shutil.copy2(replacement, race)
             extras = []
             for i in range(4):
                 extra = path / f"extra-{i}.jar"
@@ -297,11 +420,15 @@ class ZipCaseSensitiveTest(unittest.TestCase):
             c = path / "test.c"
             c.write_text(PREAMBLE + source[start:end] + PROGRAM, encoding="utf-8")
             exe = path / "test"
-            build = subprocess.run([cc, "-std=gnu11", "-O2", "-pthread", "-I", str(UTILS),
+            flags = ["-std=gnu11", "-O2", "-pthread"]
+            if os.environ.get("JARBOX_ZIP_SANITIZE") == "1":
+                flags += ["-g", "-O1", "-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+            build = subprocess.run([cc, *flags, "-I", str(UTILS),
                                     str(c), str(UTILS / "miniz.c"), "-o", str(exe)],
                                    capture_output=True, text=True, timeout=60)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
-            run = subprocess.run([str(exe), str(jar), str(replacement), *extras], capture_output=True, text=True, timeout=10)
+            run = subprocess.run([str(exe), str(jar), str(replacement), *extras, str(race)],
+                                 capture_output=True, text=True, timeout=10)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr +
                              f" C check line (mod 256): {run.returncode}")
 

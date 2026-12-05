@@ -24,6 +24,14 @@ s32 zip_classpath_loadfile_profiled(const char *jarpath, const char *filename, B
 // still checks archive identity after extraction/cache copy.
 s32 zip_classpath_loadfile_stat(const char *jarpath, const char *filename, ByteBuf *buf, int *hit_kind, const struct stat *initial);
 #endif
+struct stat;
+/* Checked class-data read: 0=found, 1=definitively absent, -1=error.
+ * Every path, including lock-busy and cache-admission fallback, validates
+ * the same admitted archive identity. Cache telemetry: 1=positive hit,
+ * 2=negative hit, 0=miss/bypass. */
+s32 zip_classpath_loadfile_stat_checked(const char *jarpath, const char *filename,
+                                        ByteBuf *buf, int *hit_kind,
+                                        const struct stat *expected);
 void zip_classpath_cache_trim(void);
 
 s32 zip_loadfile_to_mem(char const *jarpath, char const *filename, c8 *buf, s64 bufsize);

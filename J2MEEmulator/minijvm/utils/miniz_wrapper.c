@@ -281,6 +281,7 @@ typedef struct {
     struct stat identity;
     uint64_t last_used;
     mz_zip_archive archive;
+    FILE *file; /* non-NULL only for the identity-checked cfile reader */
     JarBoxNameIndex names;
     JarBoxClasspathData *data[JARBOX_CLASSPATH_DATA_BUCKETS];
     JarBoxClasspathMiss *misses[JARBOX_CLASSPATH_DATA_BUCKETS];
@@ -407,6 +408,7 @@ static void jarbox_classpath_close(JarBoxClasspathReader *reader) {
     jarbox_classpath_miss_clear(reader);
     if (reader->path) {
         mz_zip_reader_end(&reader->archive);
+        if (reader->file) fclose(reader->file);
         free(reader->path);
     }
     memset(reader, 0, sizeof(*reader));
@@ -559,6 +561,190 @@ done:
     return fallback ? zip_loadfile(jarpath, filename, buf) : ret;
 }
 
+
+/* Checked class-data reads stage immutable bytes in a private native ByteBuf.
+ * The JNI caller allocates/copies the private Java byte[] only after the
+ * shared-cache lock has been released. */
+static void *jarbox_classpath_bytebuf_allocate(s32 size, void *context) {
+    ByteBuf *buf = context;
+    if (!buf || size < 0) return NULL;
+    if ((u32)size > buf->_alloc_size) bytebuf_expand(buf, (u32)size);
+    if (!buf->buf || (u32)size > buf->_alloc_size) return NULL;
+    buf->rp = 0;
+    buf->wp = (u32)size;
+    return buf->buf;
+}
+
+s32 zip_classpath_loadfile_stat_checked(const char *jarpath, const char *filename,
+                                        ByteBuf *buf, int *hit_kind,
+                                        const struct stat *expected) {
+    if (hit_kind) *hit_kind = 0;
+    if (!jarpath || !filename || !*filename || !buf || !expected ||
+        filename[0] == '/' || !S_ISREG(expected->st_mode))
+        return -1;
+
+    /* Lock contention bypasses the cache but never bypasses identity checks. */
+    if (pthread_mutex_trylock(&jarbox_classpath_lock) != 0)
+        return zip_loadfile_alloc_checked(jarpath, filename,
+                                          jarbox_classpath_bytebuf_allocate,
+                                          buf, expected);
+
+    jarbox_classpath_trim_locked();
+    JarBoxClasspathReader *reader = NULL;
+    int fallback = 1;
+    int positive_hit = 0, negative_hit = 0, definitive_miss = 0;
+    s32 ret = -1;
+    struct stat before, after;
+
+    if (stat(jarpath, &before) != 0 ||
+        !jarbox_classpath_same_file(expected, &before) ||
+        !S_ISREG(before.st_mode) || before.st_size <= 0 ||
+        before.st_size > JARBOX_CLASSPATH_CACHE_MAX_BYTES)
+        goto done;
+
+    for (unsigned n = 0; n < JARBOX_CLASSPATH_CACHE_SLOTS; ++n) {
+        JarBoxClasspathReader *candidate = &jarbox_classpath_cache[n];
+        if (candidate->path && strcmp(candidate->path, jarpath) == 0) {
+            if (jarbox_classpath_same_file(&candidate->identity, expected))
+                reader = candidate;
+            else
+                jarbox_classpath_close(candidate);
+            break;
+        }
+    }
+
+    if (!reader) {
+        reader = jarbox_classpath_victim();
+        /* Class-data admission is non-evicting when all reader slots are
+         * occupied. A checked direct read is cheaper and safer than evicting
+         * hot boot/API or sibling-session readers and creating cross-VM churn. */
+        if (reader->path) goto done;
+        jarbox_classpath_close(reader);
+        size_t path_bytes = strlen(jarpath) + 1;
+        char *path_copy = malloc(path_bytes);
+        if (!path_copy) goto done;
+        memcpy(path_copy, jarpath, path_bytes);
+
+        int fd = open(jarpath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) {
+            free(path_copy);
+            goto done;
+        }
+        struct stat opened;
+        if (fstat(fd, &opened) != 0 ||
+            !jarbox_classpath_same_file(expected, &opened)) {
+            close(fd);
+            free(path_copy);
+            goto done;
+        }
+        FILE *file = fdopen(fd, "rb");
+        if (!file) {
+            close(fd);
+            free(path_copy);
+            goto done;
+        }
+        if (!mz_zip_reader_init_cfile(&reader->archive, file,
+                                      (mz_uint64)opened.st_size,
+                                      MZ_ZIP_FLAG_DO_NOT_SORT_CENTRAL_DIRECTORY)) {
+            fclose(file);
+            free(path_copy);
+            memset(&reader->archive, 0, sizeof(reader->archive));
+            goto done;
+        }
+        reader->path = path_copy;
+        reader->file = file;
+        reader->identity = opened;
+
+        if (mz_zip_reader_get_num_files(&reader->archive) > 20000 ||
+            stat(jarpath, &after) != 0 ||
+            !jarbox_classpath_same_file(expected, &after)) {
+            jarbox_classpath_close(reader);
+            reader = NULL;
+            goto done;
+        }
+        jarbox_name_index_build(&reader->names, &reader->archive);
+    }
+
+    const char *entry = filename[0] == '/' ? filename + 1 : filename;
+    JarBoxClasspathData *cached = jarbox_classpath_data_find(reader, entry);
+    int cached_miss = 0;
+    if (cached) {
+        ret = jarbox_classpath_data_copy(cached, buf);
+        if (ret == 0) positive_hit = 1;
+        else goto done;
+    } else if ((cached_miss = jarbox_classpath_miss_find(reader, entry)) != 0) {
+        ret = 1;
+        negative_hit = 1;
+    } else {
+        int index = jarbox_name_index_find(&reader->names, entry);
+        if (index == -2) {
+            index = mz_zip_reader_locate_file(&reader->archive, entry, NULL,
+                                              MZ_ZIP_FLAG_CASE_SENSITIVE);
+            if (index < 0) {
+                if (mz_zip_get_last_error(&reader->archive) == MZ_ZIP_FILE_NOT_FOUND)
+                    definitive_miss = 1;
+                else
+                    goto done;
+            }
+        } else if (index == -1) {
+            definitive_miss = 1;
+        }
+
+        if (definitive_miss) {
+            ret = 1;
+        } else if (index >= 0) {
+            mz_zip_archive_file_stat info = {0};
+            if (!mz_zip_reader_file_stat(&reader->archive, (mz_uint)index, &info))
+                goto done;
+            /* Larger legal entries bypass admission but still use the checked
+             * direct reader after unlock. The established 4 MiB limit remains. */
+            if (info.m_uncomp_size > JARBOX_CLASSPATH_DATA_MAX_ENTRY ||
+                info.m_uncomp_size > INT32_MAX)
+                goto done;
+            u32 size = (u32)info.m_uncomp_size;
+            if (size > buf->_alloc_size) bytebuf_expand(buf, size);
+            if (!buf->buf || size > buf->_alloc_size ||
+                !mz_zip_reader_extract_to_mem(&reader->archive, (mz_uint)index,
+                                              buf->buf, size, 0))
+                goto done;
+            buf->rp = 0;
+            buf->wp = size;
+            ret = 0;
+        } else {
+            goto done;
+        }
+    }
+
+    /* Positive and negative results are valid only while the admitted file
+     * identity remains unchanged. */
+    if (stat(jarpath, &after) != 0 ||
+        !jarbox_classpath_same_file(expected, &after)) {
+        jarbox_classpath_close(reader);
+        reader = NULL;
+        ret = -1;
+        goto done;
+    }
+
+    if (!cached && ret == 0) jarbox_classpath_data_add(reader, entry, buf);
+    if (definitive_miss) jarbox_classpath_miss_add(reader, entry);
+    jarbox_classpath_touch(reader);
+    if (hit_kind) {
+        if (positive_hit && ret == 0) *hit_kind = 1;
+        else if (negative_hit && ret == 1) *hit_kind = 2;
+    }
+    fallback = 0;
+
+done:
+    jarbox_classpath_trim_locked();
+    pthread_mutex_unlock(&jarbox_classpath_lock);
+    jarbox_classpath_drain_pending();
+    if (fallback)
+        return zip_loadfile_alloc_checked(jarpath, filename,
+                                          jarbox_classpath_bytebuf_allocate,
+                                          buf, expected);
+    return ret;
+}
+
 s32 zip_classpath_loadfile_profiled(const char *jarpath, const char *filename, ByteBuf *buf, int *hit_kind) {
     return zip_classpath_loadfile_stat(jarpath, filename, buf, hit_kind, NULL);
 }
@@ -567,6 +753,13 @@ void zip_classpath_cache_trim(void) {}
 s32 zip_classpath_loadfile_profiled(const char *jarpath, const char *filename, ByteBuf *buf, int *hit_kind) {
     if (hit_kind) *hit_kind = 0;
     return zip_loadfile(jarpath, filename, buf);
+}
+s32 zip_classpath_loadfile_stat_checked(const char *jarpath, const char *filename,
+                                        ByteBuf *buf, int *hit_kind,
+                                        const struct stat *expected) {
+    (void)jarpath; (void)filename; (void)buf; (void)expected;
+    if (hit_kind) *hit_kind = 0;
+    return -1; /* checked class-data admission is supported on Apple/Linux only */
 }
 #endif
 

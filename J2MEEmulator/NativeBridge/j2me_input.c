@@ -384,7 +384,7 @@ static s32 n_startupPhase(Runtime *runtime, JClass *clazz) {
         JBResourceOwner *owner=&runtime->jvm->session->resource_owner;
         jb_resource_phase(owner,phase);
         if(phase==3) {
-            char resource_event[192];
+            char resource_event[256];
             snprintf(resource_event,sizeof resource_event,"resource_fast:ready=%d,calls=%llu,hits=%llu,misses=%llu,fallback=%llu",owner->ready,
                      (unsigned long long)__atomic_load_n(&owner->calls,__ATOMIC_RELAXED),
                      (unsigned long long)__atomic_load_n(&owner->hits,__ATOMIC_RELAXED),
@@ -394,12 +394,15 @@ static s32 n_startupPhase(Runtime *runtime, JClass *clazz) {
             snprintf(resource_event,sizeof resource_event,"resource_admission:mask=%u,boot=%d,api=%d,game=%d",owner->admitted_mask,owner->archives[0].status,owner->archives[1].status,owner->archives[2].status);
             startup_flight_sample(runtime,resource_event);
             snprintf(resource_event,sizeof resource_event,
-                "class_data:eligible=%u,calls=%llu,hits=%llu,misses=%llu,fallback=%llu",
+                "class_data:eligible=%u,calls=%llu,hits=%llu,misses=%llu,fallback=%llu,cache_hits=%llu,cache_negative_hits=%llu,cache_miss_or_bypass=%llu",
                 owner->admitted_mask==7,
                 (unsigned long long)__atomic_load_n(&owner->data_calls,__ATOMIC_RELAXED),
                 (unsigned long long)__atomic_load_n(&owner->data_hits,__ATOMIC_RELAXED),
                 (unsigned long long)__atomic_load_n(&owner->data_misses,__ATOMIC_RELAXED),
-                (unsigned long long)__atomic_load_n(&owner->data_fallback,__ATOMIC_RELAXED));
+                (unsigned long long)__atomic_load_n(&owner->data_fallback,__ATOMIC_RELAXED),
+                (unsigned long long)__atomic_load_n(&owner->data_cache_hits,__ATOMIC_RELAXED),
+                (unsigned long long)__atomic_load_n(&owner->data_cache_negative_hits,__ATOMIC_RELAXED),
+                (unsigned long long)__atomic_load_n(&owner->data_cache_misses,__ATOMIC_RELAXED));
             startup_flight_sample(runtime,resource_event);
         }
     }

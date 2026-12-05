@@ -3,6 +3,7 @@ The production source/header are compiled with test-only gates inserted at the
 exact unlock boundary. This is a host interleaving oracle, not an iOS test."""
 from pathlib import Path
 import shutil
+import os
 import subprocess
 import tempfile
 import unittest
@@ -71,14 +72,23 @@ static void *zip_holder(void *unused) {
         ByteBuf b={1,0,0,malloc(1)}; CHECK(b.buf);
         CHECK(zip_classpath_loadfile(jar,"x0",&b)==0 && b.wp==1 && b.buf[0]=='x');
         free(b.buf);
-    } else {
+    } else if (scenario==2) {
         zip_classpath_cache_trim();
+    } else {
+        zip_classpath_cache_trim(); /* force the checked cfile admission path */
+        struct stat identity;
+        CHECK(stat(jar,&identity)==0);
+        ByteBuf b={1,0,0,malloc(1)}; CHECK(b.buf);
+        int kind=99;
+        CHECK(zip_classpath_loadfile_stat_checked(jar,"x0",&b,&kind,&identity)==0);
+        CHECK(kind==0 && b.wp==1 && b.buf[0]=='x');
+        free(b.buf);
     }
     return NULL;
 }
 int main(int argc,char **argv) {
     CHECK(argc==2); jar=argv[1];
-    for (scenario=1;scenario<=2;scenario++) {
+    for (scenario=1;scenario<=3;scenario++) {
         for (int rep=0;rep<32;rep++) {
             zip_classpath_cache_trim();
             ByteBuf seed={1,0,0,malloc(1)}; CHECK(seed.buf);
@@ -95,7 +105,7 @@ int main(int argc,char **argv) {
         }
     }
     zip_classpath_cache_trim();
-    puts("ZIP late trim handoff: 64/64 PASS");
+    puts("ZIP late trim handoff: 96/96 PASS");
     return 0;
 }
 """
@@ -174,8 +184,10 @@ int main(void) {
 """
 
 def _compile(cc, source, output, include, extra=()):
-    result = subprocess.run([cc, "-std=gnu11", "-O2", "-pthread", *extra,
-                             "-I", str(include), str(source), "-o", str(output)],
+    flags = ["-std=gnu11", "-O2", "-pthread", *extra]
+    if os.environ.get("JARBOX_ZIP_SANITIZE") == "1":
+        flags += ["-g", "-O1", "-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+    result = subprocess.run([cc, *flags, "-I", str(include), str(source), "-o", str(output)],
                             capture_output=True, text=True, timeout=60)
     if result.returncode:
         raise AssertionError(result.stdout + result.stderr)
@@ -193,15 +205,31 @@ class CacheTrimHandoffTest(unittest.TestCase):
     pthread_mutex_unlock(&jarbox_classpath_lock);"""
         owner="""        jarbox_classpath_trim_locked();
         pthread_mutex_unlock(&jarbox_classpath_lock);"""
-        self.assertEqual(body.count(writer),1)
-        self.assertEqual(body.count(owner),1)
-        body=body.replace(writer,"""done:
+        old_start=body.index("s32 zip_classpath_loadfile_stat(")
+        old_end=body.index("static void *jarbox_classpath_bytebuf_allocate(",old_start)
+        old_function=body[old_start:old_end]
+        self.assertEqual(old_function.count(writer),1)
+        old_function=old_function.replace(writer,"""done:
     jarbox_classpath_trim_locked();
     test_gap(1);
     pthread_mutex_unlock(&jarbox_classpath_lock);""")
+        body=body[:old_start]+old_function+body[old_end:]
+        self.assertEqual(body.count(owner),1)
         body=body.replace(owner,"""        jarbox_classpath_trim_locked();
         test_gap(2);
         pthread_mutex_unlock(&jarbox_classpath_lock);""")
+        checked_start=body.index("s32 zip_classpath_loadfile_stat_checked(")
+        checked_end=body.index("s32 zip_classpath_loadfile_profiled(",checked_start)
+        checked=body[checked_start:checked_end]
+        checked_unlock="""jarbox_classpath_trim_locked();
+    pthread_mutex_unlock(&jarbox_classpath_lock);
+    jarbox_classpath_drain_pending();"""
+        self.assertEqual(checked.count(checked_unlock),1,repr(checked[-500:]))
+        checked=checked.replace(checked_unlock,"""jarbox_classpath_trim_locked();
+    test_gap(3);
+    pthread_mutex_unlock(&jarbox_classpath_lock);
+    jarbox_classpath_drain_pending();""")
+        body=body[:checked_start]+checked+body[checked_end:]
         with tempfile.TemporaryDirectory(prefix="jarbox-zip-trim-handoff-") as td:
             p=Path(td); jar=p/"fixture.jar"
             with zipfile.ZipFile(jar,"w",zipfile.ZIP_DEFLATED) as z:
@@ -211,7 +239,7 @@ class CacheTrimHandoffTest(unittest.TestCase):
             _compile(cc,c,exe,UTILS,[str(UTILS/"miniz.c")])
             run=subprocess.run([str(exe),str(jar)],capture_output=True,text=True,timeout=20)
             self.assertEqual(run.returncode,0,run.stdout+run.stderr)
-            self.assertIn("64/64 PASS",run.stdout)
+            self.assertIn("96/96 PASS",run.stdout)
 
     def test_prepared_lookup_publish_and_trim_owner_release_handoff(self):
         cc=shutil.which("cc")
