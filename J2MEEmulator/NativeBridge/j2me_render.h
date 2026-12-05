@@ -83,12 +83,6 @@ double treo_diag_gc_wall_ms(void);
 // Opt-in diagnostic only: 0/1/3 Java paints per second in an audit leg.
 void treo_jar_sparse_paint_set(int hz);
 uint64_t treo_jar_sparse_paint_due_count(void);
-// Reversible QoS experiment: call from main thread only.
-int treo_main_qos_begin(void);
-int treo_main_qos_current(void);
-int treo_main_qos_expected(int mode);
-int treo_main_qos_apply(int mode);
-int treo_main_qos_finish(void);
 uint64_t treo_afk_paint_count(void);
 // Experimental bounded JAR resource-byte cache, mode 8 only.
 int treo_image_cache_build(void);
@@ -108,12 +102,6 @@ int treo_mode_for_token(uint64_t token);
 uint64_t treo_nso_repaint_requests(void);
 double treo_nso_prior_repaint_hz(void);
 double treo_nso_last_repaint_gap_ms(void);
-// Controlled NSO fixed integer-work proxy, not direct evidence of P/E core.
-// Phase 0: normal play; phase 1: JarBox mode 8; CPU vs wall ns/step.
-uint64_t treo_nso_work_samples(int phase);
-double treo_nso_work_ns_per_step(int phase, int wall);
-int treo_nso_work_qos(int phase);
-uint64_t treo_nso_work_thread(void);
 uint64_t treo_image_cache_stores(void);
 uint64_t treo_image_cache_stored_bytes(void);
 // Opt-in safety fallback for JarBox's generic guarded Java Canvas AFK.

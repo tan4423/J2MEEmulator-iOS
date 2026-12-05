@@ -1,7 +1,5 @@
-name: JarBox V16 Single Backing A/B IPA
+name: JarBox Standard iOS IPA
 on:
-  push:
-    branches: [jarbox-ios-v16dev-single-backing-ab]
   workflow_dispatch:
 permissions:
   contents: read
@@ -9,13 +7,9 @@ jobs:
   ios-candidate:
     runs-on: macos-26-intel
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        configuration: [energy]
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-      CONFIGURATION: ${{ matrix.configuration }}
+      CONFIGURATION: energy
     steps:
       - uses: actions/checkout@v4
         with:
@@ -64,20 +58,23 @@ jobs:
                   assert b"jarboxOriginalGetFileUrl" in b.read("org/mini/vm/VmUtil.class")
                   assert b"jarboxOriginalGetFileData" in b.read("org/mini/vm/VmUtil.class")
                   assert b"classData0" in b.read("org/mini/vm/JarBoxResourceLab.class")
-              # Diagnostic strings must exist in the compiled iOS executable.
+              # Keep required product logs, exclude retired intrusive image diagnostics.
               app=pl[0].rsplit("/",1)[0]
               exe=z.read(app+"/"+info["CFBundleExecutable"])
-              assert b"image_v19_flow:" in exe, "V19 diagnostic flow not linked"
-              assert b"image_v19_stage_ms:" in exe, "V19 diagnostic stage timing not linked"
-              assert b"image_v19_cache:" in exe, "V19 diagnostic cache trace not linked"
-              assert b"image_v16_backing:" in exe, "V16 backing telemetry not linked"
+              assert b"class_data:eligible=" in exe, "class-data log not linked"
+              assert b"cache_miss_or_bypass=" in exe, "shared class-data telemetry not linked"
+              assert b"startup_images:phase=" in exe, "startup image summary missing"
               assert b"early_gc_wait_ready=" in exe, "Close GC wake not linked"
+              for marker in (b"image_v19_flow:", b"image_v19_stage_ms:", b"image_v19_cache:", b"image_v16_backing:", b"SLJIT RW-to-RX probe returned"):
+                  assert marker not in exe, "retired diagnostic linked: "+repr(marker)
           PY
+      - name: Name the standard test IPA
+        run: mv J2ME-Treo-jar-cpu-audit-unsigned.ipa JarBox-V16-Standard-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: jarbox-ios-${{ env.CONFIGURATION }}-v16dev-close-final-${{ github.sha }}
+          name: jarbox-ios-standard-${{ github.sha }}
           path: |
-            J2ME-Treo-jar-cpu-audit-unsigned.ipa
+            JarBox-V16-Standard-unsigned.ipa
             JarBox-symbols.zip
           if-no-files-found: error
           retention-days: 7

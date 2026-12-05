@@ -365,7 +365,6 @@ workflows:
           git -C "$RUNNER_TEMP/sljit-upstream" checkout -q --detach FETCH_HEAD
           sljit="$RUNNER_TEMP/sljit-upstream/minijvm/c/utils/sljit"
           xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -O2 -DSLJIT_CONFIG_AUTO=1 '-DSLJIT_UPDATE_WX_FLAGS(from,to,enable_exec)=((void)0)' -I"$sljit" -c "$sljit/sljitLir.c" -o "$RUNNER_TEMP/TreoSLJIT.o"
-          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -O2 -DSLJIT_CONFIG_AUTO=1 -I"$sljit" -c "tools/treo_jit_probe.c" -o "$RUNNER_TEMP/TreoJITProbe.o"
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
           
@@ -399,8 +398,8 @@ workflows:
             -scheme J2MEEmulator -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' \
             -derivedDataPath "$RUNNER_TEMP/jarbox-build" \
-            "OTHER_LDFLAGS=\$(inherited) $RUNNER_TEMP/TreoSLJIT.o $RUNNER_TEMP/TreoJITProbe.o -framework UIKit -framework Foundation -framework Metal" \
-            "TREO_GAME_JIT_CFLAGS=-DTREO_IOS_GAME_JIT=1 -I$sljit -DTREO_VM_PAINT_SAMPLE_DISABLED=1 -DTREO_VM_IMAGE_CACHE_DISABLED=1 -DTREO_CROP_CACHE_V2=1 -DJARBOX_RESOURCE_FAST=1 -DJARBOX_CLASS_DATA_IOS=1 -DJARBOX_IMAGE_DIAG_V19=1 -DTREO_VM_EVENT_SLEEP_EXPERIMENT=1 -DJARBOX_CLOSE_EARLY_GC_WAKE=1 $energy_flag" \
+            "OTHER_LDFLAGS=\$(inherited) $RUNNER_TEMP/TreoSLJIT.o -framework UIKit -framework Foundation -framework Metal" \
+            "TREO_GAME_JIT_CFLAGS=-DTREO_IOS_GAME_JIT=1 -I$sljit -DTREO_VM_PAINT_SAMPLE_DISABLED=1 -DTREO_VM_IMAGE_CACHE_DISABLED=1 -DTREO_CROP_CACHE_V2=1 -DJARBOX_RESOURCE_FAST=1 -DJARBOX_CLASS_DATA_IOS=1 -DTREO_VM_EVENT_SLEEP_EXPERIMENT=1 -DJARBOX_CLOSE_EARLY_GC_WAKE=1 $energy_flag" \
             PRODUCT_BUNDLE_IDENTIFIER=app.j2metreo.personal \
             DEBUG_INFORMATION_FORMAT=dwarf-with-dsym \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build

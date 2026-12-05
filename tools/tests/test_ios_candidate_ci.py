@@ -63,4 +63,26 @@ class IOSCandidateTest(unittest.TestCase):
                     else:
                         with self.assertRaises(ValueError): verify_ipa(p,'a',configuration)
 
+    def test_standard_lane_is_single_profile_and_excludes_retired_debug(self):
+        root = Path(__file__).resolve().parents[2]
+        recipe = (root / 'codemagic.yaml').read_text()
+        workflow = (root / '.github/workflows/jarbox-ios-v16-single-backing-ab.yml').read_text()
+        render = (root / 'J2MEEmulator/NativeBridge/j2me_render.m').read_text()
+        self.assertIn('name: JarBox Standard iOS IPA', workflow)
+        self.assertIn('CONFIGURATION: energy', workflow)
+        self.assertNotIn('matrix:', workflow)
+        self.assertIn('--validation full', workflow)
+        self.assertIn('JarBox-V16-Standard-unsigned.ipa', workflow)
+        self.assertNotIn('-DJARBOX_IMAGE_DIAG_V19=1', recipe)
+        self.assertNotIn('TreoJITProbe.o', recipe)
+        self.assertNotIn('treo_nso_work_probe', render)
+        self.assertNotIn('treo_main_qos_begin', render)
+        self.assertIn('#define JARBOX_DECODED_SINGLE_BACKING 1', render)
+        for flag in ('TREO_IOS_GAME_JIT', 'TREO_CROP_CACHE_V2', 'JARBOX_RESOURCE_FAST',
+                     'JARBOX_CLASS_DATA_IOS', 'TREO_VM_EVENT_SLEEP_EXPERIMENT',
+                     'JARBOX_CLOSE_EARLY_GC_WAKE', 'TREO_ENERGY_QOS'):
+            self.assertIn('-D' + flag + '=1', recipe)
+        for marker in ('class_data:eligible=', 'cache_miss_or_bypass=', 'startup_images:phase='):
+            self.assertIn(marker, workflow)
+
 if __name__=='__main__': unittest.main()
