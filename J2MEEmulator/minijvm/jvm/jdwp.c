@@ -976,7 +976,9 @@ s32 jdwp_is_ignore_sync(JdwpServer *srv) {
 #if defined(JARBOX_DESKTOP_LAB) && JARBOX_DESKTOP_LAB
         return !jarbox_lab_test_monitors;
 #else
-        return 1;//srv==NULL mean that vm is creating ,there isn't multi thread,so can be ignore
+        // No JDWP server does not mean Java monitors are unnecessary.
+        // Normal applications still create multiple Java threads and use wait/join.
+        return 0;
 #endif
     }
     return srv->thread_sync_ignore != 0;
