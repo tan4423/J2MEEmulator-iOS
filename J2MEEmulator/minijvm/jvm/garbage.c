@@ -479,7 +479,12 @@ static uint64_t treo_gc_smart_thread_cpu(void) {
 // Generation-keyed per-JVM native memory accounting: old render handles must
 // never debit a later VM when allocator addresses are reused.
 #define JARBOX_NATIVE_HEAP_SLOTS 64
-typedef struct { MiniJVM *owner; uint64_t key; s64 bytes; } JarBoxNativeHeapSlot;
+/* Registry -> slot lock order. Hot keyed operations never take registry lock.
+ * Isolate cache lines on both x86 and ARM. Owner/key changes hold both locks. */
+typedef struct {
+    _Alignas(128) spinlock_t lock;
+    MiniJVM *owner; uint64_t key; s64 bytes;
+} JarBoxNativeHeapSlot;
 static JarBoxNativeHeapSlot g_native_heaps[JARBOX_NATIVE_HEAP_SLOTS];
 static uint64_t g_native_heap_sequence;
 static spinlock_t g_native_heap_lock = {0, 0, 0};
@@ -497,10 +502,12 @@ int jarbox_native_heap_register_vm(MiniJVM *jvm) {
     for (int i = 0; i < JARBOX_NATIVE_HEAP_SLOTS; ++i) {
         JarBoxNativeHeapSlot *slot = &g_native_heaps[i];
         if (slot->owner) continue;
+        spin_lock(&slot->lock);
         slot->owner = jvm;
         slot->bytes = 0;
         uint64_t seq = ++g_native_heap_sequence;
         slot->key = (seq << 8) | (uint64_t)(i + 1);
+        spin_unlock(&slot->lock);
         acquired = 1;
         break;
     }
@@ -524,10 +531,10 @@ uint64_t jarbox_native_heap_key_for_vm(MiniJVM *jvm) {
 uint64_t jarbox_native_heap_validate_key(MiniJVM *jvm, uint64_t key) {
     unsigned index = (unsigned)(key & 0xffU);
     if (!jvm || !key || !index || index > JARBOX_NATIVE_HEAP_SLOTS) return 0;
-    spin_lock(&g_native_heap_lock);
     JarBoxNativeHeapSlot *slot = &g_native_heaps[index - 1];
+    spin_lock(&slot->lock);
     uint64_t result = slot->owner == jvm && slot->key == key ? key : 0;
-    spin_unlock(&g_native_heap_lock);
+    spin_unlock(&slot->lock);
     return result;
 }
 
@@ -535,20 +542,23 @@ void jarbox_native_heap_account(uint64_t key, s64 delta_bytes) {
     if (!key || !delta_bytes) return;
     unsigned index = (unsigned)(key & 0xffU);
     if (!index || index > JARBOX_NATIVE_HEAP_SLOTS) return;
-    spin_lock(&g_native_heap_lock);
     JarBoxNativeHeapSlot *slot = &g_native_heaps[index - 1];
+    spin_lock(&slot->lock);
     if (slot->owner && slot->key == key) {
         slot->bytes += delta_bytes;
         if (slot->bytes < 0) slot->bytes = 0;
     }
-    spin_unlock(&g_native_heap_lock);
+    spin_unlock(&slot->lock);
 }
 s64 jarbox_native_heap_for_vm(MiniJVM *jvm) {
     s64 result = 0;
     spin_lock(&g_native_heap_lock);
     for (int i = 0; i < JARBOX_NATIVE_HEAP_SLOTS; ++i) {
         if (jvm && g_native_heaps[i].owner == jvm) {
-            result = g_native_heaps[i].bytes; break;
+            spin_lock(&g_native_heaps[i].lock);
+            result = g_native_heaps[i].bytes;
+            spin_unlock(&g_native_heaps[i].lock);
+            break;
         }
     }
     spin_unlock(&g_native_heap_lock);
@@ -560,9 +570,11 @@ void jarbox_native_heap_unregister_key(uint64_t key) {
     if (!index || index > JARBOX_NATIVE_HEAP_SLOTS) return;
     spin_lock(&g_native_heap_lock);
     JarBoxNativeHeapSlot *slot = &g_native_heaps[index - 1];
+    spin_lock(&slot->lock);
     if (slot->owner && slot->key == key) {
         slot->owner = NULL; slot->key = 0; slot->bytes = 0;
     }
+    spin_unlock(&slot->lock);
     spin_unlock(&g_native_heap_lock);
 }
 
@@ -572,7 +584,10 @@ void jarbox_native_heap_unregister_vm(MiniJVM *jvm) {
     for (int i = 0; i < JARBOX_NATIVE_HEAP_SLOTS; ++i) {
         JarBoxNativeHeapSlot *slot = &g_native_heaps[i];
         if (jvm && slot->owner == jvm) {
-            slot->owner = NULL; slot->key = 0; slot->bytes = 0; break;
+            spin_lock(&slot->lock);
+            slot->owner = NULL; slot->key = 0; slot->bytes = 0;
+            spin_unlock(&slot->lock);
+            break;
         }
     }
     spin_unlock(&g_native_heap_lock);

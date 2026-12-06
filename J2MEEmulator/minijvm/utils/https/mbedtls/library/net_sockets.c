@@ -117,12 +117,23 @@ typedef struct JarBoxNetFd {
     struct JarBoxNetFd *next, *hash_next;
     JarBoxSession *owner;
     int fd;
-    unsigned leases, closing;
+    _Alignas(8) uint64_t lease_state;
 #if defined(__APPLE__)
     unsigned ping_candidate;
     uint64_t ping_rxpackets, ping_last_poll_ms, ping_last_progress_ms;
 #endif
 } JarBoxNetFd;
+#define JBN_CLOSING (UINT64_C(1)<<32)
+#define JBN_COUNT_MASK (JBN_CLOSING-1)
+static inline uint64_t jbn_state(JarBoxNetFd *p) {
+    return __atomic_load_n(&p->lease_state,__ATOMIC_ACQUIRE);
+}
+static inline int jbn_closing(JarBoxNetFd *p) {
+    return (jbn_state(p)&JBN_CLOSING)!=0;
+}
+static inline unsigned jbn_close(JarBoxNetFd *p) {
+    return (unsigned)(__atomic_fetch_or(&p->lease_state,JBN_CLOSING,__ATOMIC_ACQ_REL)&JBN_COUNT_MASK);
+}
 static JarBoxNetFd *jarbox_net_fds;
 #define JBN_FD_BUCKETS 256u
 static JarBoxNetFd *jarbox_net_index[JBN_FD_BUCKETS];
@@ -228,7 +239,7 @@ int jarbox_net_open_finish(JarBoxSession *owner,int *fd,int *candidate,int succe
     if(fd && *fd==-2) {
         JarBoxNetFd *entry=candidate && *candidate>=0 ? jarbox_net_find(*candidate):NULL;
         if(success && candidate && *candidate>=0 && !jarbox_net_owner_stopped(owner) &&
-           ((entry && entry->owner==owner && !entry->closing) || (!entry && !owner))) {
+           ((entry && entry->owner==owner && !jbn_closing(entry)) || (!entry && !owner))) {
             *fd=*candidate;*candidate=-1;ok=1;
         } else *fd=-1;
     }
@@ -256,7 +267,7 @@ static int jarbox_net_register(int fd) {
     }
     entry->owner = jarbox_net_scope.owner;
     entry->fd = fd;
-    entry->leases=entry->closing=0;
+    entry->lease_state=0;
 #if defined(__APPLE__)
     entry->ping_candidate=0;entry->ping_rxpackets=entry->ping_last_poll_ms=entry->ping_last_progress_ms=0;
 #endif
@@ -282,8 +293,8 @@ int jarbox_net_acquire(JarBoxSession *owner,int *fd,JarBoxNetLease *lease) {
     int value=*fd;
     if(value>=0 && !jarbox_net_owner_stopped(owner)) {
         JarBoxNetFd *p=jarbox_net_find(value);
-        if(p && p->owner==owner && !p->closing && p->leases<UINT_MAX) {
-            ++p->leases;lease->fd=value;lease->entry=p;
+        if(p && p->owner==owner && !jbn_closing(p) && (jbn_state(p)&JBN_COUNT_MASK)<UINT_MAX) {
+            __atomic_fetch_add(&p->lease_state,1,__ATOMIC_ACQ_REL);lease->fd=value;lease->entry=p;
         } else if(!p && !owner) {
             // Non-VM callers retain the historical unmanaged contract.
             lease->fd=value;
@@ -299,7 +310,7 @@ void jarbox_net_ping_mark(JarBoxSession *owner, const JarBoxNetLease *lease) {
     if(!owner||!lease||!lease->entry||jarbox_http_current())return;
     pthread_mutex_lock(&jarbox_net_lock);
     JarBoxNetFd *p=lease->entry;
-    if(p->owner==owner&&!p->closing)p->ping_candidate=1;
+    if(p->owner==owner&&!jbn_closing(p))p->ping_candidate=1;
     pthread_mutex_unlock(&jarbox_net_lock);
 #else
     (void)owner;(void)lease;
@@ -315,7 +326,7 @@ int jarbox_net_ping_ms(JarBoxSession *owner,int reset) {
     JarBoxNetFd *chosen=NULL;
     if(jarbox_net_owner_stopped(owner))goto done;
     for(JarBoxNetFd *p=jarbox_net_fds;p;p=p->next){
-        if(p->owner!=owner||p->closing||!p->ping_candidate)continue;
+        if(p->owner!=owner||jbn_closing(p)||!p->ping_candidate)continue;
         if(chosen)goto done; /* ambiguous: never pick the fastest socket */
         chosen=p;
     }
@@ -351,9 +362,17 @@ void jarbox_net_release(JarBoxNetLease *lease) {
     JarBoxNetFd *entry=lease->entry;
     *lease=(JarBoxNetLease){-1,NULL};
     if(!entry)return;
+    /* An open-state CAS consumes our lease; after success do not touch entry.
+     * Once closing is visible, release under registry lock, retaining the
+     * lease until that lock is acquired. Only that slow path may free it. */
+    uint64_t state=jbn_state(entry);
+    while (!(state&JBN_CLOSING)) {
+        if (__atomic_compare_exchange_n(&entry->lease_state,&state,state-1,0,
+                                        __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) return;
+    }
     int fd=-1;
     pthread_mutex_lock(&jarbox_net_lock);
-    if(--entry->leases==0 && entry->closing) {
+    if ((__atomic_fetch_sub(&entry->lease_state,1,__ATOMIC_ACQ_REL)&JBN_COUNT_MASK)==1) {
         JarBoxNetFd **p=&jarbox_net_fds;
         while(*p && *p!=entry)p=&(*p)->next;
         if(*p) {
@@ -372,8 +391,7 @@ static void jarbox_net_close_value(int *value, int shutdown_first, int replaceme
         while (*p && (*p)->fd != fd) p = &(*p)->next;
         if (*p) {
             JarBoxNetFd *entry = *p;
-            if(entry->leases) {
-                entry->closing=1;
+            if(jbn_close(entry)) {
                 // Wake the outstanding syscall before deferring close.
                 shutdown(fd,SHUT_RDWR);
                 fd=-1;
@@ -426,9 +444,9 @@ unsigned jarbox_net_release_owner(JarBoxSession *owner) {
         JarBoxNetFd *entry = *p;
         if (entry->owner != owner) { p = &entry->next; continue; }
         shutdown(entry->fd, SHUT_RDWR);
-        if(entry->leases) {
+        if(jbn_close(entry)) {
             // Normally impossible after worker drain; fail safe anyway.
-            entry->closing=1;p=&entry->next;continue;
+            p=&entry->next;continue;
         }
         *p = entry->next;
         jarbox_net_index_remove(entry);
@@ -451,7 +469,7 @@ int jarbox_net_duplicate_for_tls(int fd) {
     if (fd < 0 || jarbox_net_owner_stopped(jarbox_net_scope.owner)) return -1;
     pthread_mutex_lock(&jarbox_net_lock);
     JarBoxNetFd *p = jarbox_net_find(fd);
-    int copy = jarbox_net_scope.owner && (!p || p->owner != jarbox_net_scope.owner || p->closing)
+    int copy = jarbox_net_scope.owner && (!p || p->owner != jarbox_net_scope.owner || jbn_closing(p))
                ? -1 : dup(fd);
     pthread_mutex_unlock(&jarbox_net_lock);
     return jarbox_net_register(copy);
@@ -489,7 +507,7 @@ int jarbox_net_accept_tcp(JarBoxSession *owner,int *listener,int *accepted) {
     if(fd<0)goto done;
     pthread_mutex_lock(&jarbox_net_lock);
     JarBoxNetFd *entry=lease.entry;
-    int live=*listener==lease.fd && (!entry || !entry->closing) &&
+    int live=*listener==lease.fd && (!entry || !jbn_closing(entry)) &&
              !jarbox_net_owner_stopped(owner);
     if(live){*accepted=fd;result=0;}
     pthread_mutex_unlock(&jarbox_net_lock);
@@ -498,7 +516,7 @@ done:
     if(result==1) {
         pthread_mutex_lock(&jarbox_net_lock);
         JarBoxNetFd *entry=lease.entry;
-        if(*listener!=lease.fd || (entry && entry->closing) ||
+        if(*listener!=lease.fd || (entry && jbn_closing(entry)) ||
            jarbox_net_owner_stopped(owner))result=-1;
         pthread_mutex_unlock(&jarbox_net_lock);
     }

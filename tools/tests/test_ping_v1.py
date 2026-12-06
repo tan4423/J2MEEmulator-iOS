@@ -15,7 +15,9 @@ def reader():
     s=NET.read_text()
     a=s.index("void jarbox_net_ping_mark(")
     b=s.index("void jarbox_net_release(",a)
-    return s[a:b]
+    h=s.index("#define JBN_CLOSING")
+    e=s.index("static inline unsigned jbn_close(",h)
+    return s[h:e]+s[a:b]
 
 PREFIX=r"""
 #include <stdint.h>
@@ -32,7 +34,8 @@ typedef struct JarBoxNetFd {
     struct JarBoxNetFd *next;
     JarBoxSession *owner;
     int fd;
-    unsigned closing,ping_candidate;
+    _Alignas(8) uint64_t lease_state;
+    unsigned ping_candidate;
     uint64_t ping_rxpackets,ping_last_poll_ms,ping_last_progress_ms;
 } JarBoxNetFd;
 static pthread_mutex_t jarbox_net_lock=PTHREAD_MUTEX_INITIALIZER;
@@ -91,7 +94,7 @@ int main(void){
     clock_ms+=1000;sample.tcpi_rxpackets++;assert(jarbox_net_ping_ms(&a,0)==731);
     JarBoxNetFd z={.next=&x,.owner=&a,.fd=9,.ping_candidate=1};
     jarbox_net_fds=&z;int prior=calls;assert(jarbox_net_ping_ms(&a,0)==-1&&calls==prior);
-    z.closing=1;assert(jarbox_net_ping_ms(&a,0)==731);
+    z.lease_state=JBN_CLOSING;assert(jarbox_net_ping_ms(&a,0)==731);
     pthread_mutex_lock(&jarbox_net_lock);prior=calls;
     assert(jarbox_net_ping_ms(&a,0)==-1&&calls==prior);pthread_mutex_unlock(&jarbox_net_lock);
     sample.tcpi_state=5;assert(jarbox_net_ping_ms(&a,0)==-1);

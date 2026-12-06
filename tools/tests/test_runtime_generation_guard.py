@@ -65,8 +65,16 @@ class RuntimeGenerationGuardTest(unittest.TestCase):
         source = (JVM / "garbage.c").read_text()
         validate = source.split("uint64_t jarbox_native_heap_validate_key(", 1)[1].split("\n}", 1)[0]
         self.assertIn("slot->owner == jvm && slot->key == key", validate)
-        self.assertIn("spin_lock(&g_native_heap_lock)", validate)
-        self.assertIn("spin_unlock(&g_native_heap_lock)", validate)
+        self.assertIn("JarBoxNativeHeapSlot *slot = &g_native_heaps[index - 1]", validate)
+        self.assertNotIn("g_native_heap_lock", validate)
+        self.assertLess(validate.index("spin_lock(&slot->lock)"), validate.index("slot->owner == jvm && slot->key == key"))
+        self.assertLess(validate.index("slot->owner == jvm && slot->key == key"), validate.index("spin_unlock(&slot->lock)"))
+        # All owner/key publication and retirement must lock registry before slot.
+        for name in ("jarbox_native_heap_register_vm", "jarbox_native_heap_unregister_key",
+                     "jarbox_native_heap_unregister_vm"):
+            body = source.split(name + "(", 1)[1].split("\n}", 1)[0]
+            self.assertLess(body.index("spin_lock(&g_native_heap_lock)"), body.index("spin_lock(&slot->lock)"))
+            self.assertIn("spin_unlock(&slot->lock)", body)
 
     def test_stale_runtime_denied_in_2d_ui_and_input(self):
         render = (NATIVE / "j2me_render.m").read_text()
