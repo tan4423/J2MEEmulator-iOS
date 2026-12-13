@@ -32,7 +32,7 @@ class ImmutableSymbols(unittest.TestCase):
                     b=bytes.fromhex("cafebabe00000034")+struct.pack(">H",count)+cp
                     f.write(struct.pack(">I",len(b))+b)
             exe=t/"oracle"
-            S.run([cc,"-DJARBOX_CP_LITERAL_SIDECAR=1","-DJARBOX_IMMUTABLE_SYMBOL_POOL=1","-std=gnu11","-O2","-pthread","-I",str(j),"-I",str(u),str(src),str(t/"utf8_string.c"),str(u/"arraylist.c"),str(u/"bytebuf.c"),"-o",str(exe)],check=True,timeout=90)
+            S.run([cc,"-DJARBOX_CP_LITERAL_SIDECAR=1","-DJARBOX_IMMUTABLE_SYMBOL_POOL=1","-std=gnu11","-O2","-pthread","-I",str(j),"-I",str(u),str(src),str(t/"utf8_string.c"),str(u/"arraylist.c"),str(u/"bytebuf.c"),str(u/"tinycthread.c"),"-o",str(exe)],check=True,timeout=90)
             q=S.run([str(exe),str(corpus)],capture_output=True,text=True,check=True,timeout=45)
             self.assertIn("classes=2",q.stdout);self.assertIn("unique=16377 random_miss_checks=10000 PASS",q.stdout)
 if __name__=="__main__":unittest.main()
