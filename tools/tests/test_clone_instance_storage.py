@@ -289,6 +289,82 @@ struct CloneHarness {
                        encoding: .utf8) == "PRESERVED",
                 "unique legacy account changed during migration")
 
+        // Whole-game deletion preserves unrelated installations and role IDs.
+        let victim = (gameDir as NSString).appendingPathComponent("Delete Me.jar")
+        try Data([0x50, 0x4b]).write(to: URL(fileURLWithPath: victim))
+        let victimRoot = try JarBoxGameStorage.prepareRoot(jarPath: victim, documents: docs)
+        let clones = try JarBoxGameStorage.createDefaultClones(jarPath: victim, documents: docs, count: 3)
+        JarBoxGameStorage.setTabRole("main", jarPath: victim, cloneID: nil)
+        JarBoxGameStorage.setTabRole("buff", jarPath: victim, cloneID: clones[0].id)
+        JarBoxGameStorage.setTabRole("assist", jarPath: victim, cloneID: clones[1].id)
+        require(JarBoxGameStorage.tabRole(jarPath: victim, cloneID: clones[2].id) == nil, "new clone inherited role")
+        JarBoxGameStorage.setTabRole("buff", jarPath: only, cloneID: nil)
+        let proxyKey = "jarbox.proxy.selections.v1"
+        let otherProxy = "Only Owner.jar|original"
+        let targetProxy = "Delete Me.jar|" + clones[0].id.uuidString
+        defaults.set([otherProxy: "other", targetProxy: "victim"], forKey: proxyKey)
+        let victimRegistry = (docs as NSString).appendingPathComponent("Game Instances/" + JarBoxGameStorage.installId(for: victim) + ".json")
+        let cloneRoots = clones.map { JarBoxGameStorage.rootPath(jarPath: victim, documents: docs, cloneID: $0.id) }
+        nativeSessionCount = 1
+        knownNativeTokens = [777]
+        do {
+            try JarBoxGameStorage.deleteGame(jarPath: victim, documents: docs, expectedClones: clones.map { $0.id }, unrelatedTokens: [])
+            fatalError("delete permitted unknown native owner")
+        } catch {}
+        require(fm.fileExists(atPath: victim), "refused delete mutated JAR")
+        do {
+            try JarBoxGameStorage.deleteGame(jarPath: victim, documents: docs, expectedClones: [], unrelatedTokens: [777])
+            fatalError("delete permitted stale registry")
+        } catch {}
+        require(fm.fileExists(atPath: victimRegistry), "stale delete removed registry")
+        try JarBoxGameStorage.deleteGame(jarPath: victim, documents: docs, expectedClones: clones.map { $0.id }, unrelatedTokens: [777])
+        nativeSessionCount = 0
+        knownNativeTokens = []
+        for path in [victim, victimRoot, victimRegistry] + cloneRoots {
+            require(!fm.fileExists(atPath: path), "victim payload remains")
+        }
+        require(JarBoxGameStorage.tabRole(jarPath: victim, cloneID: nil) == nil, "original role remains")
+        require(JarBoxGameStorage.tabRole(jarPath: victim, cloneID: clones[0].id) == nil, "clone role remains")
+        require(JarBoxGameStorage.tabRole(jarPath: only, cloneID: nil) == "buff", "unrelated role deleted")
+        require(fm.fileExists(atPath: only) && fm.fileExists(atPath: moved), "unrelated game deleted")
+        let remainingProxy = defaults.dictionary(forKey: proxyKey) as? [String: String] ?? [:]
+        require(remainingProxy[otherProxy] == "other" && remainingProxy[targetProxy] == nil, "proxy scope wrong")
+        defaults.removeObject(forKey: proxyKey)
+        JarBoxGameStorage.setTabRole(nil, jarPath: only, cloneID: nil)
+
+        // Interrupted delete before the commit marker must restore staged data.
+        let recovery = (gameDir as NSString).appendingPathComponent("Recover.jar")
+        try Data("JAR_BYTES".utf8).write(to: URL(fileURLWithPath: recovery))
+        let recoveryRoot = try JarBoxGameStorage.prepareRoot(jarPath: recovery, documents: docs)
+        let gid = JarBoxGameStorage.installId(for: recovery)
+        let staging = URL(fileURLWithPath: docs).appendingPathComponent("Game Deletions/" + gid)
+        func stageJournal() throws {
+            try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+            let manifest: [String: Any] = ["fileName": "Recover.jar", "cloneIDs": [],
+                "relativePaths": ["games/Recover.jar", "Games Data/inst-" + gid], "legacyOwned": true]
+            try JSONSerialization.data(withJSONObject: manifest).write(to: staging.appendingPathComponent("manifest.json"))
+            try fm.moveItem(at: URL(fileURLWithPath: recovery), to: staging.appendingPathComponent("item-0"))
+        }
+        try stageJournal()
+        try JarBoxGameStorage.recoverGameDeletions(documents: docs)
+        require((try String(contentsOfFile: recovery, encoding: .utf8)) == "JAR_BYTES", "rollback lost JAR")
+        require(fm.fileExists(atPath: recoveryRoot), "rollback lost root")
+        require(!fm.fileExists(atPath: staging.path), "rollback journal remains")
+        // Committed delete cleanup must never restore a partially erased game.
+        try stageJournal()
+        try fm.moveItem(at: URL(fileURLWithPath: recoveryRoot), to: staging.appendingPathComponent("item-1"))
+        try Data().write(to: staging.appendingPathComponent("committed"))
+        try JarBoxGameStorage.recoverGameDeletions(documents: docs)
+        require(!fm.fileExists(atPath: recovery) && !fm.fileExists(atPath: recoveryRoot), "committed game resurrected")
+        require(!fm.fileExists(atPath: staging.path), "committed journal remains")
+
+        // Ambiguous legacy root must never be destroyed.
+        do {
+            try JarBoxGameStorage.deleteGame(jarPath: collidingA, documents: docs, expectedClones: [], unrelatedTokens: [])
+            fatalError("ambiguous legacy deletion accepted")
+        } catch {}
+        require(fm.fileExists(atPath: collidingA) && fm.fileExists(atPath: collisionSave), "ambiguous data deleted")
+
         // Existing symbolic links must never become save roots.
         let linkedJAR = (gameDir as NSString).appendingPathComponent("Linked.jar")
         try Data([0x50, 0x4b]).write(to: URL(fileURLWithPath: linkedJAR))
@@ -377,8 +453,8 @@ class CloneInstanceStorageTest(unittest.TestCase):
         self.assertIn("cloneCount:", source)
         self.assertIn("cloneID: cloneID)", source)
         self.assertIn('showTabInformationPicker(for: app, clones: clones)', source)
-        self.assertIn('showSharedFPSOptions(for: app)', source)
-        self.assertIn('showShared3DOptions(for: app)', source)
+        self.assertIn('func showSharedFPSOptions(for app:', source)
+        self.assertIn('func showShared3DOptions(for app:', source)
         self.assertIn('Self.setResolution(w: option.w, h: option.h, for: app)', source)
         self.assertNotIn('Self.resolution(for: app, cloneID:', source)
         self.assertIn('JarBoxGameStorage.sharedResolution(jarPath: app.path)', source)
@@ -387,12 +463,13 @@ class CloneInstanceStorageTest(unittest.TestCase):
         self.assertIn('JarBoxGameStorage.sharedFPS(jarPath: app.path)', source)
         self.assertIn('JarBoxGameStorage.shared3D(jarPath: app.path)', source)
         self.assertIn('gameForTab(app.path, cloneID: tab.id) != nil', source)
-        self.assertIn('return UIMenu(children: [stop, infoAction, advanced, rename,', source)
+        self.assertIn('return UIMenu(children: [stop, infoAction, cloneMenu, rename,', source)
         self.assertIn('blockedClonedJAR = true', source)
         self.assertIn('try fm.replaceItemAt(destURL, withItemAt: pending)', source)
         self.assertIn("rms-events.log", source)
         self.assertIn("settings-events.log", source)
-        self.assertIn("Hãy xóa các tab nhân bản trong mục Nhân bản", source)
+        self.assertIn("expectedClones: clones.map { $0.id }", source)
+        self.assertIn("recoverGameDeletions(documents:", source)
 
 
 if __name__ == "__main__":

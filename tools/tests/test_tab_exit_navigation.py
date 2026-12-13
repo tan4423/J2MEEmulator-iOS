@@ -55,8 +55,7 @@ for size in 1...30 {
         for origin in tabs.indices {
             let candidates = tabs.indices.filter { $0 != origin }
             let expected = candidates.filter { $0 < origin && running.contains(tabs[$0]) }.max() ??
-                candidates.filter { $0 > origin && running.contains(tabs[$0]) }.min() ??
-                candidates.filter { $0 < origin }.max() ?? candidates.filter { $0 > origin }.min()
+                candidates.filter { $0 > origin && running.contains(tabs[$0]) }.min()
             precondition(JarBoxGameStorage.deletionNeighborIndex(ordered: tabs, deleting: tabs[origin], running: running) == expected)
             deletionChecks += 1
         }
@@ -102,7 +101,7 @@ class TabExitNavigationTest(unittest.TestCase):
         self.assertIn("tabStripDots[index].isHidden = !tab.running", strip)
         self.assertIn("dot.backgroundColor = .systemGreen", strip)
         self.assertIn("dot.centerYAnchor.constraint(equalTo: button.topAnchor)", strip)
-        self.assertIn("tabs.count > 1 && cloneID != nil && ready", strip)
+        self.assertIn("tabs.count > 1 && ready", strip)
         layout = method(game, "    private func setupGameTabStrip()")
         self.assertIn("gameTabScroll.trailingAnchor.constraint(equalTo: tabActions.leadingAnchor, constant: -8)", layout)
         self.assertLess(layout.index('(tabRemoveButton, "minus",'), layout.index('(tabAddButton, "plus",'))
@@ -118,8 +117,18 @@ class TabExitNavigationTest(unittest.TestCase):
         self.assertIn("button.tintColor = button === closeTabButton ? .systemRed : .white", game)
         self.assertIn("closeTabButton.leadingAnchor.constraint(equalTo: backButton.trailingAnchor, constant: 8)", game)
         self.assertIn("emulatorView.topAnchor.constraint(equalTo: gameTabScroll.bottomAnchor, constant: 3)", game)
-        add = method(lib, "    func createTabBeside(")
-        self.assertLess(add.index("try requireNewTabSlot(for: app)"), add.index("createCloneAfter("))
+        add = method(lib, "    func createTabAtEnd(")
+        self.assertIn("createDefaultClones(", add)
+        self.assertNotIn("requireNewTabSlot", add)
+        self.assertNotIn("createCloneAfter(", add)
+        handler = method(game, "    @objc private func addTabAtEndTapped(")
+        self.assertNotIn("switchGameTab", handler)
+        self.assertIn("createTabAtEnd(self)", handler)
+        self.assertIn("tabs.last", method(game, "    private func confirmDeleteTab("))
+        self.assertIn("button.showsMenuAsPrimaryAction = false", strip)
+        self.assertIn("badge.topAnchor.constraint(equalTo: button.topAnchor, constant: -1)", strip)
+        self.assertIn("badge.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -1)", strip)
+        self.assertIn("role: JarBoxGameStorage.tabRole", strip)
         switch = method(game, "    private func switchGameTab(")
         self.assertLess(switch.index("try library.validateGameTabSwitch"), switch.index("openLibraryKeepingGame()"))
         delete = method(lib, "    private func completeForegroundTabDeletion(")

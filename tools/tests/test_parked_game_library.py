@@ -193,11 +193,11 @@ class ParkedGameLibraryTest(unittest.TestCase):
 
     def test_status_sampling_is_bounded_and_not_in_library(self):
         status, library = self.library.split("class AppsListViewController: UIViewController,", 1)
-        self.assertIn("Timer(timeInterval: 1, repeats: true)", status)
-        self.assertIn("samplingDuration: TimeInterval = 15", status)
-        self.assertIn("ProcessInfo.processInfo.systemUptime >= deadline", status)
+        self.assertIn("Timer(timeInterval: 1, repeats: false)", status)
+        self.assertIn("self.stopSampling()", status)
+        self.assertIn("self.generation == current", status)
         self.assertIn("timer?.invalidate()", status)
-        self.assertIn("UIDevice.current.isBatteryMonitoringEnabled = previous", status)
+        self.assertNotIn("isBatteryMonitoringEnabled", status)
         self.assertNotIn("jarBoxSleepTimer", library)
 
     def test_does_not_claim_ios_background_execution(self):

@@ -209,10 +209,12 @@ class GameViewController: UIViewController {
         let id: UUID?
         let title: String
         let running: Bool
+        let role: String?
     }
     private var renderedTabItems: [TabStripItem]?
     private var tabStripButtons: [UIButton] = []
     private var tabStripDots: [UIView] = []
+    private var tabRoleBadges: [UIImageView] = []
     private let tabAddButton = UIButton(type: .system)
     private let tabRemoveButton = UIButton(type: .system)
     private let tabActions = UIStackView()
@@ -421,7 +423,7 @@ class GameViewController: UIViewController {
         tabActions.isHidden = true
         view.addSubview(tabActions)
         for (button, symbol, label) in [
-            (tabRemoveButton, "minus", "Xóa tab hiện tại"),
+            (tabRemoveButton, "minus", "Xóa tab cuối"),
             (tabAddButton, "plus", "Thêm tab")
         ] {
             button.setImage(UIImage(systemName: symbol), for: .normal)
@@ -434,8 +436,8 @@ class GameViewController: UIViewController {
             button.widthAnchor.constraint(equalToConstant: 40).isActive = true
             tabActions.addArrangedSubview(button)
         }
-        tabAddButton.addTarget(self, action: #selector(addTabBesideTapped), for: .touchUpInside)
-        tabRemoveButton.addTarget(self, action: #selector(removeCurrentTabTapped), for: .touchUpInside)
+        tabAddButton.addTarget(self, action: #selector(addTabAtEndTapped), for: .touchUpInside)
+        tabRemoveButton.addTarget(self, action: #selector(removeLastTabTapped), for: .touchUpInside)
         gameTabStack.axis = .horizontal
         gameTabStack.alignment = .fill
         gameTabStack.spacing = 8
@@ -469,14 +471,15 @@ class GameViewController: UIViewController {
         gameTabHeight?.constant = 50
         gameTabScroll.isHidden = false
         tabActions.isHidden = false
-        let ready = ownsLiveGameSession() && startupWatchdog == nil && !gameStopRequested
+        let ready = ownsLiveGameSession() && startupWatchdog == nil && !gameStopRequested && !library.tabMutationInProgress
         tabAddButton.isEnabled = tabs.count < JarBoxGameStorage.maxTotalTabs && ready
-        tabRemoveButton.isEnabled = tabs.count > 1 && cloneID != nil && ready
+        tabRemoveButton.isEnabled = tabs.count > 1 && ready
         tabAddButton.alpha = tabAddButton.isEnabled ? 1 : 0.35
         tabRemoveButton.alpha = tabRemoveButton.isEnabled ? 1 : 0.35
         // A JAR's ordered identities are stable across ordinary focus and
         // readiness changes. Rebuild only when that ordered set changes.
-        let items = tabs.map { TabStripItem(id: $0.id, title: $0.title, running: $0.running) }
+        let items = tabs.map { TabStripItem(id: $0.id, title: $0.title, running: $0.running,
+            role: JarBoxGameStorage.tabRole(jarPath: jarPath, cloneID: $0.id)) }
         guard renderedTabItems != items else { return }
         let rebuild = renderedTabItems?.map { $0.id } != items.map { $0.id }
         let previousOffset = renderedTabItems == nil ? library.sharedTabScrollOffset(for: jarPath) : gameTabScroll.contentOffset.x
@@ -488,6 +491,7 @@ class GameViewController: UIViewController {
             }
             tabStripButtons.removeAll(keepingCapacity: true)
             tabStripDots.removeAll(keepingCapacity: true)
+            tabRoleBadges.removeAll(keepingCapacity: true)
             for tab in tabs {
                 let selected = tab.id == cloneID
                 let button = UIButton(type: .system)
@@ -508,6 +512,21 @@ class GameViewController: UIViewController {
                     dot.heightAnchor.constraint(equalToConstant: 6),
                     button.widthAnchor.constraint(equalToConstant: 44)
                 ])
+                let badge = UIImageView()
+                badge.contentMode = .center
+                badge.tintColor = .white
+                badge.backgroundColor = UIColor(white: 0.25, alpha: 1)
+                badge.layer.cornerRadius = 4
+                badge.isUserInteractionEnabled = false
+                badge.translatesAutoresizingMaskIntoConstraints = false
+                button.addSubview(badge)
+                NSLayoutConstraint.activate([
+                    badge.widthAnchor.constraint(equalToConstant: 14),
+                    badge.heightAnchor.constraint(equalToConstant: 14),
+                    badge.topAnchor.constraint(equalTo: button.topAnchor, constant: -1),
+                    badge.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -1)
+                ])
+                tabRoleBadges.append(badge)
                 button.backgroundColor = UIColor(white: selected ? 0.30 : 0.13, alpha: 1)
                 button.layer.cornerRadius = 7
                 button.accessibilityTraits = selected ? [.button, .selected] : .button
@@ -528,7 +547,13 @@ class GameViewController: UIViewController {
             if button.title(for: .normal) != position { button.setTitle(position, for: .normal) }
             button.accessibilityLabel = tab.title
             tabStripDots[index].isHidden = !tab.running
-            button.accessibilityValue = selected ? "Đang chọn" : (tab.running ? "Đang chạy ẩn" : "Chưa mở")
+            let role = items[index].role
+            tabRoleBadges[index].image = role.flatMap { Self.roleIcon($0) }
+            tabRoleBadges[index].isHidden = role == nil
+            button.menu = tab.running ? roleMenu(for: tab.id) : nil
+            button.showsMenuAsPrimaryAction = false
+            let state = selected ? "Đang chọn" : (tab.running ? "Đang chạy ẩn" : "Chưa mở")
+            button.accessibilityValue = state + (role.map { " · " + Self.roleTitle($0) } ?? "")
             if selected { selectedButton = button }
         }
         if rebuild {
@@ -540,6 +565,72 @@ class GameViewController: UIViewController {
                                                   animated: false)
             }
         }
+    }
+
+    private static func roleTitle(_ role: String) -> String {
+        switch role { case "main": return "Đánh chính"; case "buff": return "Buff"; case "assist": return "Đánh phụ"; default: return "Không có" }
+    }
+
+    // Small, cached monochrome silhouettes, no per-frame drawing.
+    private static let roleImages: [String: UIImage] = {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 11, height: 11))
+        let sword = renderer.image { _ in
+            UIColor.white.setFill()
+            let blade = UIBezierPath()
+            blade.move(to: CGPoint(x: 8.7, y: 0.6))
+            blade.addLine(to: CGPoint(x: 10.4, y: 0.6))
+            blade.addLine(to: CGPoint(x: 10.4, y: 2.3))
+            blade.addLine(to: CGPoint(x: 4.8, y: 7.9))
+            blade.addLine(to: CGPoint(x: 3.1, y: 6.2))
+            blade.close(); blade.fill()
+            let guardPath = UIBezierPath()
+            guardPath.move(to: CGPoint(x: 1.9, y: 5.2))
+            guardPath.addLine(to: CGPoint(x: 5.8, y: 9.1))
+            guardPath.addLine(to: CGPoint(x: 6.9, y: 8.0))
+            guardPath.addLine(to: CGPoint(x: 3.0, y: 4.1))
+            guardPath.close(); guardPath.fill()
+            let grip = UIBezierPath()
+            grip.move(to: CGPoint(x: 3.0, y: 7.0))
+            grip.addLine(to: CGPoint(x: 4.0, y: 8.0))
+            grip.addLine(to: CGPoint(x: 1.4, y: 10.6))
+            grip.addLine(to: CGPoint(x: 0.4, y: 9.6))
+            grip.close(); grip.fill()
+        }.withRenderingMode(.alwaysTemplate)
+        let cross = renderer.image { _ in
+            UIColor.white.setFill()
+            UIBezierPath(roundedRect: CGRect(x: 4, y: 0.8, width: 3, height: 9.4), cornerRadius: 0.5).fill()
+            UIBezierPath(roundedRect: CGRect(x: 0.8, y: 4, width: 9.4, height: 3), cornerRadius: 0.5).fill()
+        }.withRenderingMode(.alwaysTemplate)
+        let bolt = renderer.image { _ in
+            UIColor.white.setFill()
+            let p = UIBezierPath()
+            p.move(to: CGPoint(x: 6.5, y: 0.4)); p.addLine(to: CGPoint(x: 1.4, y: 6.1))
+            p.addLine(to: CGPoint(x: 5.0, y: 6.1)); p.addLine(to: CGPoint(x: 3.8, y: 10.6))
+            p.addLine(to: CGPoint(x: 9.6, y: 4.4)); p.addLine(to: CGPoint(x: 6.0, y: 4.4))
+            p.close(); p.fill()
+        }.withRenderingMode(.alwaysTemplate)
+        return ["main": sword, "buff": cross, "assist": bolt]
+    }()
+
+    private static func roleIcon(_ role: String) -> UIImage? { roleImages[role] }
+
+    private func roleMenu(for target: UUID?) -> UIMenu {
+        UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
+            guard let self, let library = self.sessionLibrary, !library.tabMutationInProgress,
+                  library.gameTabItems(for: self).contains(where: { $0.id == target && $0.running }) else {
+                completion([]); return
+            }
+            let current = JarBoxGameStorage.tabRole(jarPath: self.jarPath, cloneID: target)
+            let roles: [String?] = [nil, "main", "buff", "assist"]
+            let actions = roles.map { role in
+                UIAction(title: role.map { Self.roleTitle($0) } ?? "Không có",
+                         image: role.flatMap { Self.roleIcon($0) }, state: role == current ? .on : .off) { [weak self, weak library] _ in
+                    guard let self, let library else { return }
+                    library.setRole(role, for: self, target: target)
+                }
+            }
+            completion([UIMenu(title: "Biểu tượng", options: .displayInline, children: actions)])
+        }])
     }
 
     private func restoreTabScrollOffset(_ x: CGFloat) {
@@ -601,7 +692,7 @@ class GameViewController: UIViewController {
         refreshGameTabStrip()
     }
 
-    private func showTabOperationError(_ error: Error) {
+    func showTabOperationError(_ error: Error) {
         guard viewIfLoaded?.window != nil, !isBeingDismissed else { return }
         let alert = UIAlertController(title: "Không thể thực hiện", message: error.localizedDescription,
                                       preferredStyle: .alert)
@@ -609,35 +700,39 @@ class GameViewController: UIViewController {
         present(alert, animated: true)
     }
 
-    @objc private func addTabBesideTapped() {
+    @objc private func addTabAtEndTapped() {
         guard let library = sessionLibrary, ownsVisibleGameSession(), startupWatchdog == nil,
               !gameStopRequested, !libraryIsPresented, presentedViewController == nil else { return }
-        do {
-            let id = try library.createTabBeside(self)
-            switchGameTab(to: id)
-            // Refresh only if the handoff failed and this tab stays visible.
-            if !libraryIsPresented { refreshGameTabStrip() }
-        } catch { showTabOperationError(error) }
+        do { try library.createTabAtEnd(self); refreshGameTabStrip() }
+        catch { showTabOperationError(error) }
     }
 
-    @objc private func removeCurrentTabTapped() {
-        guard let library = sessionLibrary, let token = nativeSessionToken, cloneID != nil,
-              ownsVisibleGameSession(), startupWatchdog == nil,
+    @objc private func removeLastTabTapped() { confirmDeleteTab(rightmost: true) }
+    @objc private func removeCurrentTabTapped() { confirmDeleteTab(rightmost: false) }
+
+    private func confirmDeleteTab(rightmost: Bool) {
+        guard let library = sessionLibrary, let token = nativeSessionToken,
+              ownsVisibleGameSession(), startupWatchdog == nil, !library.tabMutationInProgress,
               !gameStopRequested, !libraryIsPresented, presentedViewController == nil else { return }
-        let title = library.gameTabItems(for: self).first(where: { $0.id == cloneID })?.title ?? "Tab"
-        let alert = UIAlertController(title: "Xóa " + title + "?",
-            message: "Tab đang chạy sẽ dừng. Dữ liệu và cài đặt riêng của tab này sẽ bị xóa vĩnh viễn.",
-            preferredStyle: .alert)
+        let tabs = library.gameTabItems(for: self)
+        guard tabs.count > 1,
+              let tab = rightmost ? tabs.last : tabs.first(where: { $0.id == cloneID }),
+              let id = tab.id else { return }
+        let targetToken = library.tabDeletionToken(for: self, target: id)
+        let message = (targetToken == nil ? "" : "Tab này sẽ dừng. ") +
+            "Dữ liệu và cài đặt riêng của tab này sẽ bị xóa vĩnh viễn."
+        let alert = UIAlertController(title: "Xóa " + tab.title + "?", message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Hủy", style: .cancel))
-        alert.addAction(UIAlertAction(title: "Dừng và xóa", style: .destructive) { [weak self, weak library] _ in
+        alert.addAction(UIAlertAction(title: targetToken == nil ? "Xóa" : "Dừng và xóa", style: .destructive) { [weak self, weak library] _ in
             guard let self, let library else { return }
-            do {
-                try library.armForegroundTabDeletion(self, expectedToken: token)
-                self.requestGameStop(reason: "delete_tab")
-            } catch { self.showTabOperationError(error) }
+            do { try library.deleteTabFromVisible(self, target: id, expectedSource: token,
+                     expectedTarget: targetToken, rightmost: rightmost) }
+            catch { self.showTabOperationError(error) }
         })
         present(alert, animated: true)
     }
+
+    func stopForConfirmedDeletion() { requestGameStop(reason: "delete_tab") }
 
     private func switchGameTab(to target: UUID?) {
         guard target != cloneID, let library = sessionLibrary,
@@ -1009,15 +1104,21 @@ class GameViewController: UIViewController {
             actions.append(UIAction(title: "Chỉ lưu cấu hình · chưa định tuyến", attributes: .disabled) { _ in })
             completion(actions)
         }])
-        let log = UIAction(title: "Log JarBox") { [weak self] _ in self?.showDeepHeadlessReport(from: self) }
-        let measure = UIAction(title: "Bắt đầu đo A/B Auto") { [weak self] _ in
-            guard let self else { return }
-            JarBoxBackgroundDiagnostics.startAB(owner: self.gameSessionToken)
+        let delete = UIDeferredMenuElement.uncached { [weak self] completion in
+            guard let self else { completion([]); return }
+            let enabled = self.cloneID != nil && self.ownsVisibleGameSession() &&
+                self.startupWatchdog == nil && !self.gameStopRequested &&
+                self.sessionLibrary?.tabMutationInProgress == false
+            completion([UIAction(title: "Xóa tab hiện tại", image: UIImage(systemName: "trash"),
+                attributes: enabled ? .destructive : [.destructive, .disabled]) { [weak self] _ in
+                self?.removeCurrentTabTapped()
+            }])
         }
-        screenMenu.menu = UIMenu(children: [keyboard, proxy, measure, log])
+        screenMenu.menu = UIMenu(children: [keyboard, proxy, delete])
     }
 
     @objc private func closeTabTapped() {
+        guard gameStopRequested || sessionLibrary?.tabMutationInProgress != true else { return }
         requestGameStop(reason: "close_tab")
     }
 
@@ -1868,6 +1969,7 @@ class GameViewController: UIViewController {
     }
 
     @objc private func backTapped() {
+        guard sessionLibrary?.tabMutationInProgress != true else { return }
         openLibraryKeepingGame()
     }
 

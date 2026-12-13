@@ -136,6 +136,35 @@ enum JarBoxGameStorage {
         return cloneID.map { group + "_clone_" + $0.uuidString.lowercased() } ?? group
     }
 
+    nonisolated static func tabRole(jarPath: String, cloneID: UUID?) -> String? {
+        let key = "tabRole_" + settingsId(jarPath: jarPath, cloneID: cloneID)
+        guard let role = UserDefaults.standard.string(forKey: key),
+              ["main", "buff", "assist"].contains(role) else { return nil }
+        return role
+    }
+
+    nonisolated static func setTabRole(_ role: String?, jarPath: String, cloneID: UUID?) {
+        let key = "tabRole_" + settingsId(jarPath: jarPath, cloneID: cloneID)
+        if let role, ["main", "buff", "assist"].contains(role) {
+            UserDefaults.standard.set(role, forKey: key)
+        } else { UserDefaults.standard.removeObject(forKey: key) }
+    }
+
+    nonisolated private static func clearInstancePreferences(jarPath: String, cloneID: UUID?) {
+        let defaults = UserDefaults.standard
+        let instance = settingsId(jarPath: jarPath, cloneID: cloneID)
+        for prefix in ["displayName_", "ss3d_", "resW_", "resH_", "fpsLimit_", "tabRole_"] {
+            defaults.removeObject(forKey: prefix + instance)
+        }
+        let key = "jarbox.proxy.selections.v1"
+        var selections = defaults.dictionary(forKey: key) as? [String: String] ?? [:]
+        selections.removeValue(forKey: exactFileName(for: jarPath) + "|" + (cloneID?.uuidString ?? "original"))
+        defaults.set(selections, forKey: key)
+        if let cloneID, defaults.string(forKey: "lastTab_" + installId(for: jarPath)) == cloneID.uuidString {
+            rememberLastTab(jarPath: jarPath, cloneID: nil)
+        }
+    }
+
     // Remember the last exited tab per installed JAR, independent of the
     // global last-live-token shortcut. UUIDs survive app relaunch.
     nonisolated static func rememberLastTab(jarPath: String, cloneID: UUID?) {
@@ -167,14 +196,14 @@ enum JarBoxGameStorage {
     }
 
     // Prefer the nearest running tab on the left, then any running tab
-    // on the right. Only launch a stopped neighbor if no running tab remains.
+    // on the right. Never start a stopped tab implicitly after deletion.
     nonisolated static func deletionNeighborIndex(ordered: [UUID?], deleting: UUID?,
                                                  running: Set<UUID?>) -> Int? {
         guard let origin = ordered.firstIndex(of: deleting), ordered.count > 1 else { return nil }
         let left = ordered.indices.prefix(origin).reversed()
         let right = ordered.indices.dropFirst(origin + 1)
         return left.first { running.contains(ordered[$0]) } ??
-            right.first { running.contains(ordered[$0]) } ?? left.first ?? right.first
+            right.first { running.contains(ordered[$0]) }
     }
 
     nonisolated static func entryTabIndex(ordered: [UUID?], remembered: UUID?,
@@ -258,7 +287,8 @@ enum JarBoxGameStorage {
                                                    insertionAfter: [UUID?] = []) throws -> [CloneRecord] {
         cloneRegistryLock.lock()
         defer { cloneRegistryLock.unlock() }
-        guard FileManager.default.fileExists(atPath: jarPath) else {
+        guard FileManager.default.fileExists(atPath: jarPath),
+              !deletionPending(jarPath: jarPath, documents: documents) else {
             throw NSError(domain: "JarBox.GameStorage", code: 11,
                 userInfo: [NSLocalizedDescriptionKey: "Không tìm thấy file JAR nguồn."])
         }
@@ -389,17 +419,239 @@ enum JarBoxGameStorage {
             do { try fm.removeItem(atPath: target.tomb) }
             catch { cleanupFailed = true; NSLog("[JarBoxStorage] clone cleanup failed: %@", error.localizedDescription) }
         }
-        let defaults = UserDefaults.standard
-        for id in cloneIDs {
-            let instance = settingsId(jarPath: jarPath, cloneID: id)
-            for prefix in ["displayName_", "ss3d_", "resW_", "resH_", "fpsLimit_"] {
-                defaults.removeObject(forKey: prefix + instance)
-            }
-        }
+        for id in cloneIDs { clearInstancePreferences(jarPath: jarPath, cloneID: id) }
         if cleanupFailed {
             throw NSError(domain: "JarBox.GameStorage", code: 18,
                 userInfo: [NSLocalizedDescriptionKey: "Đã bỏ các tab khỏi danh sách nhưng chưa dọn hết dữ liệu trên đĩa."])
         }
+    }
+
+    private struct GameDeletionJournal: Codable {
+        let fileName: String
+        let cloneIDs: [UUID]
+        let relativePaths: [String]
+        let legacyOwned: Bool
+    }
+
+    nonisolated private static func deletionError(_ message: String) -> NSError {
+        NSError(domain: "JarBox.GameStorage", code: 20, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+
+    nonisolated private static func deletionDirectory(jarPath: String, documents: String) -> URL {
+        URL(fileURLWithPath: documents, isDirectory: true).appendingPathComponent("Game Deletions", isDirectory: true)
+            .appendingPathComponent(installId(for: jarPath), isDirectory: true)
+    }
+
+    nonisolated static func deletionPending(jarPath: String, documents: String) -> Bool {
+        FileManager.default.fileExists(atPath: deletionDirectory(jarPath: jarPath, documents: documents).path)
+    }
+
+    // Accept only exact install roots, known legacy ownership, or old reset/delete
+    // tombstones with canonical UUID suffixes. Never follow a symbolic link.
+    nonisolated private static func ownedRootName(_ name: String, group: String) -> Bool {
+        let base = "inst-" + group
+        guard name.hasPrefix(base) else { return false }
+        var rest = String(name.dropFirst(base.count))
+        if rest.hasPrefix("-clone-") {
+            rest = String(rest.dropFirst(7))
+            guard rest.count >= 36, UUID(uuidString: String(rest.prefix(36))) != nil else { return false }
+            rest = String(rest.dropFirst(36))
+        }
+        if rest.isEmpty { return true }
+        for prefix in [".deleting-", ".reset-"] where rest.hasPrefix(prefix) {
+            let suffix = String(rest.dropFirst(prefix.count))
+            if suffix.count == 36, UUID(uuidString: suffix) != nil { return true }
+        }
+        return false
+    }
+
+    nonisolated private static func deletionPathsValid(_ journal: GameDeletionJournal, group: String) -> Bool {
+        let name = journal.fileName
+        guard !name.isEmpty, !name.contains("/"), !name.contains("\\"), name.lowercased().hasSuffix(".jar"),
+              installId(for: name) == group,
+              Set(journal.cloneIDs).count == journal.cloneIDs.count,
+              Set(journal.relativePaths).count == journal.relativePaths.count,
+              journal.relativePaths.contains("games/" + name) else { return false }
+        let legacy = legacyId(for: name)
+        return journal.relativePaths.allSatisfy { relative in
+            let parts = relative.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+            guard parts.count == 2, !parts[1].isEmpty, parts[1] != ".", parts[1] != ".." else { return false }
+            switch parts[0] {
+            case "games": return parts[1] == name
+            case "Game Instances": return parts[1] == group + ".json"
+            case "Games Data":
+                return ownedRootName(parts[1], group: group) ||
+                    (journal.legacyOwned && parts[1] == legacy && !legacy.hasPrefix("inst-") &&
+                     !legacy.isEmpty && legacy != "." && legacy != "..")
+            default: return false
+            }
+        }
+    }
+
+    nonisolated private static func safeDeletionSource(_ relative: String, documents: String) throws -> URL {
+        let url = URL(fileURLWithPath: documents, isDirectory: true).appendingPathComponent(relative)
+        let parent = url.deletingLastPathComponent()
+        let fm = FileManager.default
+        // Missing parent is allowed for crash recovery; any present parent must be a real directory.
+        if fm.fileExists(atPath: parent.path) {
+            var directory: ObjCBool = false
+            guard fm.fileExists(atPath: parent.path, isDirectory: &directory), directory.boolValue,
+                  !isSymbolicLink(parent.path) else { throw deletionError("Thư mục dữ liệu không an toàn.") }
+        }
+        if fm.fileExists(atPath: url.path), isSymbolicLink(url.path) {
+            throw deletionError("Không xóa đường dẫn liên kết.")
+        }
+        return url
+    }
+
+    nonisolated private static func finishGameDeletion(_ directory: URL, documents: String) throws {
+        let fm = FileManager.default
+        guard !isSymbolicLink(directory.path) else { throw deletionError("Nhật ký xóa không an toàn.") }
+        let manifest = directory.appendingPathComponent("manifest.json")
+        let marker = directory.appendingPathComponent("committed")
+        if !fm.fileExists(atPath: manifest.path) {
+            // Crash before staging or after all payload cleanup. Never delete unknown files.
+            let remaining = try fm.contentsOfDirectory(atPath: directory.path)
+            guard remaining.allSatisfy({ $0 == "committed" }) else {
+                throw deletionError("Thiếu thông tin phục hồi xóa game.")
+            }
+            try fm.removeItem(at: directory)
+            return
+        }
+        guard !isSymbolicLink(manifest.path) else { throw deletionError("Nhật ký xóa không an toàn.") }
+        let journal = try JSONDecoder().decode(GameDeletionJournal.self, from: Data(contentsOf: manifest))
+        guard deletionPathsValid(journal, group: directory.lastPathComponent) else {
+            throw deletionError("Thông tin phục hồi xóa game không hợp lệ.")
+        }
+        let committed = fm.fileExists(atPath: marker.path)
+        let sources = try journal.relativePaths.map { try safeDeletionSource($0, documents: documents) }
+        let slots = sources.indices.map { directory.appendingPathComponent("item-" + String($0)) }
+        let allowed = Set(["manifest.json", "committed"] + slots.map { $0.lastPathComponent })
+        guard Set(try fm.contentsOfDirectory(atPath: directory.path)).isSubset(of: allowed) else {
+            throw deletionError("Có dữ liệu không xác định trong giao dịch xóa.")
+        }
+        for i in sources.indices {
+            let source = fm.fileExists(atPath: sources[i].path)
+            let staged = fm.fileExists(atPath: slots[i].path)
+            guard (!staged || !isSymbolicLink(slots[i].path)),
+                  (committed ? !source : (source != staged)) else {
+                throw deletionError("Dữ liệu đã thay đổi; không tự ghi đè khi phục hồi.")
+            }
+        }
+        if committed {
+            // Keep the durable commit marker until every staged payload is gone.
+            for slot in slots where fm.fileExists(atPath: slot.path) { try fm.removeItem(at: slot) }
+            let jar = URL(fileURLWithPath: documents).appendingPathComponent("games").appendingPathComponent(journal.fileName).path
+            for id in [nil] + journal.cloneIDs.map(Optional.some) {
+                clearInstancePreferences(jarPath: jar, cloneID: id)
+            }
+            rememberLastTab(jarPath: jar, cloneID: nil)
+            let defaults = UserDefaults.standard
+            let group = installId(for: jar)
+            for prefix in ["displayName_", "ss3d_", "resW_", "resH_", "fpsLimit_", "tabRole_"] {
+                let base = prefix + group + "_clone_"
+                for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(base) {
+                    let suffix = String(key.dropFirst(base.count))
+                    if suffix.count == 36, UUID(uuidString: suffix) != nil { defaults.removeObject(forKey: key) }
+                }
+            }
+            let proxyKey = "jarbox.proxy.selections.v1"
+            let selections = defaults.dictionary(forKey: proxyKey) as? [String: String] ?? [:]
+            let proxyPrefix = journal.fileName + "|"
+            defaults.set(selections.filter { key, _ in
+                guard key.hasPrefix(proxyPrefix) else { return true }
+                let suffix = String(key.dropFirst(proxyPrefix.count))
+                return suffix != "original" && !(suffix.count == 36 && UUID(uuidString: suffix) != nil)
+            }, forKey: proxyKey)
+            if journal.legacyOwned {
+                let legacy = legacyId(for: jar)
+                for prefix in ["displayName_", "ss3d_", "resW_", "resH_", "fpsLimit_"] {
+                    UserDefaults.standard.removeObject(forKey: prefix + legacy)
+                }
+            }
+        } else {
+            for i in sources.indices.reversed() where fm.fileExists(atPath: slots[i].path) {
+                try fm.moveItem(at: slots[i], to: sources[i])
+            }
+        }
+        // No staged payload remains. Remove the manifest first so a crash
+        // between these final steps is distinguishable from an uncommitted delete.
+        try fm.removeItem(at: manifest)
+        try fm.removeItem(at: directory)
+    }
+
+    nonisolated static func recoverGameDeletions(documents: String) throws {
+        let fm = FileManager.default
+        let base = URL(fileURLWithPath: documents, isDirectory: true).appendingPathComponent("Game Deletions", isDirectory: true)
+        guard fm.fileExists(atPath: base.path) else { return }
+        guard !isSymbolicLink(base.path) else { throw deletionError("Thư mục phục hồi không an toàn.") }
+        try requireMutationSafety()
+        for directory in try fm.contentsOfDirectory(at: base, includingPropertiesForKeys: [.isDirectoryKey]) {
+            guard directory.lastPathComponent.count == 64,
+                  directory.lastPathComponent.allSatisfy({ "0123456789abcdef".contains($0) }) else {
+                throw deletionError("Có thư mục phục hồi không xác định.")
+            }
+            try finishGameDeletion(directory, documents: documents)
+        }
+    }
+
+    nonisolated static func deleteGame(jarPath: String, documents: String, expectedClones: [UUID],
+                                       unrelatedTokens: [UInt64]) throws {
+        cloneRegistryLock.lock()
+        defer { cloneRegistryLock.unlock() }
+        try requireMutationSafety(unrelatedTokens: unrelatedTokens)
+        let fm = FileManager.default
+        let group = try readCloneGroup(jarPath: jarPath, documents: documents)
+        guard group.clones.map({ $0.id }) == expectedClones else { throw deletionError("Danh sách tab đã thay đổi.") }
+        let jar = URL(fileURLWithPath: jarPath).standardizedFileURL
+        let expectedJAR = URL(fileURLWithPath: documents).appendingPathComponent("games").appendingPathComponent(exactFileName(for: jarPath)).standardizedFileURL
+        guard jar.path == expectedJAR.path, fm.fileExists(atPath: jar.path) else { throw deletionError("JAR không còn hợp lệ.") }
+        let gid = installId(for: jarPath)
+        let directory = deletionDirectory(jarPath: jarPath, documents: documents)
+        guard !fm.fileExists(atPath: directory.path) else { throw deletionError("Còn thao tác xóa game chưa được phục hồi.") }
+        let base = directory.deletingLastPathComponent()
+        try fm.createDirectory(at: base, withIntermediateDirectories: true)
+        guard !isSymbolicLink(base.path) else { throw deletionError("Thư mục phục hồi không an toàn.") }
+        let dataBase = URL(fileURLWithPath: documents).appendingPathComponent("Games Data")
+        let legacy = legacyId(for: jarPath)
+        let legacyOwned = legacyOwners(jarPath: jarPath, documents: documents) == [exactFileName(for: jarPath)]
+        var paths = ["games/" + exactFileName(for: jarPath)]
+        if fm.fileExists(atPath: cloneRegistryPath(jarPath: jarPath, documents: documents)) {
+            paths.append("Game Instances/" + gid + ".json")
+        }
+        if fm.fileExists(atPath: dataBase.path) {
+            guard !isSymbolicLink(dataBase.path) else { throw deletionError("Thư mục dữ liệu không an toàn.") }
+            for name in try fm.contentsOfDirectory(atPath: dataBase.path) {
+                if ownedRootName(name, group: gid) {
+                    paths.append("Games Data/" + name)
+                } else if !legacy.isEmpty, legacy != ".", legacy != "..", name == legacy {
+                    guard legacyOwned, !legacy.hasPrefix("inst-") else {
+                        throw deletionError("Dữ liệu cũ có thể thuộc nhiều game. Không thể xóa an toàn.")
+                    }
+                    paths.append("Games Data/" + name)
+                }
+            }
+        }
+        let journal = GameDeletionJournal(fileName: exactFileName(for: jarPath), cloneIDs: expectedClones,
+                                          relativePaths: paths, legacyOwned: legacyOwned)
+        guard deletionPathsValid(journal, group: gid) else { throw deletionError("Đường dẫn xóa không hợp lệ.") }
+        let sources = try paths.map { try safeDeletionSource($0, documents: documents) }
+        try fm.createDirectory(at: directory, withIntermediateDirectories: false)
+        let manifest = directory.appendingPathComponent("manifest.json")
+        do {
+            try JSONEncoder().encode(journal).write(to: manifest, options: .atomic)
+            for (i, source) in sources.enumerated() {
+                try fm.moveItem(at: source, to: directory.appendingPathComponent("item-" + String(i)))
+            }
+            try Data().write(to: directory.appendingPathComponent("committed"), options: .atomic)
+        } catch {
+            let originalError = error
+            do { try finishGameDeletion(directory, documents: documents) }
+            catch { throw deletionError("Không thể phục hồi thao tác xóa. Dữ liệu tạm được giữ nguyên.") }
+            throw originalError
+        }
+        do { try finishGameDeletion(directory, documents: documents) }
+        catch { throw deletionError("Đã xóa game khỏi thư viện; dữ liệu tạm còn lại sẽ được dọn khi mở lại JarBox.") }
     }
 
     /// Never combine two colliding legacy saves or launch against the wrong
@@ -480,6 +732,10 @@ enum JarBoxGameStorage {
     /// Retain user settings from before install-ID migration only when the
     /// legacy sanitized JAR name has one unambiguous owner on disk.
     nonisolated static func migratePreferencesIfUnique(for path: String, documents: String) {
+        cloneRegistryLock.lock()
+        defer { cloneRegistryLock.unlock() }
+        guard FileManager.default.fileExists(atPath: path),
+              !deletionPending(jarPath: path, documents: documents) else { return }
         let old = legacyId(for: path)
         let new = installId(for: path)
         guard legacyOwners(jarPath: path, documents: documents) == [exactFileName(for: path)]
@@ -689,29 +945,17 @@ final class JarBoxProxySettingsController: UITableViewController {
 }
 
 final class JarBoxStatusController: UIViewController {
-    typealias TabRow = (game: String, path: String, tab: String, token: UInt64)
     var readRAM: (() -> String)?
-    var readTabs: (() -> [TabRow])?
+    var readTabCount: (() -> Int)?
     private let cpuLabel = UILabel()
     private let ramLabel = UILabel()
     private let ramAvailableLabel = UILabel()
     private let thermalLabel = UILabel()
-    private let batteryLabel = UILabel()
-    private let cpuDetail = UILabel()
-    private let ramDetail = UILabel()
-    private let energyLabel = UILabel()
-    private let energyDetail = UILabel()
-    private let energyButton = UIButton(type: .system)
-    private let cpuButton = UIButton(type: .system)
-    private let ramButton = UIButton(type: .system)
+    private let tabsLabel = UILabel()
+    private let refreshButton = UIButton(type: .system)
     private var timer: Timer?
     private var generation: UInt64 = 0
     private var visible = false
-    private var previousBatteryMonitoring: Bool?
-    private var baseline: (time: TimeInterval, cpu: Double)?
-    private var sampleDeadline: TimeInterval?
-    private let samplingDuration: TimeInterval = 15
-    private var cpuText = "CPU App: đang đo"
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -719,69 +963,22 @@ final class JarBoxStatusController: UIViewController {
         view.backgroundColor = .systemGroupedBackground
         navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Đóng", style: .done,
             target: self, action: #selector(close))
-        let scroll = UIScrollView()
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(scroll)
-        let stack = UIStackView()
+        let stack = UIStackView(arrangedSubviews: [cpuLabel, ramLabel, ramAvailableLabel, thermalLabel, tabsLabel, refreshButton])
         stack.axis = .vertical
-        stack.alignment = .fill
-        stack.spacing = 10
+        stack.spacing = 18
         stack.translatesAutoresizingMaskIntoConstraints = false
-        scroll.addSubview(stack)
-        for label in [cpuLabel, ramLabel, ramAvailableLabel, thermalLabel, batteryLabel, cpuDetail, ramDetail, energyLabel, energyDetail] {
-            label.textAlignment = .left
+        for label in [cpuLabel, ramLabel, ramAvailableLabel, thermalLabel, tabsLabel] {
+            label.font = .monospacedDigitSystemFont(ofSize: 17, weight: .regular)
             label.numberOfLines = 0
-            label.font = .monospacedDigitSystemFont(ofSize: 16, weight: .regular)
             label.textColor = .label
         }
-        for label in [cpuDetail, ramDetail] {
-            label.font = .monospacedDigitSystemFont(ofSize: 14, weight: .regular)
-            label.textColor = .secondaryLabel
-            label.isHidden = true
-        }
-        energyLabel.text = "Sleep & Energy"
-        energyLabel.font = .systemFont(ofSize: 17, weight: .semibold)
-        energyDetail.font = .monospacedDigitSystemFont(ofSize: 14, weight: .regular)
-        energyDetail.textColor = .secondaryLabel
-        energyButton.setTitle("Làm mới", for: .normal)
-        energyButton.addTarget(self, action: #selector(refreshEnergyStatus), for: .touchUpInside)
-        for button in [cpuButton, ramButton, energyButton] {
-            button.contentHorizontalAlignment = .right
-            button.setContentCompressionResistancePriority(.required, for: .horizontal)
-            button.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
-            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
-        }
-        cpuButton.setTitle("Chi tiết ▸", for: .normal)
-        ramButton.setTitle("Chi tiết ▸", for: .normal)
-        cpuButton.addTarget(self, action: #selector(toggleCPU), for: .touchUpInside)
-        ramButton.addTarget(self, action: #selector(toggleRAM), for: .touchUpInside)
-        cpuButton.accessibilityLabel = "Chi tiết CPU"
-        ramButton.accessibilityLabel = "Chi tiết RAM (heap)"
-        func metricRow(_ label: UILabel, _ button: UIButton) -> UIStackView {
-            let row = UIStackView(arrangedSubviews: [label, button])
-            row.axis = .horizontal
-            row.alignment = .center
-            row.spacing = 8
-            return row
-        }
-        let cpuRow = metricRow(cpuLabel, cpuButton)
-        let ramRow = metricRow(ramLabel, ramButton)
-        for child in [cpuRow, cpuDetail, ramRow, ramDetail, ramAvailableLabel,
-                      thermalLabel, batteryLabel, metricRow(energyLabel, energyButton), energyDetail] as [UIView] {
-            stack.addArrangedSubview(child)
-        }
-        stack.setCustomSpacing(20, after: cpuDetail)
-        stack.setCustomSpacing(20, after: ramDetail)
+        refreshButton.setTitle("Làm mới", for: .normal)
+        refreshButton.addTarget(self, action: #selector(startSampling), for: .touchUpInside)
+        view.addSubview(stack)
         NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
-            scroll.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 24),
-            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
-            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 20),
-            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -20),
-            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -40)
+            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 28),
+            stack.leadingAnchor.constraint(equalTo: view.layoutMarginsGuide.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: view.layoutMarginsGuide.trailingAnchor)
         ])
     }
 
@@ -789,18 +986,12 @@ final class JarBoxStatusController: UIViewController {
         super.viewDidAppear(animated)
         visible = true
         let center = NotificationCenter.default
-        center.addObserver(self, selector: #selector(startSampling),
-                           name: UIApplication.didBecomeActiveNotification, object: nil)
-        center.addObserver(self, selector: #selector(stopSampling),
-                           name: UIApplication.willResignActiveNotification, object: nil)
-        center.addObserver(self, selector: #selector(stopSampling),
-                           name: UIApplication.didEnterBackgroundNotification, object: nil)
-        center.addObserver(self, selector: #selector(sceneActivated(_:)),
-                           name: UIScene.didActivateNotification, object: nil)
-        center.addObserver(self, selector: #selector(sceneDeactivated(_:)),
-                           name: UIScene.willDeactivateNotification, object: nil)
-        center.addObserver(self, selector: #selector(sceneDeactivated(_:)),
-                           name: UIScene.didDisconnectNotification, object: nil)
+        center.addObserver(self, selector: #selector(startSampling), name: UIApplication.didBecomeActiveNotification, object: nil)
+        center.addObserver(self, selector: #selector(stopSampling), name: UIApplication.willResignActiveNotification, object: nil)
+        center.addObserver(self, selector: #selector(stopSampling), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        center.addObserver(self, selector: #selector(sceneActivated(_:)), name: UIScene.didActivateNotification, object: nil)
+        center.addObserver(self, selector: #selector(sceneDeactivated(_:)), name: UIScene.willDeactivateNotification, object: nil)
+        center.addObserver(self, selector: #selector(sceneDeactivated(_:)), name: UIScene.didDisconnectNotification, object: nil)
         startSampling()
     }
 
@@ -812,41 +1003,36 @@ final class JarBoxStatusController: UIViewController {
     }
 
     @objc private func close() { dismiss(animated: true) }
-
     @objc private func sceneActivated(_ note: Notification) {
         guard let scene = note.object as? UIScene, scene === view.window?.windowScene else { return }
         startSampling()
     }
-
     @objc private func sceneDeactivated(_ note: Notification) {
         guard let scene = note.object as? UIScene, scene === view.window?.windowScene else { return }
         stopSampling()
     }
 
     @objc private func startSampling() {
-        guard visible, timer == nil,
-              viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive else { return }
-        let device = UIDevice.current
-        previousBatteryMonitoring = device.isBatteryMonitoringEnabled
-        device.isBatteryMonitoringEnabled = true
-        baseline = nil
-        sampleDeadline = ProcessInfo.processInfo.systemUptime + samplingDuration
-        cpuText = "CPU App: đang đo"
+        guard visible, timer == nil, viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive else { return }
         refreshStatus()
+        let started = ProcessInfo.processInfo.systemUptime
+        let cpu = treo_process_cpu_seconds()
+        cpuLabel.text = "CPU App: đang đo…"
+        refreshButton.isEnabled = false
         generation &+= 1
         let current = generation
-        let next = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+        let next = Timer(timeInterval: 1, repeats: false) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.generation == current, self.timer != nil else { return }
-                guard self.visible,
-                      self.viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive else {
-                    self.stopSampling()
-                    return
+                guard self.visible, self.viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive else {
+                    self.stopSampling(); return
                 }
+                let elapsed = ProcessInfo.processInfo.systemUptime - started
+                let end = treo_process_cpu_seconds()
+                self.cpuLabel.text = elapsed > 0 && cpu.isFinite && cpu >= 0 && end.isFinite && end >= cpu ?
+                    String(format: "CPU App: %.1f%%", 100 * (end - cpu) / elapsed) : "CPU App: —"
                 self.refreshStatus()
-                if let deadline = self.sampleDeadline, ProcessInfo.processInfo.systemUptime >= deadline {
-                    self.stopSampling()
-                }
+                self.stopSampling()
             }
         }
         next.tolerance = 0.05
@@ -858,53 +1044,10 @@ final class JarBoxStatusController: UIViewController {
         generation &+= 1
         timer?.invalidate()
         timer = nil
-        baseline = nil
-        sampleDeadline = nil
-        cpuDetail.isHidden = true
-        ramDetail.isHidden = true
-        cpuButton.setTitle("Chi tiết ▸", for: .normal)
-        ramButton.setTitle("Chi tiết ▸", for: .normal)
-        cpuLabel.text = "CPU App: bấm Chi tiết để đo"
-        if let previous = previousBatteryMonitoring {
-            UIDevice.current.isBatteryMonitoringEnabled = previous
-            previousBatteryMonitoring = nil
-        }
-    }
-
-    @objc private func toggleCPU() {
-        if timer == nil { startSampling() }
-        cpuDetail.isHidden.toggle()
-        cpuButton.setTitle(cpuDetail.isHidden ? "Chi tiết ▸" : "Chi tiết ▾", for: .normal)
-        if !cpuDetail.isHidden { refreshDetails() }
-    }
-
-    @objc private func toggleRAM() {
-        if timer == nil { startSampling() }
-        ramDetail.isHidden.toggle()
-        ramButton.setTitle(ramDetail.isHidden ? "Chi tiết ▸" : "Chi tiết ▾", for: .normal)
-        if !ramDetail.isHidden { refreshDetails() }
+        refreshButton.isEnabled = true
     }
 
     private func refreshStatus() {
-        let now = ProcessInfo.processInfo.systemUptime
-        let cpu = treo_process_cpu_seconds()
-        if cpu.isFinite, cpu >= 0, now.isFinite {
-            if let before = baseline, cpu >= before.cpu, now >= before.time {
-                let elapsed = now - before.time
-                if elapsed >= 0.9 {
-                    let rate = (cpu - before.cpu) / elapsed
-                    cpuText = String(format: "CPU App: %.1f%% (%.0f ms/s)", 100 * rate, 1000 * rate)
-                    baseline = (now, cpu)
-                }
-            } else {
-                baseline = (now, cpu)
-                cpuText = "CPU App: đang đo"
-            }
-        } else {
-            baseline = nil
-            cpuText = "CPU App: —"
-        }
-        cpuLabel.text = cpuText
         ramLabel.text = readRAM?() ?? "RAM App: —"
         ramAvailableLabel.text = JarBoxMemoryProtection.statusText()
         let thermal: String
@@ -916,76 +1059,7 @@ final class JarBoxStatusController: UIViewController {
         @unknown default: thermal = "Không xác định"
         }
         thermalLabel.text = "Nhiệt độ: " + thermal
-        let battery = UIDevice.current.batteryLevel
-        batteryLabel.text = battery >= 0 ? String(format: "Pin: %.0f%%", Double(battery) * 100) : "Pin: —"
-        refreshDetails()
-        refreshEnergyStatus()
-    }
-
-    @objc private func refreshEnergyStatus() {
-        guard visible, viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive else { return }
-        let rows = readTabs?() ?? []
-        let visibleToken = jvm_bridge_visible_session_token()
-        let time = Date().formatted(date: .omitted, time: .standard)
-        let details = detailLines(rows) { row in
-            var state = JarBoxTreoSnapshot()
-            guard jvm_bridge_energy_status_for_token(row.token, &state) != 0 else {
-                return "Đang khởi động/dừng · chưa có dữ liệu"
-            }
-            let sleep: String
-            if state.sleep_requested != 0 {
-                sleep = state.sleep_active != 0 ? "Sleep" : "Chờ xác nhận Sleep"
-            } else if state.sleep_active != 0 {
-                sleep = "Đang Wake"
-            } else {
-                sleep = row.token == visibleToken ? "Đang hiển thị" : "Chưa nhận Sleep"
-            }
-            let low = state.energy_java_utility + state.energy_gc_utility + state.energy_runner_utility
-            let total = state.energy_java_live + state.energy_gc_live + state.energy_runner_live
-            let qos: String
-            if state.energy_enabled == 0 { qos = "Energy tắt" }
-            else if total == 0 { qos = "QoS chưa xác nhận" }
-            else { qos = "Background \(low)/\(total) luồng đã xác nhận" }
-            let pressure = state.sleep_pressure != 0 ? " · GC thường (áp lực RAM)" : ""
-            let errors = state.energy_errors + state.energy_restore_errors
-            let warning = errors > 0 ? " · lỗi tích lũy: \(errors)" : ""
-            let breakdown = "Idle/Blocked \(state.energy_idle) · Pending \(state.energy_pending) · Error \(state.energy_error_live)"
-            let other = "Normal \(state.energy_normal) · Utility \(state.energy_utility_other) · Excluded \(state.energy_excluded) · Unknown \(state.energy_unknown)"
-            return "\(sleep)\(pressure)\n    \(qos)\(warning)\n    Java \(state.energy_java_utility)/\(state.energy_java_live) · GC \(state.energy_gc_utility)/\(state.energy_gc_live) · Runner \(state.energy_runner_utility)/\(state.energy_runner_live)\n    \(breakdown)\n    \(other)\n    Đang chờ tổng: \(state.energy_waiting_total)/\(total) · chưa đọc trạng thái: \(state.energy_wait_unknown)"
-        }
-        energyDetail.text = details + "\n\nMẫu: " + time + " · Idle/Blocked là trạng thái tại lúc đo, không phải CPU trung bình. QoS không xác nhận lõi E."
-    }
-
-    private func refreshDetails() {
-        guard visible, viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive,
-              !cpuDetail.isHidden || !ramDetail.isHidden else { return }
-        let rows = readTabs?() ?? []
-        if !cpuDetail.isHidden {
-            cpuDetail.text = detailLines(rows) { _ in "Chưa đo riêng" }
-        }
-        if !ramDetail.isHidden {
-            let total = ProcessInfo.processInfo.physicalMemory
-            ramDetail.text = detailLines(rows) { row in
-                var bytes: UInt64 = 0
-                guard total > 0, jvm_bridge_status_heap_bytes_for_token(row.token, &bytes) != 0 else {
-                    return "Đang chờ mẫu"
-                }
-                return String(format: "%.1f%% (%.1f MB)", 100 * Double(bytes) / Double(total),
-                              Double(bytes) / 1_048_576)
-            }
-        }
-    }
-
-    private func detailLines(_ rows: [TabRow], value: (TabRow) -> String) -> String {
-        guard !rows.isEmpty else { return "Không có tab đang chạy" }
-        var lastPath: String?
-        var lines: [String] = []
-        for row in rows {
-            let prefix = row.path == lastPath ? "    " : row.game + " — "
-            lines.append(prefix + row.tab + " — " + value(row))
-            lastPath = row.path
-        }
-        return lines.joined(separator: "\n")
+        tabsLabel.text = "Tab đang chạy: " + String(readTabCount?() ?? 0)
     }
 }
 
@@ -1290,8 +1364,8 @@ class AppsListViewController: UIViewController,
         }
     }
 
-    // Check capacity before touching the registry or parking the current VM.
-    func createTabBeside(_ source: GameViewController) throws -> UUID {
+    // Creating a registered tab does not reserve a JVM or change focus.
+    func createTabAtEnd(_ source: GameViewController) throws {
         guard pendingTabMutation == nil, presentedViewController === source,
               source.ownsVisibleGameSession(),
               let app = apps.first(where: { $0.path == source.jarPath }) else {
@@ -1301,11 +1375,94 @@ class AppsListViewController: UIViewController,
         guard tabs.count < JarBoxGameStorage.maxTotalTabs else {
             throw JarBoxGameStorage.tabQuantityError(maximum: 0)
         }
-        try requireNewTabSlot(for: app)
-        let clone = try JarBoxGameStorage.createCloneAfter(jarPath: app.path,
-            documents: Self.documentsDirectory, after: source.cloneID)
+        _ = try JarBoxGameStorage.createDefaultClones(jarPath: app.path,
+            documents: Self.documentsDirectory, count: 1)
         updateRegisteredCloneCount(for: app.path, count: tabs.count)
-        return clone.id
+    }
+
+    var tabMutationInProgress: Bool { pendingTabMutation != nil }
+
+    func setRole(_ role: String?, for source: GameViewController, target: UUID?) {
+        guard pendingTabMutation == nil, presentedViewController === source,
+              source.ownsVisibleGameSession(),
+              let app = apps.first(where: { $0.path == source.jarPath }),
+              let tabs = try? registeredTabs(for: app), tabs.contains(where: { $0.id == target }),
+              gameForTab(app.path, cloneID: target) != nil else { return }
+        JarBoxGameStorage.setTabRole(role, jarPath: app.path, cloneID: target)
+        source.gameTabStateDidChange()
+    }
+
+    func tabDeletionToken(for source: GameViewController, target: UUID) -> UInt64? {
+        mutationOwners(path: source.jarPath, ids: [target]).first?.token
+    }
+
+    func deleteTabFromVisible(_ source: GameViewController, target: UUID,
+                              expectedSource: UInt64, expectedTarget: UInt64?,
+                              rightmost: Bool) throws {
+        guard pendingTabMutation == nil, presentedViewController === source,
+              source.ownsVisibleGameSession(), source.nativeSessionToken == expectedSource,
+              let app = apps.first(where: { $0.path == source.jarPath }) else {
+            throw mutationError("Phiên game đã thay đổi.")
+        }
+        let tabs = try registeredTabs(for: app)
+        guard tabs.count > 1, tabs.contains(where: { $0.id == target }),
+              !rightmost || tabs.last?.id == target else {
+            throw mutationError("Danh sách tab đã thay đổi. Hãy chọn lại.")
+        }
+        let owners = mutationOwners(path: app.path, ids: [target])
+        guard owners.count <= 1, owners.first?.token == expectedTarget else {
+            throw mutationError("Phiên cần xóa đã thay đổi. Hãy xác nhận lại.")
+        }
+        if source.cloneID == target {
+            try armForegroundTabDeletion(source, expectedToken: expectedSource)
+            source.stopForConfirmedDeletion()
+            return
+        }
+        try JarBoxGameStorage.requireMutationSafety(unrelatedTokens: retainedGames.compactMap { $0.nativeSessionToken })
+        let ticket = UUID()
+        pendingTabMutation = ticket
+        source.gameTabStateDidChange()
+        if let owner = owners.first, jvm_bridge_session_is_active_for_token(owner.token) != 0,
+           !owner.game.requestStopForTabMutation(expectedToken: owner.token),
+           jvm_bridge_session_is_active_for_token(owner.token) != 0 {
+            finishTabMutation(ticket)
+            source.gameTabStateDidChange()
+            throw mutationError("Không thể dừng tab cần xóa. Dữ liệu vẫn nguyên vẹn.")
+        }
+        Task { @MainActor [weak self, weak source] in
+            guard let self else { return }
+            defer { self.finishTabMutation(ticket); source?.gameTabStateDidChange() }
+            do {
+                let deadline = ProcessInfo.processInfo.systemUptime + 20
+                while let token = expectedTarget, jvm_bridge_session_is_active_for_token(token) != 0 {
+                    guard self.pendingTabMutation == ticket,
+                          ProcessInfo.processInfo.systemUptime < deadline else {
+                        throw self.mutationError("Chưa dừng được tab. Chưa xóa dữ liệu.")
+                    }
+                    try await Task.sleep(nanoseconds: 150_000_000)
+                }
+                guard self.pendingTabMutation == ticket,
+                      self.mutationOwners(path: app.path, ids: [target]).isEmpty,
+                      let source, self.presentedViewController === source,
+                      source.nativeSessionToken == expectedSource, source.ownsVisibleGameSession(),
+                      source.viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive else {
+                    throw self.mutationError("Phiên đã thay đổi. Chưa xóa dữ liệu.")
+                }
+                let current = try self.registeredTabs(for: app)
+                guard current.contains(where: { $0.id == target }),
+                      !rightmost || current.last?.id == target else {
+                    throw self.mutationError("Danh sách tab đã thay đổi.")
+                }
+                try JarBoxGameStorage.removeClones(jarPath: app.path, documents: Self.documentsDirectory,
+                    cloneIDs: [target], unrelatedTokens: self.retainedGames.compactMap { $0.nativeSessionToken })
+                self.updateRegisteredCloneCount(for: app.path, count: current.count - 2)
+            } catch {
+                self.scanApps()
+                if let source, source.viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive,
+                   self.presentedViewController === source { source.showTabOperationError(error) }
+                else { self.pendingMutationNotice = error.localizedDescription }
+            }
+        }
     }
 
     // Deletion is armed only by explicit confirmation in the visible game.
@@ -1343,18 +1500,20 @@ class AppsListViewController: UIViewController,
             let running = Set(tabs.filter {
                 gameForTab(app.path, cloneID: $0.id)?.parkedSessionToken != nil
             }.map { $0.id })
-            guard let index = JarBoxGameStorage.deletionNeighborIndex(
-                ordered: tabs.map { $0.id }, deleting: deletion.id, running: running) else {
-                throw mutationError("Không còn tab hợp lệ để chuyển.")
-            }
-            let target = tabs[index]
+            let index = JarBoxGameStorage.deletionNeighborIndex(
+                ordered: tabs.map { $0.id }, deleting: deletion.id, running: running)
+            let target = index.map { tabs[$0] }
             let unrelated = retainedGames.compactMap { $0.nativeSessionToken }
             try JarBoxGameStorage.removeClones(jarPath: app.path, documents: Self.documentsDirectory,
                                                cloneIDs: [deletion.id], unrelatedTokens: unrelated)
             updateRegisteredCloneCount(for: app.path, count: tabs.count - 2)
             finishTabMutation(deletion.ticket)
             let updated = try registeredTabs(for: app)
-            guard let next = updated.first(where: { $0.id == target.id }) else { return }
+            guard let target, let next = updated.first(where: { $0.id == target.id }),
+                  gameForTab(app.path, cloneID: next.id)?.parkedSessionToken != nil else {
+                JarBoxGameStorage.rememberLastTab(jarPath: app.path, cloneID: nil)
+                return
+            }
             guard viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive else {
                 JarBoxGameStorage.rememberLastTab(jarPath: app.path, cloneID: next.id)
                 return
@@ -1555,6 +1714,8 @@ class AppsListViewController: UIViewController,
         // Ensure games directory exists
         try? FileManager.default.createDirectory(atPath: Self.gamesDirectory,
                                                   withIntermediateDirectories: true)
+        do { try JarBoxGameStorage.recoverGameDeletions(documents: Self.documentsDirectory) }
+        catch { pendingMutationNotice = error.localizedDescription }
         scanApps()
     }
 
@@ -1622,9 +1783,6 @@ class AppsListViewController: UIViewController,
             UIAction(title: "Trạng thái",
                      image: UIImage(systemName: "chart.bar.xaxis")) { [weak self] _ in
                 self?.showJarBoxOverview()
-            },
-            UIAction(title: "Log JarBox", image: UIImage(systemName: "doc.text")) { [weak self] _ in
-                self?.showJarBoxLog()
             },
             UIAction(title: "Cài đặt", image: UIImage(systemName: "gearshape")) { [weak self] _ in
                 self?.showJarBoxSettings()
@@ -1789,32 +1947,12 @@ class AppsListViewController: UIViewController,
                       bytes / 1_048_576)
     }
 
-    private func statusTabRows() -> [(game: String, path: String, tab: String, token: UInt64)] {
-        // Use the registered display order, not the order controllers were opened.
-        var rows: [(game: String, path: String, tab: String, token: UInt64)] = []
-        let owners = retainedGames.filter { $0.nativeSessionToken != nil }
-        let paths = Set(owners.map { $0.jarPath })
-        for app in apps where paths.contains(app.path) {
-            guard let tabs = try? registeredTabs(for: app) else { continue }
-            for tab in tabs {
-                guard let owner = owners.first(where: {
-                    $0.holdsNativeInstance(for: app.path, cloneID: tab.id)
-                }), let token = owner.nativeSessionToken else { continue }
-                rows.append((app.name, app.path, tab.title, token))
-            }
-        }
-        return rows
-    }
-
     private func showJarBoxOverview() {
         guard presentedViewController == nil, pendingTabMutation == nil,
               gameTabTransitionCover == nil else { return }
         let status = JarBoxStatusController()
         status.readRAM = { [weak self] in self?.jarBoxRAMText().replacingOccurrences(of: "RAM:", with: "RAM App:") ?? "RAM App: —" }
-        // No game can be admitted while this full-screen modal is open.
-        // Capture labels once; filter retired tokens on every detail refresh.
-        let rows = statusTabRows()
-        status.readTabs = { rows.filter { jvm_bridge_session_is_active_for_token($0.token) != 0 } }
+        status.readTabCount = { [weak self] in self?.liveGames.count ?? 0 }
         let nav = JarBoxLibraryNavigationController(rootViewController: status)
         nav.modalPresentationStyle = .fullScreen
         present(nav, animated: true)
@@ -1885,7 +2023,8 @@ class AppsListViewController: UIViewController,
                 .appendingPathComponent(url.lastPathComponent)
 
             // Never overwrite the JAR that the still-running JVM owns.
-            if hasNativeGame(for: destURL.path) {
+            if hasNativeGame(for: destURL.path) ||
+               JarBoxGameStorage.deletionPending(jarPath: destURL.path, documents: Self.documentsDirectory) {
                 blockedRunningJAR = true
                 continue
             }
@@ -1950,11 +2089,13 @@ class AppsListViewController: UIViewController,
         let cloneCount: Int
     }
     private var apps: [AppInfo] = []
+    private var appScanGeneration: UInt64 = 0
 
     // Tab mutations change only the registry count, not the JAR, icon or
     // manifest. Do not launch a whole-library JAR scan on the handoff path.
     private func updateRegisteredCloneCount(for path: String, count: Int) {
         guard let index = apps.firstIndex(where: { $0.path == path }) else { return }
+        appScanGeneration &+= 1
         let app = apps[index]
         apps[index] = AppInfo(name: app.name, path: app.path, fileName: app.fileName,
                               version: app.version, vendor: app.vendor, icon: app.icon,
@@ -1965,13 +2106,18 @@ class AppsListViewController: UIViewController,
 
     private func scanApps() {
         let gamesDir = Self.gamesDirectory
+        appScanGeneration &+= 1
+        let generation = appScanGeneration
 
         DispatchQueue.global(qos: .userInitiated).async {
             var jarPaths: [(name: String, path: String)] = []
 
             if let files = try? FileManager.default.contentsOfDirectory(atPath: gamesDir) {
                 for file in files where file.hasSuffix(".jar") {
-                    jarPaths.append((name: String(file.dropLast(4)), path: gamesDir + "/" + file))
+                    let path = gamesDir + "/" + file
+                    guard !file.hasPrefix(".import-"),
+                          !JarBoxGameStorage.deletionPending(jarPath: path, documents: Self.documentsDirectory) else { continue }
+                    jarPaths.append((name: String(file.dropLast(4)), path: path))
                 }
             }
 
@@ -2001,13 +2147,16 @@ class AppsListViewController: UIViewController,
             }
 
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.apps = scannedApps
-                let installedPaths = Set(scannedApps.map { $0.path })
+                guard let self, self.appScanGeneration == generation else { return }
+                self.apps = scannedApps.filter {
+                    FileManager.default.fileExists(atPath: $0.path) &&
+                    !JarBoxGameStorage.deletionPending(jarPath: $0.path, documents: Self.documentsDirectory)
+                }
+                let installedPaths = Set(self.apps.map { $0.path })
                 self.gameTabScrollOffsets = self.gameTabScrollOffsets.filter { installedPaths.contains($0.key) }
                 self.gamePadModes = self.gamePadModes.filter { installedPaths.contains($0.key) }
                 self.springboardCollectionView.reloadData()
-                self.emptyStateLabel.isHidden = !scannedApps.isEmpty
+                self.emptyStateLabel.isHidden = !self.apps.isEmpty
                 print("[Swift] Found \(scannedApps.count) MIDlet JARs in \(gamesDir)")
             }
         }
@@ -2102,28 +2251,15 @@ class AppsListViewController: UIViewController,
                 if clones.isEmpty { self?.showGameInformation(app) }
                 else { self?.showTabInformationPicker(for: app, clones: clones) }
             }
-            let resolution = UIAction(title: "Độ phân giải",
-                image: UIImage(systemName: "rectangle.expand.vertical")) { [weak self] _ in
-                self?.showSharedResolutionOptions(for: app)
-            }
-            let fps = UIAction(title: "FPS", image: UIImage(systemName: "speedometer")) { [weak self] _ in
-                self?.showSharedFPSOptions(for: app)
-            }
-            let quality3D = UIAction(title: "3D", image: UIImage(systemName: "cube")) { [weak self] _ in
-                self?.showShared3DOptions(for: app)
-            }
             let cloneMenu = self.makeCloneMenu(for: app, cloneCount: clones.count)
             let delete = UIAction(title: "Xóa game", image: UIImage(systemName: "trash"),
                                   attributes: .destructive) { [weak self] _ in
                 self?.confirmDeleteApp(for: app)
             }
-            let advanced = UIMenu(title: "Nâng cao",
-                                  image: UIImage(systemName: "slider.horizontal.3"),
-                                  children: [cloneMenu, resolution, fps, quality3D])
             let rename = UIAction(title: "Đổi tên", image: UIImage(systemName: "pencil")) { [weak self] _ in
                 self?.promptRenameApp(app)
             }
-            return UIMenu(children: [stop, infoAction, advanced, rename,
+            return UIMenu(children: [stop, infoAction, cloneMenu, rename,
                                      self.clearDataMenu(for: app, tabs: tabs), delete])
         })
     }
@@ -2171,15 +2307,6 @@ class AppsListViewController: UIViewController,
         let alert = UIAlertController(title: "Thông tin · " + app.name + " · " + tabName,
                                       message: lines.joined(separator: "\n"),
                                       preferredStyle: .alert)
-        if let game = activeGame {
-            alert.addAction(UIAlertAction(title: "Log JarBox", style: .default) { [weak self, weak game] _ in
-                guard let self, let game else { return }
-                DispatchQueue.main.async { JarBoxBackgroundDiagnostics.showLog(from: self, current: game.deepHeadlessReport()) }
-            })
-        }
-        alert.addAction(UIAlertAction(title: "Nhật ký save", style: .default) { [weak self] _ in
-            self?.showSaveLog(for: app, cloneID: cloneID, tabName: tabName)
-        })
         alert.addAction(UIAlertAction(title: "Đóng", style: .cancel))
         present(alert, animated: true)
     }
@@ -2486,30 +2613,29 @@ class AppsListViewController: UIViewController,
 
     private func confirmDeleteApp(for app: AppInfo) {
         do {
-            let clones = try JarBoxGameStorage.registeredClones(
-                jarPath: app.path, documents: Self.documentsDirectory)
-            guard clones.isEmpty else {
-                throw mutationError("Hãy xóa các tab nhân bản trong mục Nhân bản trước khi xóa game gốc.")
+            let clones = try JarBoxGameStorage.registeredClones(jarPath: app.path, documents: Self.documentsDirectory)
+            let tabs = displayTabs(clones)
+            let ids = tabs.map { $0.id }
+            guard retainedGames.filter({ $0.jarPath == app.path && $0.nativeSessionToken != nil })
+                .allSatisfy({ ids.contains($0.cloneID) }) else {
+                throw mutationError("Có phiên không khớp danh sách tab. Chưa xóa game.")
             }
-            confirmTabMutation(app: app, tabs: [(nil, "1 Gốc")], title: "Xóa game",
-                message: "Xóa " + app.name + ", RMS và cài đặt riêng của JAR này?",
-                action: "Xóa game") { unrelated in
-                try JarBoxGameStorage.requireMutationSafety(unrelatedTokens: unrelated)
-                let current = try JarBoxGameStorage.registeredClones(
-                    jarPath: app.path, documents: Self.documentsDirectory)
-                guard current.isEmpty else {
-                    throw NSError(domain: "JarBox.GameStorage", code: 16,
-                        userInfo: [NSLocalizedDescriptionKey: "Danh sách tab đã thay đổi."])
+            let running = mutationOwners(path: app.path, ids: ids).count
+            confirmTabMutation(app: app, tabs: tabs, title: "Xóa game",
+                message: "Xóa " + app.name + " và toàn bộ " + String(tabs.count) + " tab (" + String(running) +
+                    " đang chạy/dừng)? JAR, RMS, dữ liệu và cài đặt riêng sẽ bị xóa vĩnh viễn.",
+                action: "Xóa game") { [weak self] unrelated in
+                guard let self, !self.hasNativeGame(for: app.path) else {
+                    throw NSError(domain: "JarBox.GameStorage", code: 19,
+                        userInfo: [NSLocalizedDescriptionKey: "Phiên game chưa dừng hẳn."])
                 }
-                let root = try JarBoxGameStorage.prepareRoot(
-                    jarPath: app.path, documents: Self.documentsDirectory)
-                try FileManager.default.removeItem(atPath: root)
-                try FileManager.default.removeItem(atPath: app.path)
-                let gid = Self.gameId(for: app)
-                JarBoxGameStorage.rememberLastTab(jarPath: app.path, cloneID: nil)
-                for prefix in ["displayName_", "ss3d_", "resW_", "resH_", "fpsLimit_"] {
-                    UserDefaults.standard.removeObject(forKey: prefix + gid)
-                }
+                try JarBoxGameStorage.deleteGame(jarPath: app.path, documents: Self.documentsDirectory,
+                    expectedClones: clones.map { $0.id }, unrelatedTokens: unrelated)
+                self.apps.removeAll { $0.path == app.path }
+                self.gameTabScrollOffsets.removeValue(forKey: app.path)
+                self.gamePadModes.removeValue(forKey: app.path)
+                self.springboardCollectionView.reloadData()
+                self.emptyStateLabel.isHidden = !self.apps.isEmpty
             }
         } catch { presentSaveOperationError(error) }
     }
@@ -2796,6 +2922,10 @@ class AppsListViewController: UIViewController,
     private func launchGameTab(_ app: AppInfo, cloneID: UUID?, tabTitle: String) {
         let launchRequestedAt = ProcessInfo.processInfo.systemUptime
         guard canPresentGame else { return }
+        guard !JarBoxGameStorage.deletionPending(jarPath: app.path, documents: Self.documentsDirectory) else {
+            presentSaveOperationError(mutationError("Game đang chờ phục hồi thao tác xóa. Hãy mở lại JarBox."))
+            return
+        }
         // The same JAR may have several independent clone roots. Resume
         // exactly the selected instance; never start another worker for it.
         if let game = gameForTab(app.path, cloneID: cloneID) {

@@ -14,9 +14,9 @@ def part(source, first, last):
 class GameTabStripTest(unittest.TestCase):
     def test_context_menu_order_and_single_tab_actions(self):
         menu = part(LIB, "contextMenuConfigurationForItemsAt", "private func showGameInformation(")
-        self.assertIn("return UIMenu(children: [stop, infoAction, advanced, rename,", menu)
+        self.assertIn("return UIMenu(children: [stop, infoAction, cloneMenu, rename,", menu)
         self.assertIn("self.clearDataMenu(for: app, tabs: tabs)", menu)
-        self.assertIn("children: [cloneMenu, resolution, fps, quality3D]", menu)
+        self.assertNotIn('UIMenu(title: "Nâng cao"', menu)
         self.assertIn("self.clearDataMenu(for: app, tabs: tabs), delete]", menu)
         self.assertNotIn('UIMenu(title: "Treo",', menu)
         self.assertNotIn("dùng chung mọi tab", menu)
@@ -30,13 +30,10 @@ class GameTabStripTest(unittest.TestCase):
         self.assertIn('if tabs.count == 1 { return action("Xóa dữ liệu", tabs) }', clear)
         self.assertIn('children: [action("Tất cả", tabs)] + tabs.map', clear)
 
-    def test_fps_and_3d_are_independent_shared_menu_items(self):
+    def test_shared_settings_remain_compatible_but_hidden(self):
         menu = part(LIB, "contextMenuConfigurationForItemsAt", "private func showGameInformation(")
-        self.assertIn('UIAction(title: "FPS",', menu)
-        self.assertIn('UIAction(title: "3D",', menu)
-        self.assertNotIn('UIAction(title: "FPS và 3D"', menu)
-        self.assertIn("showSharedFPSOptions(for: app)", menu)
-        self.assertIn("showShared3DOptions(for: app)", menu)
+        for title in ("Độ phân giải", "FPS", "3D", "Nâng cao"):
+            self.assertNotIn('title: "' + title + '"', menu)
         self.assertNotIn("showTabSettingsPicker(", LIB)
         launch = part(LIB, "private func launchGameTab(", "\n    }")
         for name in ("resolution", "fpsLimit", "is3DSupersampling"):
@@ -45,7 +42,7 @@ class GameTabStripTest(unittest.TestCase):
 
     def test_shared_setting_restarts_only_running_group(self):
         menu = part(LIB, "contextMenuConfigurationForItemsAt", "private func showGameInformation(")
-        self.assertIn("self?.showSharedResolutionOptions(for: app)", menu)
+        self.assertNotIn("self?.showSharedResolutionOptions(for: app)", menu)
         picker = part(LIB, "private func showSharedOptions(", "private func changeSharedGameSetting(")
         self.assertIn("guard !option.selected else { return }", picker)
         change = part(LIB, "private func changeSharedGameSetting(", "private func restartConfiguredTabs(")

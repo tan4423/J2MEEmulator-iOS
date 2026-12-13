@@ -144,8 +144,9 @@ class MemoryBudgetTest(unittest.TestCase):
         self.assertIn("memoryLaunchDenial()", slot)
         switch = between(lib, "func validateGameTabSwitch(", "\n    }")
         self.assertLess(switch.index("game.parkedSessionToken != nil"), switch.index("try requireNewTabSlot"))
-        add = between(lib, "func createTabBeside(", "\n    }")
-        self.assertLess(add.index("try requireNewTabSlot"), add.index("createCloneAfter("))
+        add = between(lib, "func createTabAtEnd(", "\n    }")
+        self.assertIn("createDefaultClones(", add)
+        self.assertNotIn("requireNewTabSlot", add)
         offline = between(lib, "private func addDefaultTabs(", "\n    }")
         self.assertNotIn("memoryLaunchDenial", offline)
 

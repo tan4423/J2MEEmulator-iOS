@@ -27,39 +27,29 @@ class LiveStatusTest(unittest.TestCase):
             "class AppsListViewController:", 1)[0]
         self.assertIn('UIAction(title: "Trạng thái"', source)
         self.assertNotIn('UIAction(title: "Thông tin chung"', source)
-        self.assertIn("label.textAlignment = .left", status)
-        self.assertIn("Timer(timeInterval: 1, repeats: true)", status)
+        self.assertIn("Timer(timeInterval: 1, repeats: false)", status)
         self.assertIn("self.generation == current", status)
         self.assertIn("timer?.invalidate()", status)
         self.assertIn("timer = nil", status)
-        self.assertIn("baseline = nil", status)
-        self.assertIn("UIDevice.current.isBatteryMonitoringEnabled = previous", status)
         self.assertIn("stopSampling()", method(status, "override func viewWillDisappear("))
         self.assertIn("UIApplication.willResignActiveNotification", status)
         self.assertIn("UIScene.willDeactivateNotification", status)
         self.assertIn("viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive", status)
-        self.assertIn("!cpuDetail.isHidden || !ramDetail.isHidden", status)
-        self.assertIn('detailLines(rows) { _ in "Chưa đo riêng" }', status)
-        self.assertIn("jvm_bridge_status_heap_bytes_for_token(row.token, &bytes)", status)
-        self.assertIn('row.path == lastPath ? "    " : row.game + " — "', status)
-        self.assertIn("CPU App: %.1f%% (%.0f ms/s)", status)
-        self.assertIn("let cpuRow = metricRow(cpuLabel, cpuButton)", status)
-        self.assertIn("let ramRow = metricRow(ramLabel, ramButton)", status)
+        self.assertIn("self.stopSampling()", method(status, "@objc private func startSampling()"))
+        self.assertIn("CPU App: %.1f%%", status)
         self.assertIn("RAM App:", status)
-        for removed in ("Tiết kiệm pin", "Phiên JVM trong tiến trình", "Trạng thái JVM"):
-            self.assertNotIn(removed, status)
-        overview = method(source, "private func showJarBoxOverview()")
-        self.assertIn("let rows = statusTabRows()", overview)
-        self.assertIn("jvm_bridge_session_is_active_for_token($0.token) != 0", overview)
+        self.assertIn("RAM khả dụng", source)
+        self.assertIn("Nhiệt độ:", status)
+        self.assertIn("Tab đang chạy:", status)
+        self.assertIn("readTabCount", method(source, "private func showJarBoxOverview()"))
 
-    def test_energy_status_reuses_existing_snapshot(self):
+    def test_status_does_not_sample_energy_or_battery(self):
         source = LIB.read_text(encoding="utf-8")
-        body = method(source, "@objc private func refreshEnergyStatus()")
-        for field in ("sleep_requested", "sleep_active", "energy_java_utility", "energy_gc_utility", "energy_runner_utility"):
-            self.assertIn(field, body)
-        self.assertIn("jvm_bridge_energy_status_for_token(row.token, &state)", body)
-        for field in ("energy_idle", "energy_pending", "energy_error_live", "energy_unknown", "energy_waiting_total"):
-            self.assertIn(field, body)
+        status = source.split("final class JarBoxStatusController:", 1)[1].split(
+            "class AppsListViewController:", 1)[0]
+        for removed in ("Battery", "battery", "Sleep", "Energy", "energy_status", "cpuDetail", "ramDetail"):
+            self.assertNotIn(removed, status)
+        # The native policy is not part of the status presentation.
         bridge = BRIDGE.read_text(encoding="utf-8")
         visitor = bridge.split("static void bridge_energy_status_snapshot(",1)[1].split("\n}",1)[0]
         self.assertIn("pthread_get_qos_class_np(t->pthread",visitor)
@@ -69,9 +59,8 @@ class LiveStatusTest(unittest.TestCase):
         self.assertLess(visitor.index("pthread_mutex_lock(&bridge_cpu_lock)"),visitor.index("pthread_get_qos_class_np"))
         self.assertNotIn("pthread_set_qos",visitor)
         self.assertNotIn("jthread_wakeup",visitor)
-        self.assertNotIn("Timer(", body)
-        self.assertNotIn("treo_process_cpu_seconds()", body)
-        self.assertIn("refreshEnergyStatus()", method(source, "private func refreshStatus()"))
+        self.assertNotIn("refreshEnergyStatus()", status)
+        self.assertNotIn("jvm_bridge_energy_status_for_token", status)
 
     def test_native_snapshot_reads_existing_gc_samples_through_token_lease(self):
         gc = GC.read_text(encoding="utf-8")
