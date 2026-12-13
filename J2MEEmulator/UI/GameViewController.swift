@@ -457,7 +457,8 @@ class GameViewController: UIViewController {
             tabActions.topAnchor.constraint(equalTo: gameTabScroll.topAnchor, constant: 5),
             tabActions.heightAnchor.constraint(equalToConstant: 40),
             gameTabStack.leadingAnchor.constraint(equalTo: gameTabScroll.contentLayoutGuide.leadingAnchor),
-            gameTabStack.trailingAnchor.constraint(equalTo: gameTabScroll.contentLayoutGuide.trailingAnchor),
+            // Preserve the final badge pixel at the end of the clipped scroll strip.
+            gameTabStack.trailingAnchor.constraint(equalTo: gameTabScroll.contentLayoutGuide.trailingAnchor, constant: -1),
             gameTabStack.topAnchor.constraint(equalTo: gameTabScroll.contentLayoutGuide.topAnchor, constant: 5),
             gameTabStack.bottomAnchor.constraint(equalTo: gameTabScroll.contentLayoutGuide.bottomAnchor, constant: -5),
             gameTabStack.heightAnchor.constraint(equalTo: gameTabScroll.frameLayoutGuide.heightAnchor, constant: -10)
@@ -523,8 +524,8 @@ class GameViewController: UIViewController {
                 NSLayoutConstraint.activate([
                     badge.widthAnchor.constraint(equalToConstant: 14),
                     badge.heightAnchor.constraint(equalToConstant: 14),
-                    badge.topAnchor.constraint(equalTo: button.topAnchor, constant: -1),
-                    badge.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -1)
+                    badge.topAnchor.constraint(equalTo: button.topAnchor, constant: -4),
+                    badge.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: 1)
                 ])
                 tabRoleBadges.append(badge)
                 button.backgroundColor = UIColor(white: selected ? 0.30 : 0.13, alpha: 1)
