@@ -1275,10 +1275,8 @@ class AppsListViewController: UIViewController,
     // Position is derived from the ordered registry; UUID and save paths
     // never change when a new tab is inserted or an old one is removed.
     private func displayTabs(_ clones: [JarBoxGameStorage.CloneRecord]) -> [(id: UUID?, title: String)] {
-        [(nil, "1 Gốc")] + clones.enumerated().map { index, clone in
-            let legacy = clone.label.hasPrefix("Tab ") && Int(clone.label.dropFirst(4)) != nil
-            let name = legacy ? "Tab" : clone.label
-            return (Optional(clone.id), String(index + 2) + " " + name)
+        [(nil, "Tab 1")] + clones.enumerated().map { index, clone in
+            (Optional(clone.id), "Tab " + String(index + 2))
         }
     }
 
@@ -2267,7 +2265,7 @@ class AppsListViewController: UIViewController,
     // Read metadata and current counters only on demand from the long-press
     // "Thông tin" entry. Never start a timer for game badges or telemetry.
     private func showGameInformation(_ app: AppInfo, cloneID: UUID? = nil,
-                                     tabName: String = "1 Gốc") {
+                                     tabName: String = "Tab 1") {
         let resolution = Self.resolution(for: app)
         let fps = Self.fpsLimit(for: app)
         let fileBytes = (try? FileManager.default.attributesOfItem(atPath: app.path)[.size] as? NSNumber)?.int64Value
@@ -2314,7 +2312,7 @@ class AppsListViewController: UIViewController,
     /// On-demand metadata log stored under the same *install-specific* root.
     /// It contains no saved record bodies; the user can inspect or copy it.
     private func showSaveLog(for app: AppInfo, cloneID: UUID? = nil,
-                             tabName: String = "1 Gốc") {
+                             tabName: String = "Tab 1") {
         let root = JarBoxGameStorage.rootPath(
             jarPath: app.path, documents: Self.documentsDirectory, cloneID: cloneID)
         // The JVM and Swift use different append files to avoid cross-thread
@@ -2667,7 +2665,7 @@ class AppsListViewController: UIViewController,
     private func showTabInformationPicker(for app: AppInfo,
                                           clones: [JarBoxGameStorage.CloneRecord]) {
         let picker = UIAlertController(title: "Thông tin các tab · " + app.name,
-                                       message: "Cài đặt và nhật ký riêng của mỗi tab.",
+                                       message: "Thông tin riêng của mỗi tab.",
                                        preferredStyle: .actionSheet)
         for tab in displayTabs(clones) {
             picker.addAction(UIAlertAction(title: tab.title, style: .default) { [weak self] _ in
@@ -2887,7 +2885,7 @@ class AppsListViewController: UIViewController,
                 preferredStyle: .actionSheet)
             let display = displayTabs(clones)
             for clone in clones {
-                let title = display.first(where: { $0.id == clone.id })?.title ?? clone.label
+                guard let title = display.first(where: { $0.id == clone.id })?.title else { continue }
                 picker.addAction(UIAlertAction(title: "Xóa " + tabStatusTitle(title, path: app.path, cloneID: clone.id),
                     style: .destructive) { [weak self] _ in
                     self?.confirmDeleteTabs(app, clones: [clone])
@@ -2912,7 +2910,7 @@ class AppsListViewController: UIViewController,
         guard tabs.count == clones.count else { return }
         let names = tabs.map { $0.title }.joined(separator: ", ")
         confirmTabMutation(app: app, tabs: tabs, title: "Xóa " + String(clones.count) + " tab?",
-            message: names + "\n\nDữ liệu và cài đặt của các tab này sẽ bị xóa vĩnh viễn. Tab gốc được giữ nguyên.",
+            message: names + "\n\nDữ liệu và cài đặt của các tab này sẽ bị xóa vĩnh viễn. Tab 1 được giữ nguyên.",
             action: "Xóa tab") { unrelated in
             try JarBoxGameStorage.removeClones(jarPath: app.path, documents: Self.documentsDirectory,
                                               cloneIDs: clones.map { $0.id }, unrelatedTokens: unrelated)

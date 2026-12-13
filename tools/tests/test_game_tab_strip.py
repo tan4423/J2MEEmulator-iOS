@@ -12,6 +12,14 @@ def part(source, first, last):
 
 
 class GameTabStripTest(unittest.TestCase):
+    def test_tab_names_follow_display_order_not_stored_labels(self):
+        display = part(LIB, "private func displayTabs(", "private func registeredTabs(")
+        self.assertIn('[(nil, "Tab 1")]', display)
+        self.assertIn('"Tab " + String(index + 2)', display)
+        self.assertNotIn("clone.label", display)
+        self.assertNotIn("1 Gốc", LIB)
+        self.assertIn('let position = String(index + 1)', GAME)
+
     def test_context_menu_order_and_single_tab_actions(self):
         menu = part(LIB, "contextMenuConfigurationForItemsAt", "private func showGameInformation(")
         self.assertIn("return UIMenu(children: [stop, infoAction, cloneMenu, rename,", menu)

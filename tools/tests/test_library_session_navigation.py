@@ -123,10 +123,8 @@ MAIN = r'''
         for old in ["Âm nền Treo (thử nghiệm)", "Log Treo tắt màn hình", "Xuất log phiên hiện tại", "Xuất lịch sử log (.gz)", "Xóa lịch sử Flight Recorder"] {
             precondition(menuAction(old) == nil)
         }
-        guard let log = menuAction("Log JarBox") else { preconditionFailure("Missing unified log") }
-        let previousLog = logMenuCalls
-        log.handler(log)
-        precondition(logMenuCalls == previousLog + 1)
+        precondition(menuAction("Log JarBox") == nil)
+        precondition(logMenuCalls == 0)
     }
 }
 let lib = Library()
@@ -168,11 +166,11 @@ for _ in 0..<1000 {
     lib.setLegacy(nil)
     lib.expect(false)
 }
-precondition(lib.logMenuCalls == 9000)
+precondition(lib.logMenuCalls == 0)
 let other = Library()
 other.refresh()
 other.expect(false)
-precondition(other.logMenuCalls == 1 && lib.logMenuCalls == 9000)
+precondition(other.logMenuCalls == 0 && lib.logMenuCalls == 0)
 // Actual production refresh helpers must coalesce hidden mutations,
 // retain the still-native owner and never refresh the outgoing strip.
 let covered = Library()
