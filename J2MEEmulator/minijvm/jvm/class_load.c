@@ -10,6 +10,10 @@
 #include "../utils/miniz_wrapper.h"
 #include "jvm.h"
 #include "jvm_util.h"
+#include "jarbox_compact_cp_utf8.h"
+#include "jarbox_cp_arena.h"
+#include "jarbox_cp_text.h"
+#include "jarbox_method_arena.h"
 #include "garbage.h"
 #include "jit.h"
 #include "jarbox_int_leaf.h"
@@ -54,10 +58,14 @@ void jarbox_prepared_code_cache_trim(void) {
 
 void _annotations_destroy(RuntimeVisibleAnnotationsAttr *annotations);
 
+static void *jarbox_cp_item(JClass *clazz,s32 index,u32 size) {
+    if(clazz->constant_items_packed) return clazz->constant_item_ptr[index];
+    return jvm_calloc(size);
+}
 /* parse UTF-8 String */
 void *_parseCPString(JClass *_this, ByteBuf *buf, s32 index) {
 
-    ConstantUTF8 *ptr = jvm_calloc(sizeof(ConstantUTF8));
+    ConstantUTF8 *ptr = jarbox_cp_item(_this,index,sizeof(JB38_LEGACY_UTF8));
 
     ptr->item.tag = CONSTANT_UTF8;
     ptr->item.index = index;
@@ -68,21 +76,28 @@ void *_parseCPString(JClass *_this, ByteBuf *buf, s32 index) {
     s2c.c0 = (c8) bytebuf_read(buf);//short_tmp[1];
     ptr->string_size = s2c.s;
 
-    ptr->utfstr = utf8_create();
-    s32 i = 0;
-    for (; i < ptr->string_size; i++) {
-        u8 ch = (u8) bytebuf_read(buf);//0;
-        //fread(&ch, 1, 1, fp);
-        utf8_append_part_c(ptr->utfstr, &ch, 0, 1);
+    ptr->utfstr = NULL;
+    if (_this->constant_items_packed >= 2) {
+        ptr->utfstr = jarbox_cp_text_read(&((JarBoxCPText *)ptr)->text,buf,ptr->string_size);
     }
-    arraylist_push_back(_this->constantPool.utf8CP, ptr);
+    if (!ptr->utfstr) ptr->utfstr = jarbox_compact_cp_utf8_read(buf, ptr->string_size);
+    if (!ptr->utfstr) {
+        ptr->utfstr = utf8_create();
+        s32 i = 0;
+        for (; i < ptr->string_size; i++) {
+            u8 ch = (u8) bytebuf_read(buf);//0;
+            //fread(&ch, 1, 1, fp);
+            utf8_append_part_c(ptr->utfstr, &ch, 0, 1);
+        }
+    }
+    if(_this->constant_items_packed!=4) arraylist_push_back(_this->constantPool.utf8CP, ptr);
     return ptr;
 }
 
 /* parse Integer */
 void *_parseCPInteger(JClass *_this, ByteBuf *buf, s32 index) {
 
-    ConstantInteger *ptr = jvm_calloc(sizeof(ConstantInteger));
+    ConstantInteger *ptr = jarbox_cp_item(_this,index,sizeof(ConstantInteger));
 
     ptr->item.tag = CONSTANT_INTEGER;
     ptr->item.index = index;
@@ -101,7 +116,7 @@ void *_parseCPInteger(JClass *_this, ByteBuf *buf, s32 index) {
 /* parse Float */
 void *_parseCPFloat(JClass *_this, ByteBuf *buf, s32 index) {
 
-    ConstantFloat *ptr = jvm_calloc(sizeof(ConstantFloat));
+    ConstantFloat *ptr = jarbox_cp_item(_this,index,sizeof(ConstantFloat));
 
     ptr->item.tag = CONSTANT_FLOAT;
     ptr->item.index = index;
@@ -121,7 +136,7 @@ void *_parseCPFloat(JClass *_this, ByteBuf *buf, s32 index) {
 /* parse LONG */
 void *_parseCPLong(JClass *_this, ByteBuf *buf, s32 index) {
 
-    ConstantLong *ptr = jvm_calloc(sizeof(ConstantLong));
+    ConstantLong *ptr = jarbox_cp_item(_this,index,sizeof(ConstantLong));
 
     ptr->item.tag = CONSTANT_LONG;
     ptr->item.index = index;
@@ -144,7 +159,7 @@ void *_parseCPLong(JClass *_this, ByteBuf *buf, s32 index) {
 /* parse Double */
 void *_parseCPDouble(JClass *_this, ByteBuf *buf, s32 index) {
 
-    ConstantDouble *ptr = jvm_calloc(sizeof(ConstantDouble));
+    ConstantDouble *ptr = jarbox_cp_item(_this,index,sizeof(ConstantDouble));
 
     ptr->item.tag = CONSTANT_DOUBLE;
     ptr->item.index = index;
@@ -167,7 +182,7 @@ void *_parseCPDouble(JClass *_this, ByteBuf *buf, s32 index) {
 /* parse Constant Pool Class */
 void *_parseCPClass(JClass *_this, ByteBuf *buf, s32 index) {
 
-    ConstantClassRef *ptr = jvm_calloc(sizeof(ConstantClassRef));
+    ConstantClassRef *ptr = jarbox_cp_item(_this,index,sizeof(ConstantClassRef));
 
     ptr->item.tag = CONSTANT_CLASS;
     ptr->item.index = index;
@@ -185,7 +200,7 @@ void *_parseCPClass(JClass *_this, ByteBuf *buf, s32 index) {
 /* parse Constant Pool String Ref */
 void *_parseCPStringRef(JClass *_this, ByteBuf *buf, s32 index) {
 
-    ConstantStringRef *ptr = jvm_calloc(sizeof(ConstantStringRef));
+    ConstantStringRef *ptr = jarbox_cp_item(_this,index,sizeof(ConstantStringRef));
 
     ptr->item.tag = CONSTANT_STRING_REF;
     ptr->item.index = index;
@@ -203,7 +218,7 @@ void *_parseCPStringRef(JClass *_this, ByteBuf *buf, s32 index) {
 /* parse Constant Pool Field */
 void *_parseCPField(JClass *_this, ByteBuf *buf, s32 index) {
 
-    ConstantFieldRef *ptr = jvm_calloc(sizeof(ConstantFieldRef));
+    ConstantFieldRef *ptr = jarbox_cp_item(_this,index,sizeof(ConstantFieldRef));
 
     ptr->item.tag = CONSTANT_FIELD_REF;
     ptr->item.index = index;
@@ -226,7 +241,7 @@ void *_parseCPField(JClass *_this, ByteBuf *buf, s32 index) {
 /* parse Constant Pool Method */
 void *_parseCPMethod(JClass *_this, ByteBuf *buf, s32 index) {
 
-    ConstantMethodRef *ptr = jvm_calloc(sizeof(ConstantMethodRef));
+    ConstantMethodRef *ptr = jarbox_cp_item(_this,index,sizeof(ConstantMethodRef));
     ptr->para_slots = -1;
 
     ptr->item.tag = CONSTANT_METHOD_REF;
@@ -249,7 +264,7 @@ void *_parseCPMethod(JClass *_this, ByteBuf *buf, s32 index) {
 
 void *_parseCPInterfaceMethod(JClass *_this, ByteBuf *buf, s32 index) {
 
-    ConstantInterfaceMethodRef *ptr = jvm_calloc(sizeof(ConstantInterfaceMethodRef));
+    ConstantInterfaceMethodRef *ptr = jarbox_cp_item(_this,index,sizeof(ConstantInterfaceMethodRef));
 
     ptr->item.tag = CONSTANT_INTERFACE_METHOD_REF;
     ptr->item.index = index;
@@ -271,7 +286,7 @@ void *_parseCPInterfaceMethod(JClass *_this, ByteBuf *buf, s32 index) {
 
 void *_parseCPNameAndType(JClass *_this, ByteBuf *buf, s32 index) {
 
-    ConstantNameAndType *ptr = jvm_calloc(sizeof(ConstantNameAndType));
+    ConstantNameAndType *ptr = jarbox_cp_item(_this,index,sizeof(ConstantNameAndType));
 
     ptr->item.tag = CONSTANT_NAME_AND_TYPE;
     ptr->item.index = index;
@@ -291,7 +306,7 @@ void *_parseCPNameAndType(JClass *_this, ByteBuf *buf, s32 index) {
 
 void *_parseCPMethodType(JClass *_this, ByteBuf *buf, s32 index) {
 
-    ConstantMethodType *ptr = jvm_calloc(sizeof(ConstantNameAndType));
+    ConstantMethodType *ptr = jarbox_cp_item(_this,index,sizeof(ConstantNameAndType));
 
     ptr->item.tag = CONSTANT_METHOD_TYPE;
     ptr->item.index = index;
@@ -308,7 +323,7 @@ void *_parseCPMethodType(JClass *_this, ByteBuf *buf, s32 index) {
 
 void *_parseCPMethodHandle(JClass *_this, ByteBuf *buf, s32 index) {
 
-    ConstantMethodHandle *ptr = jvm_calloc(sizeof(ConstantNameAndType));
+    ConstantMethodHandle *ptr = jarbox_cp_item(_this,index,sizeof(ConstantNameAndType));
 
     ptr->item.tag = CONSTANT_METHOD_HANDLE;
     ptr->item.index = index;
@@ -326,7 +341,7 @@ void *_parseCPMethodHandle(JClass *_this, ByteBuf *buf, s32 index) {
 
 void *_parseCPInvokeDynamic(JClass *_this, ByteBuf *buf, s32 index) {
 
-    ConstantInvokeDynamic *ptr = jvm_calloc(sizeof(ConstantNameAndType));
+    ConstantInvokeDynamic *ptr = jarbox_cp_item(_this,index,sizeof(ConstantNameAndType));
 
     ptr->item.tag = CONSTANT_INVOKE_DYNAMIC;
     ptr->item.index = index;
@@ -352,7 +367,9 @@ s32 _class_constant_pool_destroy(JClass *clazz) {
                 case CONSTANT_UTF8: {
                     ConstantUTF8 *ptr = (ConstantUTF8 *) cptr;
                     if (ptr->utfstr) {
-                        utf8_destroy(ptr->utfstr);
+                        if (clazz->constant_items_packed >= 2 && ptr->utfstr == &((JarBoxCPText *)ptr)->text)
+                            jarbox_cp_text_destroy(ptr->utfstr);
+                        else utf8_destroy(ptr->utfstr);
                         ptr->utfstr = NULL;
                     }
                     break;
@@ -368,7 +385,7 @@ s32 _class_constant_pool_destroy(JClass *clazz) {
                 }
             }
         }
-        jvm_free(cptr);
+        if (!clazz->constant_items_packed) jvm_free(cptr);
     }
 
     return 0;
@@ -618,9 +635,9 @@ s32 _class_method_info_destroy(JClass *clazz) {
         }
         if (mi->converted_code) {
             CodeAttribute *ca = (CodeAttribute *) mi->converted_code;
-            jvm_free(ca->code);//info has been converted to converted_attribute
+            if (!ca->arena_packed) jvm_free(ca->code);//info has been converted to converted_attribute
             ca->code = NULL;
-            jvm_free(ca->bytecode_for_jit);//
+            if (!ca->arena_packed) jvm_free(ca->bytecode_for_jit);//
             ca->bytecode_for_jit = NULL;
 #if defined(JARBOX_HOST_RENDER_ISLAND_TEST) || (defined(JARBOX_RENDER_ISLAND_EXPERIMENT) && JARBOX_RENDER_ISLAND_EXPERIMENT && __JVM_OS_IOS__)
             free(ca->render_island_plan);
@@ -633,11 +650,11 @@ s32 _class_method_info_destroy(JClass *clazz) {
             free(ca->host_residual_plan);
             ca->host_residual_plan = NULL;
 #endif
-            jvm_free(ca->exception_table);//info has been converted to converted_attribute
+            if (!ca->arena_packed) jvm_free(ca->exception_table);//info has been converted to converted_attribute
             ca->exception_table = NULL;
-            jvm_free(ca->line_number_table);
+            if (!ca->arena_packed) jvm_free(ca->line_number_table);
             ca->line_number_table = NULL;
-            if (ca->local_var_table)jvm_free(ca->local_var_table);
+            if (!ca->arena_packed) if (ca->local_var_table)jvm_free(ca->local_var_table);
             ca->local_var_table = NULL;
             jit_destroy(&ca->jit);
             //
@@ -714,7 +731,25 @@ s32 _parse_constant_pool(JClass *_this, ByteBuf *buf, s32 count) {
     s32 i = 0;
     u64 offset_start = 0;
     u64 offset_end = 0;
-    _this->constant_item_ptr = jvm_calloc(count * sizeof(void *));
+    _this->constant_items_packed = 0;
+    _this->constant_item_ptr = NULL;
+#if defined(JARBOX_CP_LITERAL_SIDECAR) && JARBOX_CP_LITERAL_SIDECAR
+    _this->cp_literal_roots=NULL;_this->cp_literal_count=0;
+    _this->constant_item_ptr=jb38_arena_create(buf,count,&_this->cp_literal_roots,&_this->cp_literal_count);
+    if(_this->constant_item_ptr) _this->constant_items_packed=4;
+    if(!_this->constant_item_ptr)
+#endif
+    {
+        _this->constant_item_ptr = jarbox_cp_arena_create_mode(buf,count,3);
+        if(_this->constant_item_ptr) _this->constant_items_packed = 3;
+    }
+    if(!_this->constant_item_ptr) _this->constant_item_ptr = jarbox_cp_arena_create_mode(buf,count,1);
+    if(_this->constant_item_ptr){if(!_this->constant_items_packed) _this->constant_items_packed = 2;}
+    else {
+        _this->constant_item_ptr = jarbox_cp_arena_create(buf,count);
+        if(_this->constant_item_ptr) _this->constant_items_packed = 1;
+        else _this->constant_item_ptr = jvm_calloc(count * sizeof(void *));
+    }
     _this->constant_item_count = count;
     for (i = 1; i < count; i++) {
         //fread(&tag, 1, 1, fp);
@@ -1497,15 +1532,15 @@ s32 _convert_to_code_attribute(CodeAttribute *ca, AttributeInfo *attr, JClass *c
     i2c.c1 = attr->info[info_p++];
     i2c.c0 = attr->info[info_p++];
     ca->code_length = i2c.i;
-    ca->code = (u8 *) jvm_calloc(sizeof(u8) * ca->code_length);
-    ca->bytecode_for_jit = (u8 *) jvm_calloc(sizeof(u8) * ca->code_length);
+    if (!ca->arena_packed) ca->code = (u8 *) jvm_calloc(sizeof(u8) * ca->code_length);
+    if (!ca->arena_packed) ca->bytecode_for_jit = (u8 *) jvm_calloc(sizeof(u8) * ca->code_length);
     memcpy(ca->code, attr->info + info_p, ca->code_length);
     info_p += ca->code_length;
     s2c.c1 = attr->info[info_p++];
     s2c.c0 = attr->info[info_p++];
     ca->exception_table_length = s2c.s;
     s32 bytelen = sizeof(ExceptionTable) * ca->exception_table_length;
-    ca->exception_table = jvm_calloc(bytelen);
+    if (!ca->arena_packed) ca->exception_table = jvm_calloc(bytelen);
     s32 i;
     for (i = 0; i < 4 * ca->exception_table_length; i++) {
         s2c.c1 = attr->info[info_p++];
@@ -1530,7 +1565,7 @@ s32 _convert_to_code_attribute(CodeAttribute *ca, AttributeInfo *attr, JClass *c
             s2c.c1 = attr->info[info_p++];
             s2c.c0 = attr->info[info_p++];
             ca->line_number_table_length = (u16) s2c.s;
-            ca->line_number_table = jvm_calloc(sizeof(u32) * ca->line_number_table_length);
+            if (!ca->arena_packed) ca->line_number_table = jvm_calloc(sizeof(u32) * ca->line_number_table_length);
             s32 j;
             for (j = 0; j < ca->line_number_table_length; j++) {
                 s2c.c1 = attr->info[info_p++];
@@ -1546,7 +1581,7 @@ s32 _convert_to_code_attribute(CodeAttribute *ca, AttributeInfo *attr, JClass *c
             s2c.c1 = attr->info[info_p++];
             s2c.c0 = attr->info[info_p++];
             ca->local_var_table_length = (u16) s2c.s;
-            ca->local_var_table = jvm_calloc(sizeof(LocalVarTable) * ca->local_var_table_length);
+            if (!ca->arena_packed) ca->local_var_table = jvm_calloc(sizeof(LocalVarTable) * ca->local_var_table_length);
             s32 j;
             for (j = 0; j < ca->local_var_table_length; j++) {
                 s2c.c1 = attr->info[info_p++];
@@ -1979,7 +2014,8 @@ void _class_optimize(JClass *clazz) {
 //                    int debug = 1;
 //                }
 
-                CodeAttribute *ca = jvm_calloc(sizeof(CodeAttribute));
+                CodeAttribute *ca = jb27_create(&ptr->attributes[j],clazz,NULL);
+                 if(!ca)ca=jvm_calloc(sizeof(CodeAttribute));
                 _convert_to_code_attribute(ca, &ptr->attributes[j], clazz);
                 jvm_free(ptr->attributes[j].info);//useless deletion
                 ptr->attributes[j].info = NULL;

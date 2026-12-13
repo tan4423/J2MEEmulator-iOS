@@ -31,6 +31,26 @@ typedef struct _utf8_string {
     int _alloced;
     unsigned long hash;
 } Utf8String;
+/* Negative capacity identifies private class-arena backing. Capacity remains
+ * representable and the header ABI is unchanged. Growth detaches on success. */
+static inline int utf8_capacity(const Utf8String *s) {
+#if defined(JARBOX_IMMUTABLE_SYMBOL_POOL) && JARBOX_IMMUTABLE_SYMBOL_POOL
+    if(s->_alloced < -65536) return s->_alloced>=-131072 ? -(s->_alloced+65536) : 0;
+#endif
+    return s->_alloced < -65536 ? 0 : (s->_alloced < 0 ? -s->_alloced : s->_alloced);
+}
+#if defined(JARBOX_IMMUTABLE_SYMBOL_POOL) && JARBOX_IMMUTABLE_SYMBOL_POOL
+static inline int utf8_data_shared(const Utf8String *s) {
+    return s->_alloced < -65536 && s->_alloced>=-131072;
+}
+int utf8_make_writable(Utf8String *s);
+#else
+static inline int utf8_data_shared(const Utf8String *s) { (void)s;return 0; }
+static inline int utf8_make_writable(Utf8String *s) { (void)s;return 1; }
+#endif
+static inline int utf8_data_arena_owned(const Utf8String *s) {
+    return s->_alloced < 0;
+}
 
 
 Utf8String *utf8_create(void);

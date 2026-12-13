@@ -84,10 +84,17 @@ void class_clear_refer(PeerClassLoader *cloader, JClass *clazz) {
         }
 
     }
-    ArrayList *utf8list = clazz->constantPool.utf8CP;
-    for (i = 0, len = utf8list->length; i < len; i++) {
-        ConstantUTF8 *cutf = arraylist_get_value(utf8list, i);
-        gc_obj_release(cloader->jvm->collector, cutf->jstr);
+#if defined(JARBOX_CP_LITERAL_SIDECAR) && JARBOX_CP_LITERAL_SIDECAR
+    if(clazz->constant_items_packed==4){
+        for(u32 k=0;k<clazz->cp_literal_count;k++) gc_obj_release(cloader->jvm->collector,clazz->cp_literal_roots[k]);
+    }else
+#endif
+    {
+        ArrayList *utf8list = clazz->constantPool.utf8CP;
+        for (i = 0, len = utf8list->length; i < len; i++) {
+            ConstantUTF8 *cutf = arraylist_get_value(utf8list, i);
+            gc_obj_release(cloader->jvm->collector, class_literal_root(clazz,cutf));
+        }
     }
     gc_obj_release(cloader->jvm->collector, clazz->ins_class);
     clazz->ins_class = NULL;
@@ -403,7 +410,7 @@ void class_clinit(JClass *clazz, Runtime *runtime) {
                 hashtable_put(runtime->jvm->table_jstring_const, ustr, jstr);
                 gc_obj_hold(runtime->jvm->collector, jstr);
             }
-            cutf->jstr = jstr;
+            *class_literal_root_slot(clazz,cutf) = jstr;
         }
 
         for (i = 0; i < clazz->fieldPool.field_used; i++) {
@@ -443,7 +450,7 @@ void class_clinit(JClass *clazz, Runtime *runtime) {
                     }
                     default: {
                         if (utf8_equals_c(fi->descriptor, STR_INS_JAVA_LANG_STRING)) {//垃圾回收标识
-                            setFieldRefer(ptr, class_get_constant_utf8(fi->_this_class, ((ConstantStringRef *) fi->const_value_item)->stringIndex)->jstr);
+                            setFieldRefer(ptr, class_literal_root(fi->_this_class,class_get_constant_utf8(fi->_this_class, ((ConstantStringRef *) fi->const_value_item)->stringIndex)));
                         } else {
                         }
                     }

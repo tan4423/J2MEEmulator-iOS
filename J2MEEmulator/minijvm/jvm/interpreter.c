@@ -4471,11 +4471,11 @@ s32 execute_method_impl(MethodInfo *method, Runtime *pruntime) {
                                 }
                                 case CONSTANT_STRING_REF: {
                                     ConstantUTF8 *cutf = class_get_constant_utf8(clazz, class_get_constant_stringref(clazz, idx)->stringIndex);
-                                    (sp++)->rvalue = cutf->jstr;
+                                    (sp++)->rvalue = class_literal_root(clazz,cutf);
 
 #if _JVM_DEBUG_LOG_LEVEL > 5
                                     invoke_deepth(runtime);
-                                    jvm_printf("ldc: [%llx] =\"%s\"\n", (s64) (intptr_t) cutf->jstr, utf8_cstr(cutf->utfstr));
+                                    jvm_printf("ldc: [%llx] =\"%s\"\n", (s64) (intptr_t) class_literal_root(clazz,cutf), utf8_cstr(cutf->utfstr));
 #endif
                                     break;
                                 }

@@ -283,7 +283,15 @@ s32 conv_platform_encoding_2_utf8(Utf8String *dst, const c8 *src) {
     }
 
     // Expand destination buffer to fit source string plus null terminator
+#if defined(JARBOX_IMMUTABLE_SYMBOL_POOL) && JARBOX_IMMUTABLE_SYMBOL_POOL
+    /* Raw native write path: keep old buffer on allocation refusal. */
+    if(!utf8_make_writable(dst))return -1;
+#endif
     utf8_expand(dst, src_len + 1);
+#if defined(JARBOX_IMMUTABLE_SYMBOL_POOL) && JARBOX_IMMUTABLE_SYMBOL_POOL
+    if(utf8_capacity(dst)<=src_len)return -1;
+    dst->hash=0;
+#endif
 
     // Copy source string to destination buffer
     memcpy(dst->data, src, src_len);

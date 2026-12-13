@@ -1,0 +1,1 @@
+Exact five-class Interpreter V1.01–04 overlay from validated C14/C15/C20. Four existing classes replaced, one package-private helper added. Apply after normal boot patching; refuse mismatched input. Preserve legacy build marker; add separate interpreter marker. Not a claim of online CPU reduction. C11/C12, C17/C18 not included.

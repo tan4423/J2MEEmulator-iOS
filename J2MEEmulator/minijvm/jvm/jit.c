@@ -1490,8 +1490,8 @@ s32 gen_jit_bytecode_func(struct sljit_compiler *C, MethodInfo *method, Runtime 
                     }
                     case CONSTANT_STRING_REF: {
                         ConstantUTF8 *cutf = class_get_constant_utf8(clazz, class_get_constant_stringref(clazz, index)->stringIndex);
-                        //push_ref(stack, (__refer) cutf->jstr);
-                        _gen_stack_push_ref(C, SLJIT_IMM, (sljit_sw) cutf->jstr);
+                        //push_ref(stack, (__refer) class_literal_root(clazz,cutf));
+                        _gen_stack_push_ref(C, SLJIT_IMM, (sljit_sw) class_literal_root(clazz,cutf));
                         break;
                     }
                     case CONSTANT_CLASS: {

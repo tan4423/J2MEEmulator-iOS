@@ -767,10 +767,19 @@ typedef struct _ConstantNameAndType {
 typedef struct _ConstantUTF8 {
     ConstantItem item;
     u16 string_size;
-    //
+#if defined(JARBOX_CP_LITERAL_SIDECAR) && JARBOX_CP_LITERAL_SIDECAR
+    u16 literal_slot; /* 1-based owner-local root, zero for metadata */
+#endif
     Utf8String *utfstr;
+#if !defined(JARBOX_CP_LITERAL_SIDECAR) || !JARBOX_CP_LITERAL_SIDECAR
     Instance *jstr;
+#endif
 } ConstantUTF8;
+#if defined(JARBOX_CP_LITERAL_SIDECAR) && JARBOX_CP_LITERAL_SIDECAR
+typedef struct { ConstantUTF8 record; Instance *root; } JB38LegacyText;
+typedef struct { ConstantUTF8 record; Utf8String text; } JB38CompactText;
+typedef struct { JB38CompactText compact; Instance *root; } JB38LegacyEmbedded;
+#endif
 
 typedef struct _ConstantInteger {
     ConstantItem item;
@@ -908,6 +917,7 @@ typedef s32 (*jit_func)(MethodInfo *method, Runtime *runtime);
 
 struct _CodeAttribute {
     u16 attribute_name_index;
+    u8 arena_packed; /* fixed code and table storage belongs to this allocation */
     s32 attribute_length;
     u16 max_stack;
     u16 max_locals;
@@ -1141,6 +1151,11 @@ struct _ClassType {
     JClass *superclass;
     __refer *constant_item_ptr;//存放常量池项目地址
     s32 constant_item_count;//总数
+    u8 constant_items_packed; /* CP records belong to pointer-index allocation */
+#if defined(JARBOX_CP_LITERAL_SIDECAR) && JARBOX_CP_LITERAL_SIDECAR
+    Instance **cp_literal_roots; /* interior of mode4 CP allocation */
+    u32 cp_literal_count;
+#endif
 
     //类变量及实例变量的参数
     u64 treo_afk_layout;
@@ -1290,6 +1305,22 @@ static inline ConstantUTF8 *class_get_constant_utf8(JClass *clazz, s32 index) {
     return (ConstantUTF8 *) (clazz->constant_item_ptr[index]);
 }
 
+/* Literal root access. Fallback layouts keep the original per-text root. */
+static inline Instance **class_literal_root_slot(JClass *clazz, ConstantUTF8 *v) {
+#if defined(JARBOX_CP_LITERAL_SIDECAR) && JARBOX_CP_LITERAL_SIDECAR
+    if(clazz->constant_items_packed==4)
+        return v->literal_slot && v->literal_slot<=clazz->cp_literal_count ? clazz->cp_literal_roots+v->literal_slot-1 : NULL;
+    if(clazz->constant_items_packed>=2) return &((JB38LegacyEmbedded*)v)->root;
+    return &((JB38LegacyText*)v)->root;
+#else
+    (void)clazz;
+    return &v->jstr;
+#endif
+}
+static inline Instance *class_literal_root(JClass *clazz, ConstantUTF8 *v) {
+    Instance **slot=class_literal_root_slot(clazz,v);
+    return slot?*slot:NULL;
+}
 /* Find Class Reference */
 static inline ConstantStringRef *class_get_constant_stringref(JClass *clazz, s32 index) {
     return (ConstantStringRef *) (clazz->constant_item_ptr[index]);

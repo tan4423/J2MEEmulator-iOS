@@ -1,0 +1,32 @@
+{
+  "com/sun/cldc/i18n/Helper.class": {
+    "match": true,
+    "ipa_sha": "16e30a8c05b03297623cb17777baf4ca4456abd611487dc5fc6c250f4afb6280",
+    "expected_sha": "16e30a8c05b03297623cb17777baf4ca4456abd611487dc5fc6c250f4afb6280",
+    "candidate_sha": "607966495ec6a51c210059b737a5ba661256561fc5697b7811c099d746ad7d85"
+  },
+  "com/sun/cldc/i18n/j2me/UTF_8_Reader.class": {
+    "match": true,
+    "ipa_sha": "a3f70bad77c433769f4b77a0b616baaa3b1c95b6b7f31a0432c8188c52d9f8ee",
+    "expected_sha": "a3f70bad77c433769f4b77a0b616baaa3b1c95b6b7f31a0432c8188c52d9f8ee",
+    "candidate_sha": "3fb1387b7fc5317080f0d54bbeeca370265aa7bdc17cabcd895381a9eeb57feb"
+  },
+  "com/sun/cldc/i18n/j2me/UTF_8_Writer.class": {
+    "match": true,
+    "ipa_sha": "d69379a82d1c827770afd68616126f3e354f78b9f6f4e87693027db89a1e6f1c",
+    "expected_sha": "d69379a82d1c827770afd68616126f3e354f78b9f6f4e87693027db89a1e6f1c",
+    "candidate_sha": "f47c15de48ef8bbf4625b55f1ae6c4165e88a729e369e17c4ed4cc670e181937"
+  },
+  "com/sun/cldc/i18n/uclc/DefaultCaseConverter.class": {
+    "match": true,
+    "ipa_sha": "f29d4294a34fb8a2c03aa67a51a44444183e7dbe52f03b7d7dffe3afd38b16f3",
+    "expected_sha": "f29d4294a34fb8a2c03aa67a51a44444183e7dbe52f03b7d7dffe3afd38b16f3",
+    "candidate_sha": "a341874ff2b66e60aa323b1c8bf03b3d65418ad7ac182493993daa64615c18aa"
+  },
+  "com/sun/cldc/i18n/JarBoxUtf8PrivateBuffer.class": {
+    "match": true,
+    "ipa_sha": null,
+    "expected_sha": null,
+    "candidate_sha": "926635d2850cfce0800f48924058794857bef58f1c5e707ab0d0b6cb84a112e9"
+  }
+}

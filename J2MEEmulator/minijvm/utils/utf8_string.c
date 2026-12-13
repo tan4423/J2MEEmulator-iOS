@@ -5,6 +5,21 @@
 #include "utf8_string.h"
 #include "d_type.h"
 
+#if defined(JARBOX_IMMUTABLE_SYMBOL_POOL) && JARBOX_IMMUTABLE_SYMBOL_POOL
+/* The immutable dictionary is process-lifetime. Detach without touching it.
+ * Caller owns the header and synchronizes mutable access as before. */
+int utf8_make_writable(Utf8String *s) {
+    if(!s)return 0;
+    if(!utf8_data_shared(s))return 1;
+    int n=utf8_capacity(s);
+    if(n<1||s->length!=n-1||!s->data)return 0;
+    utf8_char *copy=jvm_malloc((u32)n);
+    if(!copy)return 0;
+    memcpy(copy,s->data,(size_t)n);
+    s->data=copy;s->_alloced=n;
+    return 1;
+}
+#endif
 Utf8String *utf8_create() {
 
     int length = 32;
@@ -34,7 +49,7 @@ Utf8String *utf8_create() {
 
 void utf8_destroy(Utf8String *uni_str) {
     if (uni_str != NULL) {
-        jvm_free(uni_str->data);
+        if (!utf8_data_arena_owned(uni_str)) jvm_free(uni_str->data);
         jvm_free(uni_str);
     }
 }
@@ -69,6 +84,7 @@ Utf8String *utf8_create_part_c(char const *str, int start, int len) {
 
 
 void utf8_clear(Utf8String *ustr) {
+    if(!utf8_make_writable(ustr))return;
     /* To clear the list, simply set the arr_length to zero */
 
     ustr->length = 0;
@@ -84,14 +100,15 @@ void utf8_append(Utf8String *a1, Utf8String *a2) {
 // and preserve the old string on failed growth.
 static int utf8_append_block(Utf8String *dst, const void *data, int len) {
     if (!dst || !data || len < 0 || dst->length < 0 ||
-        dst->length > dst->_alloced || len > INT_MAX - dst->length) return 0;
+        dst->length > utf8_capacity(dst) || len > INT_MAX - dst->length) return 0;
     if (!len) return 1;
     uintptr_t base=(uintptr_t)dst->data, src=(uintptr_t)data;
-    int internal=src>=base && src-base<(uintptr_t)dst->_alloced;
+    int internal=src>=base && src-base<(uintptr_t)utf8_capacity(dst);
     size_t offset=internal ? (size_t)(src-base) : 0;
     if (internal && (offset>(size_t)dst->length ||
                      (size_t)len>(size_t)dst->length-offset)) return 0;
-    if (len > dst->_alloced-dst->length && !_utf8_space_require(dst,len)) return 0;
+    if (len > utf8_capacity(dst)-dst->length && !_utf8_space_require(dst,len)) return 0;
+    if (!utf8_make_writable(dst)) return 0;
     if (internal) data=dst->data+offset;
     memmove(dst->data+dst->length,data,(size_t)len);
     dst->length+=len;
@@ -139,6 +156,7 @@ void utf8_append_s64(Utf8String *a1, s64 val, int radix) {
 }
 
 void utf8_upcase(Utf8String *a1) {
+    if(!utf8_make_writable(a1))return;
     int i;
     for (i = 0; i < a1->length; i++) {
         if (a1->data[i] >= 'a' && a1->data[i] <= 'z') {
@@ -149,6 +167,7 @@ void utf8_upcase(Utf8String *a1) {
 }
 
 void utf8_lowercase(Utf8String *a1) {
+    if(!utf8_make_writable(a1))return;
     int i;
     for (i = 0; i < a1->length; i++) {
         if (a1->data[i] >= 'A' && a1->data[i] <= 'A') {
@@ -159,6 +178,7 @@ void utf8_lowercase(Utf8String *a1) {
 }
 
 s64 utf8_aton(Utf8String *sp, int n) {
+    if(!utf8_make_writable(sp))return 0;
     s64 v = 0;
     c8 negative = 0;
     utf8_upcase(sp);
@@ -191,12 +211,14 @@ void utf8_append_part_c(Utf8String *a1, unsigned char const *a2, int start, int 
 
 
 void utf8_substring(Utf8String *a1, int start, int end) {
+    if(!utf8_make_writable(a1))return;
     //printf("utf8_substring start=%d,end=%d\n", start, end);
     utf8_remove_range(a1, end, a1->length - end);
     utf8_remove_range(a1, 0, start);
 }
 
 char const *utf8_cstr(Utf8String *a1) {
+    if (utf8_data_shared(a1)) return (const char*)a1->data;
     _utf8_space_require(a1, 1);
     a1->data[a1->length] = 0;
     return (char *) &(a1->data[0]);
@@ -338,6 +360,7 @@ void utf8_split_get_part(Utf8String *a1, char const *splitor, int index, Utf8Str
 
 
 static inline void _utf8_replace_impl(Utf8String *a1, char const *a2, int count2, char const *a3, int count3) {
+    if(!utf8_make_writable(a1))return;
     Utf8String *tmps = utf8_create();
     utf8_append(tmps, a1);
     utf8_clear(a1);
@@ -375,6 +398,7 @@ void utf8_replace_c(Utf8String *a1, char const *a2, char const *a3) {
     if (count2 == 1 && count3 == 1) {
         const utf8_char from=(utf8_char)a2[0], to=(utf8_char)a3[0];
         if (from==to) return;
+        if (!utf8_make_writable(a1)) return;
         for (int i=0;i<a1->length;++i) {
             if (a1->data[i]==from) {
                 a1->data[i]=to;
@@ -437,10 +461,10 @@ unsigned long _utf8_hashCode(Utf8String *ustr) {
 
 int _utf8_space_require(Utf8String *ustr, int need) {
     if (!ustr || need<0 || ustr->length<0 ||
-        ustr->length>ustr->_alloced || need>INT_MAX-ustr->length) return 0;
+        ustr->length>utf8_capacity(ustr) || need>INT_MAX-ustr->length) return 0;
     int required=ustr->length+need;
-    if (required<=ustr->_alloced) return 0;
-    int newsize=ustr->_alloced>0 ? ustr->_alloced : 32;
+    if (required<=utf8_capacity(ustr)) return 0;
+    int newsize=utf8_capacity(ustr)>0 ? utf8_capacity(ustr) : 32;
     while (newsize<required) {
         if (newsize>INT_MAX/2) { newsize=required; break; }
         newsize*=2;
@@ -448,7 +472,7 @@ int _utf8_space_require(Utf8String *ustr, int need) {
     utf8_char *data=jvm_malloc((u32)newsize);
     if (!data) return 0;
     if (ustr->length) memcpy(data,ustr->data,(size_t)ustr->length);
-    jvm_free(ustr->data);
+    if (!utf8_data_arena_owned(ustr)) jvm_free(ustr->data);
     ustr->data=data;
     ustr->_alloced=newsize;
     return 1;
@@ -456,11 +480,12 @@ int _utf8_space_require(Utf8String *ustr, int need) {
 
 int utf8_expand(Utf8String *ustr, int newlen) {
     if (newlen <= ustr->length)return 0;
-    if (newlen > ustr->_alloced) {
+    if (newlen > utf8_capacity(ustr)) {
         if (!_utf8_space_require(ustr, newlen - ustr->length)) {
             return 0;
         }
     }
+    if (!utf8_make_writable(ustr)) return 0;
     ustr->length = newlen;
     ustr->hash = 0;
     return 1;
@@ -476,11 +501,13 @@ int utf8_insert(Utf8String *ustr, int index, utf8_char data) {
     /* Increase the size if necessary */
 
     if (ustr->length == INT_MAX) return 0;
-    if (ustr->length + 1 > ustr->_alloced) {
+    if (ustr->length + 1 > utf8_capacity(ustr)) {
         if (!_utf8_space_require(ustr, 1)) {
             return 0;
         }
     }
+
+    if (!utf8_make_writable(ustr)) return 0;
 
     /* Move the contents of the array forward from the index
      * onwards */
@@ -513,6 +540,7 @@ void utf8_remove_range(Utf8String *ustr, int index, int length) {
         return;
     }
 
+    if (!utf8_make_writable(ustr)) return;
     /* Move back the entries following the range to be removed */
 
     memmove(&ustr->data[index],
